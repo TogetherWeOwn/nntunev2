@@ -15,12 +15,14 @@ import {
 	median,
 	parseArgs,
 	parsePlaywrightJson,
-	PILOT_MIN_EXPECTED_TESTS,
+	EXPECTED_SUITES,
 	summarizeSide,
 	verifyExistingBuild,
 	waitForServer
 } from './benchmark.mjs';
 import { buildBaselinePlaywrightConfig, buildPilotPlaywrightConfig } from './playwright-configs.mjs';
+
+const pilotTestCount = EXPECTED_SUITES['pilot-d'].titles.length;
 
 test('median handles odd, even, and empty lists', () => {
 	assert.equal(median([]), null);
@@ -68,27 +70,53 @@ test('parsePlaywrightJson extracts pass, fail, skip, flaky, retry, and error det
 		retries: 1,
 		durationMs: 1234.5,
 		tests: [
-			{ title: 'first', status: 'passed', durationMs: 250 },
-			{ title: 'second', status: 'failed', durationMs: 300, error: 'boom' }
+			{ file: '', title: 'first', status: 'passed', durationMs: 250 },
+			{ file: '', title: 'second', status: 'failed', durationMs: 300, error: 'boom' }
 		]
 	});
 	assert.equal(parsePlaywrightJson('not json'), null);
 });
 
-test('isPlaywrightRunOk rejects flaky or retried runs and accepts clean runs', () => {
-	const clean = { expected: PILOT_MIN_EXPECTED_TESTS, unexpected: 0, flaky: 0, skipped: 0, retries: 0 };
-	assert.equal(isPlaywrightRunOk('pilot-d', 0, clean, { liveOk: true }), true);
-	assert.equal(isPlaywrightRunOk('pilot-d', 0, clean, { liveOk: true, crossTabOk: true }), true);
-	assert.equal(isPlaywrightRunOk('pilot-d', 0, clean, { liveOk: true, crossTabOk: false }), false);
-	assert.equal(isPlaywrightRunOk('pilot-d', 0, { ...clean, flaky: 1 }, { liveOk: true }), false);
-	assert.equal(isPlaywrightRunOk('pilot-d', 0, { ...clean, retries: 1 }, { liveOk: true }), false);
-	assert.equal(isPlaywrightRunOk('pilot-d', 0, { ...clean, expected: PILOT_MIN_EXPECTED_TESTS - 1 }, { liveOk: true }), false);
-	assert.equal(isPlaywrightRunOk('baseline', 0, { expected: 19, unexpected: 0, flaky: 0, skipped: 0, retries: 0 }, null), true);
-	assert.equal(isPlaywrightRunOk('baseline', 0, { expected: 19, unexpected: 0, flaky: 1, skipped: 0, retries: 1 }, null), false);
-});
+for (const [side, { file, titles }] of Object.entries(EXPECTED_SUITES)) {
+	const specs = titles.map((title) => ({ file, title, tests: [{ results: [{ status: 'passed' }] }] }));
+	const report = (cases = specs, overrides = {}) => parsePlaywrightJson(JSON.stringify({
+		stats: { expected: titles.length, unexpected: 0, flaky: 0, skipped: 0, ...overrides },
+		suites: [{ specs: cases }]
+	}));
+	const lastCase = specs.at(-1);
+
+	test(`${side} qualifies only the expected unique passing cases, regardless of order`, () => {
+		const otherCases = specs.slice(0, -1);
+		assert.equal(isPlaywrightRunOk(side, 0, report([...specs].reverse()), null), true);
+		assert.equal(isPlaywrightRunOk(side, 0, report([...otherCases, { ...lastCase, title: 'unrelated case' }]), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, report([...otherCases, otherCases[0]]), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, report(otherCases), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, report([...otherCases, { ...lastCase, file: 'other.spec.ts' }]), null), false);
+	});
+
+	test(`${side} rejects interrupted, skipped, flaky, or retried runs`, () => {
+		const withResults = (...statuses) => report([
+			...specs.slice(0, -1),
+			{ ...lastCase, tests: [{ results: statuses.map((status) => ({ status })) }] }
+		]);
+		assert.equal(isPlaywrightRunOk(side, 1, report(), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, withResults('interrupted'), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, withResults('skipped'), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, report(specs, { skipped: 1 }), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, report(specs, { flaky: 1 }), null), false);
+		assert.equal(isPlaywrightRunOk(side, 0, withResults('failed', 'passed'), null), false);
+	});
+
+	test(`${side} checks journey evidence when supplied`, () => {
+		const clean = report();
+		assert.equal(isPlaywrightRunOk(side, 0, clean, { liveOk: true }), true);
+		assert.equal(isPlaywrightRunOk(side, 0, clean, { liveOk: true, crossTabOk: true }), true);
+		assert.equal(isPlaywrightRunOk(side, 0, clean, { liveOk: true, crossTabOk: false }), false);
+	});
+}
 
 test('evaluateComparison rejects setup failure, post-setup errors, incomplete pairs, retries, and budget overruns', () => {
-	const okRun = (wallMs) => ({ ok: true, wallMs, retries: 0, flaky: 0, expected: PILOT_MIN_EXPECTED_TESTS });
+	const okRun = (wallMs) => ({ ok: true, wallMs, retries: 0, flaky: 0, expected: pilotTestCount });
 	const baseline = [1000, 1100, 1050, 1200, 1150].map(okRun);
 	const withinBudget = [2000, 2100, 2050, 2200, 2150].map(okRun);
 	const pass = evaluateComparison({ ok: true }, baseline, withinBudget, { expectedRuns: 5, budgetMs: 300_000 });
@@ -100,7 +128,7 @@ test('evaluateComparison rejects setup failure, post-setup errors, incomplete pa
 		failed: 0,
 		retries: 0,
 		flaky: 0,
-		testsExecutedTotal: 5 * PILOT_MIN_EXPECTED_TESTS,
+		testsExecutedTotal: 5 * pilotTestCount,
 		medianMs: 1100,
 		minMs: 1000,
 		maxMs: 1200,
@@ -123,7 +151,7 @@ test('evaluateComparison rejects setup failure, post-setup errors, incomplete pa
 		evaluateComparison(
 			{ ok: true },
 			baseline,
-			[...withinBudget.slice(0, 4), { ok: true, wallMs: 2100, retries: 1, flaky: 1, expected: PILOT_MIN_EXPECTED_TESTS }],
+			[...withinBudget.slice(0, 4), { ok: true, wallMs: 2100, retries: 1, flaky: 1, expected: pilotTestCount }],
 			{ expectedRuns: 5 }
 		).verdict,
 		'failed'
@@ -168,13 +196,16 @@ test('acquireCheckoutLock enforces one benchmark per checkout across separate TM
 	assert.equal(spawnSync('git', ['init', '-q'], { cwd: checkout }).status, 0);
 	try {
 		const first = await acquireCheckoutLock(checkout);
-		assert.equal(first.lockPath, join(realpathSync(checkout), '.git/nntune-library-benchmark-checkout.lock'));
-		assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: checkout, encoding: 'utf8' }).stdout.trim(), '');
-		await assert.rejects(
-			() => acquireCheckoutLock(checkout),
-			/Another library benchmark is already running for this checkout/
-		);
-		await first.release();
+		try {
+			assert.equal(first.lockPath, join(realpathSync(checkout), '.git/nntune-library-benchmark-checkout.lock'));
+			assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: checkout, encoding: 'utf8' }).stdout.trim(), '');
+			await assert.rejects(
+				() => acquireCheckoutLock(checkout),
+				/Another library benchmark is already running for this checkout/
+			);
+		} finally {
+			await first.release();
+		}
 
 		// Empty or malformed bytes left in the lock file never block a new run.
 		writeFileSync(first.lockPath, '{broken json', 'utf8');
