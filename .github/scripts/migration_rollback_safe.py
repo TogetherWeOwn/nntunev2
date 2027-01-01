@@ -11,7 +11,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from sql_lex import DOLLAR_TAG_RE, mask_quoted_sql, split_top_level_statements, tokens  # noqa: E402
+from sql_lex import DOLLAR_TAG_RE, do_block, mask_quoted_sql, split_top_level_statements, tokens  # noqa: E402
 
 CODE_PATHS = ("workers", "crates", "apps/web/src", "containers")
 # These files define test schemas. A definition there is not a production read.
@@ -27,8 +27,6 @@ QUALIFIED_NAME = r'(?:(?:"?\w+"?\.)?)"?(\w+)"?'
 GIT_TIMEOUT_SECONDS = 30
 
 
-DO_START = re.compile(r"DO\b", re.I)
-DO_PREFIX = re.compile(r"DO(?:\s+LANGUAGE\s+\w+)?\s*$", re.I)
 FUNCTION_START = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b", re.I)
 SQL_FUNCTION_LANGUAGE = re.compile(r'\bLANGUAGE\s+(?:"(?:sql|plpgsql)"|(?:sql|plpgsql)\b)', re.I)
 EXECUTE_PREFIX = re.compile(r"\bEXECUTE\s*$", re.I)
@@ -38,19 +36,19 @@ ENUM_RENAME = re.compile(rf"alter\s+type\s+{QUALIFIED_NAME}\s+rename\s+value\s+'
 
 def executable_body(statement: str, *, in_body: bool) -> str | None:
     """Open quoted code in DO, CREATE FUNCTION/PROCEDURE, and literal EXECUTE statements."""
-    is_do = DO_START.match(statement) is not None
+    if block := do_block(statement):
+        return block[0]
     is_function = (
         FUNCTION_START.match(statement) is not None
         and SQL_FUNCTION_LANGUAGE.search(mask_quoted_sql(statement)) is not None
     )
-    if not (is_do or is_function or in_body):
+    if not (is_function or in_body):
         return None
     for kind, start, end in tokens(statement):
         if kind not in ("string", "dollar"):
             continue
         prefix = mask_quoted_sql(statement[:start], identifiers=True)
-        if not ((is_do and DO_PREFIX.fullmatch(prefix))
-                or (is_function and re.search(r"\bAS\s*$", prefix, re.I))
+        if not ((is_function and re.search(r"\bAS\s*$", prefix, re.I))
                 or (in_body and EXECUTE_PREFIX.search(prefix) and not statement[end:].strip())):
             continue
         literal = statement[start:end]

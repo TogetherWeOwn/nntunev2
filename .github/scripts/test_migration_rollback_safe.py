@@ -74,6 +74,10 @@ END $$;"""
         self.assertEqual(safe.violations("DO $$ BEGIN EXECUTE 'DROP VIEW library'; END $$;"),
                          [("DROP VIEW", "library")])
 
+    def test_ddl_inside_a_do_block_with_a_quoted_language_is_refused(self):
+        sql = 'DO LANGUAGE "plpgsql" $$ BEGIN DROP TABLE public.retired; END $$;'
+        self.assertEqual(safe.violations(sql), [("DROP TABLE", "retired")])
+
     def test_function_body_checks_ddl_and_ignores_literal_text(self):
         sql = """CREATE FUNCTION retire() RETURNS void LANGUAGE plpgsql AS $fn$
         BEGIN

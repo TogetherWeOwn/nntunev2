@@ -495,6 +495,14 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         findings = migration_sql_lint.check_large_table_indexes([f"migrations/{migration.name}"], self.root)
         self.assertEqual([code for code, _, _ in findings], ["ban-concurrent-index-creation-in-transaction"])
 
+    def test_index_rules_reject_concurrent_ddl_in_an_escape_string_do_block(self):
+        migration = self.write_migration(
+            "0001_do.sql",
+            r"DO E'BEGIN PERFORM \'hi\'; CREATE INDEX CONCURRENTLY by_id ON public.retired (id); END';",
+        )
+        findings = migration_sql_lint.check_large_table_indexes([f"migrations/{migration.name}"], self.root)
+        self.assertEqual([code for code, _, _ in findings], ["ban-concurrent-index-creation-in-transaction"])
+
     def test_migration_already_on_main_is_not_linted_again_on_a_stacked_branch(self):
         header = "SET search_path = public, pg_catalog;\n"
         self.write_migration("0001_users.sql", "CREATE TABLE public.users (id TEXT PRIMARY KEY, email TEXT);\n")
@@ -1171,6 +1179,10 @@ class TestRuntimeQueryEdits(MigrationsGateTestCase):
         for problems in findings():
             self.assertEqual([(code, path) for code, path, _ in problems], [("unapplied-sql-file", LIBRARY)])
         self.write_migration("0002_retire.sql", "SET search_path = public, pg_catalog;\nSELECT 1;\n")
+        self.git("add", "-A")
+        for problems in findings():
+            self.assertEqual([(code, path) for code, path, _ in problems], [("unapplied-sql-file", LIBRARY)])
+        self.write_migration("0002_retire.sql", "SET search_path = public, pg_catalog;\nSELECT $é$; DROP TABLE public.retired; $é$;\n")
         self.git("add", "-A")
         for problems in findings():
             self.assertEqual([(code, path) for code, path, _ in problems], [("unapplied-sql-file", LIBRARY)])

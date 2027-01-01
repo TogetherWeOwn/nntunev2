@@ -30,7 +30,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from json_boundary import decode_json, expect_list, expect_object, optional_value, require_int, require_str  # noqa: E402
 import migration_rollback_safe as rollback_safe  # noqa: E402
-from sql_lex import DOLLAR_TAG_RE, mask_quoted_sql, split_top_level_statements, strip_sql_comments  # noqa: E402
+from sql_lex import DOLLAR_TAG_RE, do_block, mask_quoted_sql, split_top_level_statements, strip_sql_comments  # noqa: E402
 
 REPO_ROOT = SCRIPT_DIR.parents[1]
 SQUAWK_VERSION = "2.69.0"
@@ -249,11 +249,8 @@ ACL_STMT_RE = re.compile(
     rf"\b(GRANT|REVOKE)\b[^;]*?\bON\s+(?:TABLE\s+|ALL\s+TABLES\s+IN\s+SCHEMA\s+|FUNCTION\s+|SCHEMA\s+)?({QUALIFIED}(?:\s*,\s*{QUALIFIED})*)",
     re.I | re.S,
 )
-DO_BLOCK_RE = re.compile(
-    r"\bDO\s*(?:LANGUAGE\s+\w+\s*)?(?:'((?:[^']|'')*)'|(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)(.*?)\2)", re.I | re.S
-)
 EXECUTE_LITERAL_RE = re.compile(
-    r"\bEXECUTE\s+(?:'((?:[^']|'')*)'|(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)(.*?)\2)",
+    rf"\bEXECUTE\s+(?:'((?:[^']|'')*)'|({DOLLAR_TAG_RE.pattern})(.*?)\2)",
     re.I | re.S,
 )
 # Statements that define schema. A file without one holds a query, which ships inside its Worker.
@@ -1090,7 +1087,7 @@ def extract_file_specs(sql: str) -> FileSpecs:
         all_normalized.append(norm)
         for inner, _ in migration_statements(stmt):
             _apply_statement_to_state(inner, state, default_schema_ref)
-        if ACL_STMT_RE.match(stmt) or DO_BLOCK_RE.match(stmt):
+        if ACL_STMT_RE.match(stmt) or do_block(stmt) is not None:
             acl_statements.append(norm)
     return {
         "views": state.views,
@@ -1417,14 +1414,6 @@ def _all_run(outcomes: Collection[bool | None]) -> bool | None:
     return None if None in outcomes else True
 
 
-def _do_block_body(stmt: str) -> str | None:
-    """Return the code a DO statement runs, or None for any other statement."""
-    block = DO_BLOCK_RE.match(stmt)
-    if not block:
-        return None
-    return block.group(3) if block.group(1) is None else block.group(1).replace("''", "'")
-
-
 def _do_block_chunks(body: str) -> Iterator[tuple[str, bool, int]]:
     """Yield (chunk, certain, end) for a DO body, following only branches production can take."""
     cleaned = strip_sql_comments(body)
@@ -1485,10 +1474,11 @@ def _executed_sql(chunk: str) -> str:
 def migration_statements(sql: str) -> Iterator[tuple[str, bool]]:
     """Yield (statement, certain), opening DO blocks. certain is False when production may skip it."""
     for stmt in split_top_level_statements(sql):
-        body = _do_block_body(stmt)
-        if body is None:
+        block = do_block(stmt)
+        if block is None:
             yield stmt, True
             continue
+        body, _ = block
         for chunk, certain, _ in _do_block_chunks(body):
             for inner in split_top_level_statements(_executed_sql(chunk)):
                 yield inner, certain
@@ -1507,11 +1497,11 @@ def lift_do_blocks(sql: str) -> str:
     for stmt in split_top_level_statements(sql):
         start = cleaned.index(stmt, end)
         end = start + len(stmt)
-        body = _do_block_body(stmt)
-        if body is None:
+        block = do_block(stmt)
+        if block is None:
             continue
-        prefix = re.match(r"[^'$]*", stmt)
-        lifted = ["\n" * (prefix.group(0).count("\n") if prefix else 0)]
+        body, literal_start = block
+        lifted = ["\n" * stmt[:literal_start].count("\n")]
         done = 0
         for chunk, _, stop in _do_block_chunks(body):
             ddl = [s for s in split_top_level_statements(_executed_sql(chunk)) if LOCKING_DDL_RE.match(s)]
