@@ -4,7 +4,7 @@ import { installAccountLibrary } from './fixtures/account-library-mock.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { nextButton, openQueue, queueClick, queueSong } from './helpers/library-page.js';
 import { routeOnce } from './helpers/route-once.js';
-import { test as armed } from './helpers/private-music-fixture.js';
+import { fixtureCookie, test as armed } from './helpers/private-music-fixture.js';
 
 const song = (id: string, title: string) => ({ id, title, duration_ms: 272_000 });
 const listedCopy = song('00000000-0000-4000-8000-000000000004', 'Fourth Song');
@@ -27,6 +27,7 @@ const silence = readFileSync(new URL('../../../fixtures/cc0/approved-design-sile
 
 const share = (id: string) => `/library/tracks?track=${id}&t=0`;
 const account = '/account/security';
+const otherListener = { account: 'synthetic-second-listener', binding: 'E'.repeat(43) };
 const accountHeading = (page: Page) => page.getByRole('heading', { name: 'Account security' });
 const listings = (page: Page) => page.getByTestId('library-item');
 const row = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
@@ -42,7 +43,8 @@ const test = armed.extend<{ granted: string[] }>({
 			libraryItems: () => listed,
 			playableTrackId: (id) => (playable.has(id) ? id : undefined),
 			durationMsFor: () => edition.duration_ms,
-			audio: silence
+			audio: silence,
+			otherListener
 		});
 		await installAccountLibrary(page);
 		await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: true, autoplay: false } }));
@@ -234,7 +236,7 @@ for (const navigationApi of [true, false]) {
 	});
 }
 
-test('a used share stays empty after removing its track and reloading without a saved queue', async ({ page }) => {
+test('a used share stays empty when the same listener reloads without a saved queue', async ({ page, granted }) => {
 	await page.goto(share('first'));
 	await libraryReady(page);
 	await expectSelected(page, 'first', 1, 1);
@@ -251,6 +253,34 @@ test('a used share stays empty after removing its track and reloading without a 
 	await expect(listings(page)).toHaveCount(listed.length);
 	await expect(page.locator('#main-content')).not.toHaveAttribute('aria-busy', 'true');
 	await expect(selection).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Player', exact: true })).toHaveCount(0);
+	expect(granted).toEqual([]);
+});
+
+test('Back to a share used by another listener opens it after signing in', async ({ page, origin, granted }) => {
+	await page.route(`${origin}/v1/auth/magic/finish`, (route) => route.fulfill({
+		headers: { 'set-cookie': `${fixtureCookie}=${otherListener.account}; Path=/; HttpOnly; SameSite=Lax` },
+		json: { ok: true, email: 'second@example.test', return_path: account }
+	}));
+	await page.goto(share('first'));
+	await libraryReady(page);
+	await expectSelected(page, 'first', 1, 1);
+
+	await page.goto('/auth/magic?token=fixture-second-listener');
+	await page.getByRole('button', { name: 'Sign in with this link' }).click();
+	await expect(page).toHaveURL(account);
+	await expect(accountHeading(page)).toBeVisible();
+	await routerListening(page);
+	await expect(page.getByRole('region', { name: 'Player', exact: true })).toHaveCount(0);
+
+	// Go past the sign-in page to the existing share entry.
+	await page.evaluate(() => history.go(-2));
+	await expect(page).toHaveURL(share('first'));
+	await libraryReady(page);
+	await expectSelected(page, 'first', 1, 1);
+	const grant = page.waitForRequest((request) => new URL(request.url()).pathname === '/v1/plays' && request.method() === 'POST');
+	await expectPlays(page, granted, 'first');
+	expect(await (await grant).headerValue('x-nntune-session-binding')).toBe(otherListener.binding);
 });
 
 async function openAlbum(page: Page) {

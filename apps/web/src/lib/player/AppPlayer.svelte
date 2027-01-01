@@ -35,11 +35,11 @@
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
 
-	// The history entry keeps its claim across Back, Forward and player remounts.
-	function claimShareEntry() {
-		if (history.state?.libraryShareOwner) return false;
+	// The history entry keeps its claim for this sign-in across Back, Forward and player remounts.
+	function claimShareEntry(owner: string) {
+		if (history.state?.libraryShareOwner === owner) return false;
 		// The router's own replaceState would cancel a navigation that is still loading.
-		history.replaceState({ ...history.state, libraryShareOwner: 'consumed' }, '');
+		history.replaceState({ ...history.state, libraryShareOwner: owner }, '');
 		return true;
 	}
 

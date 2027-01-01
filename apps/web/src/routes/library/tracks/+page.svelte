@@ -76,9 +76,10 @@
 			return;
 		}
 		pendingShare = false;
-		if (player.claimShareEntry?.() === false) return;
 		const row = rows.find((candidate) => candidate.id === target.trackId);
 		if (!row || !player.queue.hasLibraryTrack(row.id) || !inputIsCurrent()) return;
+		const account = listing.account;
+		if (account && (!account.owner.isCurrent() || player.claimShareEntry?.(account.binding) === false)) return;
 		highlightId = row.id;
 		// A song found by Refresh opens only in an empty player. Otherwise the list just marks it.
 		if (late && player.queue.snapshot.tracks.length > 0) return;
