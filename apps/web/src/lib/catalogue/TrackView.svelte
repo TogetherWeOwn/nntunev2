@@ -4,6 +4,7 @@
 	import { ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import { shareMenuAction } from '../share/shareActions.js';
@@ -88,7 +89,7 @@
 		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
 			{#if view.kind === 'signin'}
 				<h1>Sign in to see this song</h1>
-				<p>Songs are for members. <a href="/login">Sign in</a> and we will bring you back.</p>
+				<p>Songs are for members. <SignInPrompt /></p>
 			{:else if view.kind === 'missing'}
 				<h1>We couldn’t find that song</h1>
 				<p>It may have moved, or the link is out of date. <a href="/home">Back to home</a></p>

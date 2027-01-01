@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 import datetime as dt
 import json
@@ -14,6 +15,8 @@ from database_sessions import census
 from staging_api_schema_gate import (
     GUARD_SQL, ROWS_SQL, CategorizedFailure, GateError, compare, load_expected, parse_rows)
 from staging_apply import SECRET_ENV, StagingApplyError, apply_files, load_entries, normalize_url
+
+Query = Callable[[dict[str, str], str], str]
 
 DATABASE = "nntunev2_production"
 # About five minutes between them. Both waits end before a migration starts.
@@ -34,7 +37,7 @@ def log(message):
     print(f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {message}", flush=True)
 
 
-def wait_for_slot(query, seconds, what):
+def wait_for_slot(query, seconds, what) -> Query:
     """Retry a query only while the cluster refuses its connection for want of a free session.
 
     That refusal means no statement ran. Every query passed here shares one time budget.
@@ -82,7 +85,7 @@ def census_first(query):
     return run
 
 
-def verify_runtime(env, *, query=psql):
+def verify_runtime(env: Mapping[str, str], *, query: Query = psql, check_return_path=False):
     host = env["PRODUCTION_DB_HOST"]
     user = env["PRODUCTION_DB_RUNTIME_LOGIN"]
     password = env["PRODUCTION_DB_RUNTIME_PASSWORD"]
@@ -90,7 +93,7 @@ def verify_runtime(env, *, query=psql):
         raise ValueError("Invalid production runtime identity")
     connection = connection_env(
         f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:5432/{DATABASE}?sslmode=verify-full")
-    observed = query(connection, """
+    sql = """
         SELECT 'runtime' WHERE current_database() = 'nntunev2_production'
         AND NOT has_database_privilege(current_user, 'nntunev2_staging', 'CONNECT')
         AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
@@ -99,8 +102,22 @@ def verify_runtime(env, *, query=psql):
         AND NOT EXISTS (
             SELECT 1 FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p
             WHERE NOT has_table_privilege(current_user, 'public.users', p)
-        );""")
-    if observed.strip() != "runtime":
+        );"""
+    if check_return_path:
+        # Keep the identity check and both column privileges in the same runtime session.
+        sql = "BEGIN READ ONLY;\n" + sql + """
+            SELECT atttypid = 'pg_catalog.text'::regtype, NOT attnotnull,
+                   pg_catalog.has_column_privilege(current_user, attrelid, attnum, 'SELECT'),
+                   pg_catalog.has_column_privilege(current_user, attrelid, attnum, 'INSERT')
+            FROM pg_catalog.pg_attribute
+            WHERE attrelid = 'public.magic_link_tokens'::regclass
+              AND attname = 'return_path' AND attnum > 0 AND NOT attisdropped
+              AND attgenerated = '';  -- The Worker inserts an explicit value.
+            COMMIT;"""
+    observed = query(connection, sql).strip().splitlines()
+    if check_return_path and observed != ["runtime", "t|t|t|t"]:
+        raise ValueError("Could not verify runtime SELECT and INSERT on nullable text public.magic_link_tokens.return_path")
+    if not check_return_path and observed != ["runtime"]:
         raise ValueError("Runtime privileges or logical target did not match")
 
 
@@ -174,23 +191,25 @@ def checked_ledger(root, env, query):
 
 
 def write_ledger(env, path, *, query=psql):
-    """Write what production applied and lacks, for checks/live-base of mausbot-tools. Reads only."""
+    """Write what production applied and lacks, for the local replay. Reads only."""
     _, _, applied, pending = checked_ledger(Path(__file__).resolve().parents[2], env, query)
     ledger = {"applied": [[file, sha] for file, sha, _ in applied], "pending": [file for file, _, _ in pending]}
     Path(path).write_text(json.dumps(ledger), encoding="utf-8")
     print(f"Production has {len(applied)} app migrations and lacks {len(pending)}.")
 
 
-def migrate_pending(env, *, query=psql, apply=apply_files):
+def migrate_pending(env: Mapping[str, str], *, query: Query = psql, apply: Callable[..., object] = apply_files):
     root = Path(__file__).resolve().parents[2]
     url, connection, _, pending = checked_ledger(root, env, query)
-    if not pending:
+    if pending:
+        with stage("migration apply"):
+            apply_app(root, env, url, apply)
+        with stage("ledger readback"):
+            ledger_prefix(root, connection, query, complete=True)
+    else:
         print("No pending app migrations; the ledger already matches the manifest.")
-        return
-    with stage("migration apply"):
-        apply_app(root, env, url, apply)
-    with stage("ledger readback"):
-        ledger_prefix(root, connection, query, complete=True)
+    with stage("runtime return_path check"):
+        verify_runtime(env, query=query, check_return_path=True)
 
 
 if __name__ == "__main__":

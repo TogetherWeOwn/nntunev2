@@ -231,8 +231,8 @@ describe('ApiClient', () => {
 			}) as unknown as typeof fetch;
 			const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
 			if (route.web === 'requestMagicLink') {
-				const email = route.input as { email: string };
-				await client.requestMagicLink(email.email);
+				const input = route.input as { email: string; returnPath?: string };
+				await client.requestMagicLink(input.email, undefined, input.returnPath);
 			} else if (route.web === 'finishMagicLink') {
 				const token = route.input as { token: string };
 				await client.finishMagicLink(token.token);
@@ -314,6 +314,18 @@ describe('sign-in challenge', () => {
 		await new ApiClient({ baseUrl: '', fetchFn, solveChallenge: solve }).requestMagicLink('a@example.com');
 		expect(solve).toHaveBeenCalledWith('site-key', 'signin');
 		expect(JSON.parse(String(fetchFn.mock.calls[1]![1]?.body))).toEqual({ email: 'a@example.com', turnstile_token: 'token-1' });
+	});
+
+	it('keeps the requested page through the sign-in challenge', async () => {
+		const fetchFn = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(required())
+			.mockResolvedValueOnce(Response.json({ ok: true }));
+		const client = new ApiClient({ baseUrl: '', fetchFn, solveChallenge: async () => 'token-1' });
+		await client.requestMagicLink('a@example.com', undefined, '/track/song');
+		expect(fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+			{ email: 'a@example.com', return_path: '/track/song' },
+			{ email: 'a@example.com', return_path: '/track/song', turnstile_token: 'token-1' }
+		]);
 	});
 
 	it('says so when the widget cannot run, and does not retry the start', async () => {

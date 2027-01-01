@@ -80,7 +80,7 @@ def used_at_base(root, base_ref, name):
     return result.returncode == 0
 
 
-def check(root, base_ref, only=None):
+def check(root: Path | str, base_ref: str, only: set[str] | None = None) -> list[str]:
     changed = git(root, "diff", "--name-only", "--diff-filter=AMR", f"{base_ref}...HEAD", "--", "migrations/*.sql").split()
     problems = []
     for path in changed:

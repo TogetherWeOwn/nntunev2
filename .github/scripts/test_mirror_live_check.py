@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import app_live_check
 import mirror_live_check as live
 
 
@@ -61,6 +62,17 @@ class MirrorLiveCheckTest(unittest.TestCase):
     def test_a_migration_of_the_app_database_does_not_stop_the_mirror(self):
         self.drop("app")
         self.assertEqual(self.check(self.live), [])
+
+    def test_app_preflight_ignores_a_mirror_drop_but_checks_an_app_drop(self):
+        self.drop()
+        app = self.root / "migrations/0003_app.sql"
+        app.write_text("SELECT 1;")
+        self.commit()
+        app_live_check.check_app(self.root, {self.live}, [app])
+        app.write_text("ALTER TABLE users DROP COLUMN sort_name;")
+        self.commit()
+        with self.assertRaisesRegex(SystemExit, "0003_app.sql: DROP COLUMN"):
+            app_live_check.check_app(self.root, {self.live, self.unused}, [app])
 
     def test_no_clear_answer_stops(self):
         self.drop()

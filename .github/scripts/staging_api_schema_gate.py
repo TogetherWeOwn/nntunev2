@@ -42,7 +42,7 @@ def _stage(category, fn, *args):
 MAX_ROWS_OUTPUT = 1_000_000
 
 
-def load_expected(manifest_path=None):
+def load_expected(manifest_path: pathlib.Path | None = None) -> list[tuple[str, str, tuple[tuple[str, str], ...]]]:
     if manifest_path is None:
         manifest_path = pathlib.Path(__file__).resolve().parents[2] / "migrations" / "manifest.toml"
     try:
