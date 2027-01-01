@@ -478,6 +478,23 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         self.assertEqual(index_problems, [])
         self.assertEqual(rollback_problems, [])
 
+    def test_index_rules_ignore_ddl_in_sql_literals_and_comments(self):
+        migration = self.write_migration(
+            "0001_comments.sql",
+            "COMMENT ON TABLE public.library IS 'Document CREATE INDEX CONCURRENTLY here';\n"
+            "COMMENT ON TABLE public.library IS $doc$DROP INDEX CONCURRENTLY here$doc$;\n"
+            "/* outer /* nested */ CREATE INDEX CONCURRENTLY ignored */\n",
+        )
+        self.assertEqual(migration_sql_lint.check_large_table_indexes([f"migrations/{migration.name}"], self.root), [])
+
+    def test_index_rules_reject_concurrent_ddl_executed_in_a_do_block(self):
+        migration = self.write_migration(
+            "0001_do.sql",
+            "DO $$ BEGIN EXECUTE 'CREATE INDEX CONCURRENTLY by_id ON public.library (id)'; END $$;",
+        )
+        findings = migration_sql_lint.check_large_table_indexes([f"migrations/{migration.name}"], self.root)
+        self.assertEqual([code for code, _, _ in findings], ["ban-concurrent-index-creation-in-transaction"])
+
     def test_migration_already_on_main_is_not_linted_again_on_a_stacked_branch(self):
         header = "SET search_path = public, pg_catalog;\n"
         self.write_migration("0001_users.sql", "CREATE TABLE public.users (id TEXT PRIMARY KEY, email TEXT);\n")
@@ -513,7 +530,7 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         shutil.copy2(REPO_ROOT / ".squawk.toml", self.root / ".squawk.toml")
         scripts_dst = self.root / ".github/scripts"
         scripts_dst.mkdir(parents=True)
-        for name in ("migration_sql_lint.py", "migration_rollback_safe.py", "json_boundary.py"):
+        for name in ("migration_sql_lint.py", "migration_rollback_safe.py", "json_boundary.py", "sql_lex.py"):
             shutil.copy2(REPO_ROOT / ".github/scripts" / name, scripts_dst / name)
         hooks_dir = self.root / ".githooks"
         hooks_dir.mkdir()
@@ -1135,6 +1152,32 @@ class TestRuntimeQueryEdits(MigrationsGateTestCase):
         self.git("add", "-A")
         for problems in (migration_sql_lint.check_working_tree(self.root, "HEAD"), migration_sql_lint.check_staged(self.root)):
             self.assertEqual({path for _, path, _ in problems}, migration_sql_lint.WATCHED_SCHEMA_SQL)
+
+    def test_watched_schema_deletion_requires_migrations_to_drop_its_objects(self):
+        schema = self.root / LIBRARY
+        schema.parent.mkdir(parents=True)
+        create = "CREATE TABLE public.retired (id uuid PRIMARY KEY);\n"
+        schema.write_text(create, encoding="utf-8")
+        self.write_migration("0001_base.sql", create)
+        self.init_git_base()
+        self.git("add", "-A")
+        self.git("commit", "-qm", "record schema")
+        schema.unlink()
+        self.git("add", "-A")
+
+        def findings():
+            return (migration_sql_lint.check_working_tree(self.root, "HEAD"), migration_sql_lint.check_staged(self.root))
+
+        for problems in findings():
+            self.assertEqual([(code, path) for code, path, _ in problems], [("unapplied-sql-file", LIBRARY)])
+        self.write_migration("0002_retire.sql", "SET search_path = public, pg_catalog;\nSELECT 1;\n")
+        self.git("add", "-A")
+        for problems in findings():
+            self.assertEqual([(code, path) for code, path, _ in problems], [("unapplied-sql-file", LIBRARY)])
+        self.write_migration("0002_retire.sql", "SET search_path = public, pg_catalog;\nDROP TABLE public.retired;\n")
+        self.git("add", "-A")
+        for problems in findings():
+            self.assertEqual(problems, [])
 
     def test_sql_that_another_tool_runs_needs_no_migration(self):
         self.write_migration("0001_base.sql")

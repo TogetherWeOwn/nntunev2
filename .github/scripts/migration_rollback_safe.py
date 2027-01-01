@@ -2,26 +2,75 @@
 """Fail a PR or commit whose new or changed migration cannot be rolled back: the live version keeps reading the old schema."""
 
 import argparse
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from sql_lex import DOLLAR_TAG_RE, mask_quoted_sql, split_top_level_statements, tokens  # noqa: E402
+
 CODE_PATHS = ("workers", "crates", "apps/web/src", "containers")
+# These files define test schemas. A definition there is not a production read.
+NON_RUNTIME_SCHEMA_PATHS = frozenset({
+    "workers/api/src/ingest_session_schema.sql",
+    "workers/api/src/ingest_session_completion_schema.sql",
+    "workers/api/src/ingest_session_part_schema.sql",
+    "workers/api/src/private_library_schema.sql",
+})
 NOT_A_COLUMN = {"constraint", "default", "not", "identity", "expression"}
 NAME = r'(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?(?:(?:"?\w+"?\.)?)"?(\w+)"?'
 QUALIFIED_NAME = r'(?:(?:"?\w+"?\.)?)"?(\w+)"?'
 GIT_TIMEOUT_SECONDS = 30
 
 
-def strip_comments(sql: str) -> str:
-    sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
-    return re.sub(r"--[^\n]*", " ", sql)
+DO_START = re.compile(r"DO\b", re.I)
+DO_PREFIX = re.compile(r"DO(?:\s+LANGUAGE\s+\w+)?\s*$", re.I)
+FUNCTION_START = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b", re.I)
+SQL_FUNCTION_LANGUAGE = re.compile(r'\bLANGUAGE\s+(?:"(?:sql|plpgsql)"|(?:sql|plpgsql)\b)', re.I)
+EXECUTE_PREFIX = re.compile(r"\bEXECUTE\s*$", re.I)
+DDL_START = re.compile(r"\b(?:drop|alter)\s+(?:table|materialized\s+view|view|function|procedure|type)\b", re.I)
+ENUM_RENAME = re.compile(rf"alter\s+type\s+{QUALIFIED_NAME}\s+rename\s+value\s+'((?:[^']|'')+)'\s+to\b")
 
 
-def statements(sql: str) -> list[str]:
-    return [" ".join(s.lower().split()) for s in strip_comments(sql).split(";") if s.strip()]
+def executable_body(statement: str, *, in_body: bool) -> str | None:
+    """Open quoted code in DO, CREATE FUNCTION/PROCEDURE, and literal EXECUTE statements."""
+    is_do = DO_START.match(statement) is not None
+    is_function = (
+        FUNCTION_START.match(statement) is not None
+        and SQL_FUNCTION_LANGUAGE.search(mask_quoted_sql(statement)) is not None
+    )
+    if not (is_do or is_function or in_body):
+        return None
+    for kind, start, end in tokens(statement):
+        if kind not in ("string", "dollar"):
+            continue
+        prefix = mask_quoted_sql(statement[:start], identifiers=True)
+        if not ((is_do and DO_PREFIX.fullmatch(prefix))
+                or (is_function and re.search(r"\bAS\s*$", prefix, re.I))
+                or (in_body and EXECUTE_PREFIX.search(prefix) and not statement[end:].strip())):
+            continue
+        literal = statement[start:end]
+        if tag := DOLLAR_TAG_RE.match(literal):
+            return literal[tag.end():-tag.end()]
+        return literal[literal.index("'") + 1:-1].replace("''", "'")
+    return None
+
+
+def ddl_statements(sql: str, *, in_body: bool = False) -> Iterator[tuple[str, str]]:
+    """Yield the code and original text of each candidate destructive statement."""
+    for statement in split_top_level_statements(sql):
+        if (body := executable_body(statement, in_body=in_body)) is not None:
+            yield from ddl_statements(body, in_body=True)
+            continue
+        scan = mask_quoted_sql(statement, identifiers=True)
+        ddl = DDL_START.search(scan) if in_body else DDL_START.match(scan)
+        if ddl is not None:
+            raw = statement[ddl.start():]
+            yield " ".join(mask_quoted_sql(raw).lower().split()), " ".join(raw.lower().split())
 
 
 def alter_clauses(statement: str) -> list[str]:
@@ -38,18 +87,9 @@ def alter_clauses(statement: str) -> list[str]:
     return clauses
 
 
-def ddl_start(statement: str) -> str:
-    """Cut a statement down to its first destructive DDL verb, including inside DO blocks."""
-    found = re.search(
-        r"\b(?:drop|alter)\s+(?:table|materialized\s+view|view|function|procedure|type)\b",
-        statement,
-    )
-    return statement[found.start():] if found else statement
-
-
 def violations(sql: str) -> list[tuple[str, str | None]]:
     found: list[tuple[str, str | None]] = []
-    for statement in map(ddl_start, statements(sql)):
+    for statement, raw in ddl_statements(sql):
         table = re.match(rf"alter table {NAME}\s+(.*)", statement)
         drop_tables = re.match(r"drop table\s+(.*)", statement)
         drop_views = re.match(r"drop\s+(?:materialized\s+)?view\s+(.*)", statement)
@@ -65,7 +105,7 @@ def violations(sql: str) -> list[tuple[str, str | None]]:
             statement,
         )
         alter_type_rename = re.match(
-            rf"alter\s+type\s+{QUALIFIED_NAME}\s+rename\s+(?:value\s+'([^']+)'\s+to\b|to\b)",
+            rf"alter\s+type\s+{QUALIFIED_NAME}\s+rename\s+(?:value\s+\?+\s+to\b|to\b)",
             statement,
         )
 
@@ -94,7 +134,9 @@ def violations(sql: str) -> list[tuple[str, str | None]]:
         elif alter_func_rename:
             found.append(("ALTER FUNCTION ... RENAME", alter_func_rename.group(1)))
         elif alter_type_rename:
-            found.append(("ALTER TYPE ... RENAME", alter_type_rename.group(2) or alter_type_rename.group(1)))
+            enum_rename = ENUM_RENAME.match(raw)
+            name = enum_rename.group(2).replace("''", "'") if enum_rename else alter_type_rename.group(1)
+            found.append(("ALTER TYPE ... RENAME", name))
         elif table:
             for clause in alter_clauses(table.group(2)):
                 if re.match(r"rename\b(?!\s+constraint)", clause):
@@ -122,8 +164,9 @@ def git(root: Path | str, *args: str) -> str:
 
 
 def used_at_base(root: Path | str, base_ref: str, name: str) -> bool:
+    exclusions = [f":(exclude,literal){path}" for path in sorted(NON_RUNTIME_SCHEMA_PATHS)]
     result = subprocess.run(
-        ["git", "-C", str(root), "grep", "-wiq", "-e", name, base_ref, "--", *CODE_PATHS],
+        ["git", "-C", str(root), "grep", "-wiq", "-e", name, base_ref, "--", *CODE_PATHS, *exclusions],
         check=False, capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
     )
     if result.returncode not in (0, 1):  # 1 is "not found"; anything else is a search that did not run.

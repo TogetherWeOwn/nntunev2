@@ -6,7 +6,7 @@ from pathlib import Path
 import migration_rollback_safe as safe
 
 
-def reasons(sql):
+def reasons(sql: str) -> list[str]:
     return [reason for reason, _ in safe.violations(sql)]
 
 
@@ -21,6 +21,7 @@ class ViolationTests(unittest.TestCase):
             ALTER TABLE users DROP CONSTRAINT users_tier;
             ALTER TABLE users RENAME CONSTRAINT a TO b;
             CREATE INDEX plays_at ON plays (at);
+            ALTER TABLE users ADD COLUMN note text CHECK (note <> 'not null');
             -- DROP TABLE commented_out;
         """), [])
 
@@ -70,13 +71,24 @@ END $$;"""
         self.assertEqual(reasons(rename), ["ALTER TABLE ... RENAME"])
         drop = "DO $$ BEGIN DROP TABLE IF EXISTS public.tracks; ALTER TABLE users DROP COLUMN legacy; END $$;"
         self.assertEqual(safe.violations(drop), [("DROP TABLE", "tracks"), ("DROP COLUMN", "legacy")])
+        self.assertEqual(safe.violations("DO $$ BEGIN EXECUTE 'DROP VIEW library'; END $$;"),
+                         [("DROP VIEW", "library")])
+
+    def test_function_body_checks_ddl_and_ignores_literal_text(self):
+        sql = """CREATE FUNCTION retire() RETURNS void LANGUAGE plpgsql AS $fn$
+        BEGIN
+            RAISE NOTICE 'Example: DROP VIEW library;';
+            DROP VIEW retired;
+        END
+        $fn$;"""
+        self.assertEqual(safe.violations(sql), [("DROP VIEW", "retired")])
 
 
 class RepositoryTests(unittest.TestCase):
-    def run_git(self, root, *args):
+    def run_git(self, root: Path, *args: str) -> None:
         subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
-    def repo(self, code, migration):
+    def repo(self, code: str, migration: str) -> Path:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -96,6 +108,19 @@ class RepositoryTests(unittest.TestCase):
     def test_drop_of_a_name_the_base_still_uses_is_refused(self):
         root = self.repo("SELECT legacy_flag FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
         self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+
+    def test_drop_text_in_literals_and_comments_is_allowed_even_for_a_live_view(self):
+        root = self.repo("SELECT id FROM library", """
+            COMMENT ON VIEW public.library IS 'Example: DROP VIEW library;';
+            SELECT $doc$DROP VIEW library;$doc$;
+            SELECT E'It\\'s an example: DROP VIEW library;';
+            /* outer /* nested */ DROP VIEW library; */
+            DO $$ BEGIN
+                RAISE NOTICE 'Example: DROP VIEW library;';
+                /* outer /* nested */ DROP VIEW library; */
+            END $$;
+        """)
+        self.assertEqual(safe.check(root, "HEAD~1"), [])
 
     def test_drop_of_a_name_the_base_no_longer_uses_is_allowed(self):
         root = self.repo("SELECT id FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")

@@ -30,6 +30,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from json_boundary import decode_json, expect_list, expect_object, optional_value, require_int, require_str  # noqa: E402
 import migration_rollback_safe as rollback_safe  # noqa: E402
+from sql_lex import DOLLAR_TAG_RE, mask_quoted_sql, split_top_level_statements, strip_sql_comments  # noqa: E402
 
 REPO_ROOT = SCRIPT_DIR.parents[1]
 SQUAWK_VERSION = "2.69.0"
@@ -104,13 +105,7 @@ SMALL_MIRROR_TABLES = frozenset({
     "mb_replication_packet",
 })
 
-# Non-migration schema SQL files never applied to production by deploys.
-WATCHED_SCHEMA_SQL = frozenset({
-    "workers/api/src/ingest_session_schema.sql",
-    "workers/api/src/ingest_session_completion_schema.sql",
-    "workers/api/src/ingest_session_part_schema.sql",
-    "workers/api/src/private_library_schema.sql",
-})
+WATCHED_SCHEMA_SQL = rollback_safe.NON_RUNTIME_SCHEMA_PATHS
 
 # SQL that a deploy step, an operator or a test runs itself. Product schema lives under workers/.
 EXEMPT_SQL_PREFIXES = (
@@ -127,7 +122,6 @@ EXEMPT_SQL_PREFIXES = (
 IDENT = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
 QUALIFIED = rf"{IDENT}(?:\s*\.\s*{IDENT})*"
 PG_NAME_BYTES = 63
-DOLLAR_TAG_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 
 CREATE_TABLE_RE = re.compile(
     rf"\bCREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+(IF\s+NOT\s+EXISTS\s+)?({QUALIFIED})(?=\s|\(|$)",
@@ -440,115 +434,6 @@ def git_blob_sha1(data: bytes) -> str:
     return hashlib.sha1(header + data).hexdigest()
 
 
-def strip_sql_comments(sql: str) -> str:
-    """Blank -- and /* ... */ comments, keeping every other character in place, quoted text included."""
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            end = sql.find("\n", i)
-            end = n if end == -1 else end
-            out.append(" " * (end - i))
-            i = end
-        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            start = i
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if sql[i] == "/" and i + 1 < n and sql[i + 1] == "*":
-                    depth += 1
-                    i += 2
-                elif sql[i] == "*" and i + 1 < n and sql[i + 1] == "/":
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            out.append(re.sub(r"[^\n]", " ", sql[start:i]))
-        elif ch in ("'", '"'):
-            quote = ch
-            out.append(ch)
-            i += 1
-            while i < n:
-                out.append(sql[i])
-                if sql[i] == quote:
-                    if i + 1 < n and sql[i + 1] == quote:
-                        out.append(sql[i + 1])
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-        elif ch == "$":
-            tag_match = DOLLAR_TAG_RE.match(sql, i)
-            if tag_match:
-                tag = tag_match.group(0)
-                end = sql.find(tag, i + len(tag))
-                if end == -1:
-                    out.append(sql[i:])
-                    break
-                out.append(sql[i : end + len(tag)])
-                i = end + len(tag)
-            else:
-                out.append(ch)
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
-
-
-def strip_string_literals_for_scan(sql: str) -> str:
-    """Replace single-quoted and dollar-quoted literals with empty quotes for call scanning."""
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch == "'":
-            out.append("''")
-            i += 1
-            while i < n:
-                if sql[i] == "'":
-                    if i + 1 < n and sql[i + 1] == "'":
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-        elif ch == '"':
-            out.append(ch)
-            i += 1
-            while i < n:
-                out.append(sql[i])
-                if sql[i] == '"':
-                    if i + 1 < n and sql[i + 1] == '"':
-                        out.append(sql[i + 1])
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-        elif ch == "$":
-            tag_match = DOLLAR_TAG_RE.match(sql, i)
-            if tag_match:
-                tag = tag_match.group(0)
-                end = sql.find(tag, i + len(tag))
-                if end == -1:
-                    out.append("''")
-                    break
-                out.append("''")
-                i = end + len(tag)
-            else:
-                out.append(ch)
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
-
-
 def normalize_sql(sql: str, *, lowercase_outside: bool = False) -> str:
     """Collapse whitespace only outside SQL string literals, dollar-quotes, and quoted identifiers."""
     out: list[str] = []
@@ -685,57 +570,6 @@ def normalize_pg_type(raw_type: str) -> str:
     for pat, repl in replacements:
         t = re.sub(pat, repl, t)
     return normalize_expr(t)
-
-
-def split_top_level_statements(sql: str) -> list[str]:
-    """Split comment-stripped SQL on semicolons outside quotes and dollar-quoted strings."""
-    cleaned = strip_sql_comments(sql)
-    statements: list[str] = []
-    buf: list[str] = []
-    i = 0
-    n = len(cleaned)
-    while i < n:
-        ch = cleaned[i]
-        if ch in ("'", '"'):
-            quote = ch
-            buf.append(ch)
-            i += 1
-            while i < n:
-                buf.append(cleaned[i])
-                if cleaned[i] == quote:
-                    if i + 1 < n and cleaned[i + 1] == quote:
-                        buf.append(cleaned[i + 1])
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-        elif ch == "$":
-            tag_match = DOLLAR_TAG_RE.match(cleaned, i)
-            if tag_match:
-                tag = tag_match.group(0)
-                end = cleaned.find(tag, i + len(tag))
-                if end == -1:
-                    buf.append(cleaned[i:])
-                    break
-                buf.append(cleaned[i : end + len(tag)])
-                i = end + len(tag)
-            else:
-                buf.append(ch)
-                i += 1
-        elif ch == ";":
-            stmt = "".join(buf).strip()
-            if stmt:
-                statements.append(stmt)
-            buf = []
-            i += 1
-        else:
-            buf.append(ch)
-            i += 1
-    tail = "".join(buf).strip()
-    if tail:
-        statements.append(tail)
-    return statements
 
 
 def split_top_level_commas(text: str) -> list[str]:
@@ -927,7 +761,7 @@ def has_volatile_default_or_rewrite(col_rest: str) -> bool:
         return True
     default_expr = extract_default_expr(col_rest)
     if default_expr:
-        unquoted = strip_string_literals_for_scan(default_expr)
+        unquoted = mask_quoted_sql(default_expr)
         if VOLATILE_FUNC_RE.search(unquoted):
             return True
     return False
@@ -1879,9 +1713,10 @@ def tables_created_before(root: Path, migration_rel: str) -> set[str]:
         m = MIGRATION_PATH.fullmatch(rel)
         if not m or int(m.group(1)) >= target_num:
             continue
-        cleaned = strip_sql_comments(path.read_text(encoding="utf-8", errors="replace"))
-        for created in CREATE_TABLE_RE.finditer(cleaned):
-            tables.add(bare_name(created.group(2)))
+        sql = path.read_text(encoding="utf-8", errors="replace")
+        for stmt, _ in migration_statements(sql):
+            if created := CREATE_TABLE_RE.match(stmt):
+                tables.add(bare_name(created.group(2)))
     return tables
 
 
@@ -1890,28 +1725,29 @@ def check_large_table_indexes(changed_migrations: Iterable[str], root: Path) -> 
     problems: list[Finding] = []
     for rel in changed_migrations:
         sql = (root / rel).read_text(encoding="utf-8", errors="replace")
-        cleaned = strip_sql_comments(sql)
-        if CONCURRENT_DDL_RE.search(cleaned):
-            problems.append((
-                "ban-concurrent-index-creation-in-transaction",
-                rel,
-                "CONCURRENTLY fails at deploy time because apply_migration.py runs every "
-                "migration inside --single-transaction; run CONCURRENTLY out-of-band before "
-                "recording CREATE INDEX IF NOT EXISTS (-- concurrent-index-prebuilt: <name>) "
-                "or DROP INDEX IF EXISTS (-- concurrent-index-predropped: <name>)",
-            ))
         is_mirror = targets.get(rel) == "mirror"
         prebuilt = {bare_name(match.group(1)) for match in PREBUILT_INDEX_ACK.finditer(sql)}
         predropped = {bare_name(match.group(1)) for match in PREDROPPED_INDEX_ACK.finditer(sql)}
         prior_tables = tables_created_before(root, rel)
         created_fresh_here: set[str] = set()
         created_indexes_here: set[str] = set()
-        for stmt, _ in migration_statements(cleaned):
-            for created in CREATE_TABLE_RE.finditer(stmt):
+        reported_concurrent = False
+        for stmt, _ in migration_statements(sql):
+            if not reported_concurrent and CONCURRENT_DDL_RE.match(stmt):
+                problems.append((
+                    "ban-concurrent-index-creation-in-transaction",
+                    rel,
+                    "CONCURRENTLY fails at deploy time because apply_migration.py runs every "
+                    "migration inside --single-transaction; run CONCURRENTLY out-of-band before "
+                    "recording CREATE INDEX IF NOT EXISTS (-- concurrent-index-prebuilt: <name>) "
+                    "or DROP INDEX IF EXISTS (-- concurrent-index-predropped: <name>)",
+                ))
+                reported_concurrent = True
+            if created := CREATE_TABLE_RE.match(stmt):
                 table = bare_name(created.group(2))
                 if table not in prior_tables:
                     created_fresh_here.add(table)
-            for idx in CREATE_INDEX_RE.finditer(stmt):
+            if idx := CREATE_INDEX_RE.match(stmt):
                 idx_name = bare_name(idx.group(3)) if idx.group(3) else None
                 if idx_name:
                     created_indexes_here.add(idx_name)
@@ -1929,7 +1765,7 @@ def check_large_table_indexes(changed_migrations: Iterable[str], root: Path) -> 
                         "prebuild the index CONCURRENTLY out-of-band, then record `CREATE INDEX IF NOT EXISTS` "
                         "with `-- concurrent-index-prebuilt: <index_name>`",
                     ))
-            drop_idx = DROP_INDEX_RE.search(stmt)
+            drop_idx = DROP_INDEX_RE.match(stmt)
             if drop_idx and not drop_idx.group(1):
                 if_exists = bool(drop_idx.group(2))
                 for raw_name in drop_idx.group(3).split(","):
@@ -2139,25 +1975,8 @@ def check_unapplied_sql_files(changed_sql: Sequence[str], effect_migrations: Ite
     for rel in changed_sql:
         target_path = root / rel
         before_text = read_base_file(git_root, base_commit, rel)
-        if not target_path.is_file():
-            if rel in WATCHED_SCHEMA_SQL:
-                problems.append((
-                    "unapplied-sql-file",
-                    rel,
-                    "watched schema SQL file was deleted; keep schema definitions intact or retire "
-                    "their objects explicitly through a migration",
-                ))
-            else:
-                before_specs = extract_file_specs(before_text)
-                if before_specs["views"] or before_specs["functions"] or before_specs["tables"] or before_specs["indexes"]:
-                    problems.append((
-                        "unapplied-sql-file",
-                        rel,
-                        "watched DDL SQL file was deleted without a migration retiring its definitions",
-                    ))
-            continue
-
-        after_text = target_path.read_text(encoding="utf-8", errors="replace")
+        deleted = not target_path.is_file()
+        after_text = "" if deleted else target_path.read_text(encoding="utf-8", errors="replace")
         before = extract_file_specs(before_text)
         after = extract_file_specs(after_text)
         if not any(map(SCHEMA_STATEMENT_RE.match, before["all_normalized"] + after["all_normalized"])):
@@ -2181,10 +2000,15 @@ def check_unapplied_sql_files(changed_sql: Sequence[str], effect_migrations: Ite
         if missing:
             listed = "; ".join(missing)
             noop_hint = f" ({'; '.join(noop_notes)})" if noop_notes else ""
+            change = (
+                f"watched schema SQL file was deleted without migrations retiring its definitions ({listed})"
+                if deleted
+                else f"changed SQL definition(s) ({listed}) are not produced by migrations in this change"
+            )
             problems.append((
                 "unapplied-sql-file",
                 rel,
-                f"changed SQL definition(s) ({listed}) are not produced by migrations in this change{noop_hint}; "
+                f"{change}{noop_hint}; "
                 "production deploys only apply numbered files in migrations/",
             ))
     return problems
