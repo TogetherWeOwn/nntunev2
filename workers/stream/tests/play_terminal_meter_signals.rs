@@ -291,47 +291,54 @@ fn assert_no_terminal_side_effects(
 
 #[test]
 fn missing_first_segment_terminal_failure_emits_article_missing() {
-    let (_, segs_gone, _) = fixture_track("gone", 20_000, 10_000);
-    let server = FakeNntp::start(HashMap::new());
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
+    let (_, segments, _) = fixture_track("gone", 20_000, 10_000);
+    let truncated = b"=ybegin line=128 size=20000 name=gone.flac\r\n";
+    let token = grant_for("track-gone");
 
-    for attempt in 1..=2usize {
-        let token = grant_for("track-gone");
-        let inp = input(&token, "track-gone", None, &server, &segs_gone);
-        assert!(
-            matches!(
-                play(&mut pool, &mut cache, &mut meter, SECRET, &inp),
-                Err(PlayError::ArticleMissing(_))
-            ),
-            "gone first segment must be ArticleMissing"
-        );
-        let missing = events_with_slug(&meter, ARTICLE_MISSING_SLUG);
-        assert_eq!(
-            missing.len(),
-            attempt,
-            "exactly one article_missing event per terminal play, got slugs {:?}",
-            slugs_of(&meter)
-        );
-        assert_terminal_shape(
-            missing[attempt - 1],
+    for (articles, expected_error, slug, excluded_slug) in [
+        (
+            HashMap::new(),
+            PlayError::ArticleMissing(segments[0].clone()),
             ARTICLE_MISSING_SLUG,
-            "track-gone",
-            &token,
-        );
-        assert!(
-            events_with_slug(&meter, DECODE_FAILED_SLUG).is_empty(),
-            "a missing article is not a decode failure; got slugs {:?}",
-            slugs_of(&meter)
-        );
+            DECODE_FAILED_SLUG,
+        ),
+        (
+            HashMap::from([(segments[0].clone(), truncated.to_vec())]),
+            PlayError::Decode(yenc::YencError::Truncated),
+            DECODE_FAILED_SLUG,
+            ARTICLE_MISSING_SLUG,
+        ),
+    ] {
+        let server = FakeNntp::start(articles);
+        let mut pool: StreamPool = Pool::new(4);
+        let mut cache = ContentCache::new();
+        let mut meter = MemoryMeter::default();
+        let inp = input(&token, "track-gone", None, &server, &segments);
+
+        for attempt in 1..=2 {
+            let error = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).err();
+            assert_eq!(error.as_ref(), Some(&expected_error));
+            let events = events_with_slug(&meter, slug);
+            assert_eq!(
+                events.len(),
+                attempt,
+                "exactly one {slug} event per terminal play, got slugs {:?}",
+                slugs_of(&meter)
+            );
+            assert_terminal_shape(events[attempt - 1], slug, "track-gone", &token);
+            assert!(
+                events_with_slug(&meter, excluded_slug).is_empty(),
+                "{slug} must not emit {excluded_slug}, got slugs {:?}",
+                slugs_of(&meter)
+            );
+            assert!(
+                !meter.has_kind(MeterKind::BytesServed),
+                "a play that never started serving meters no bytes, got slugs {:?}",
+                slugs_of(&meter)
+            );
+            assert_no_terminal_side_effects(&meter, &pool, &cache, "track-gone", slug);
+        }
     }
-    assert!(
-        !meter.has_kind(MeterKind::BytesServed),
-        "a play that never started serving meters no bytes; got slugs {:?}",
-        slugs_of(&meter)
-    );
-    assert_no_terminal_side_effects(&meter, &pool, &cache, "track-gone", "missing-first");
 }
 
 #[test]

@@ -62,6 +62,12 @@ test.each(['throw', 1, 1.25] as const)('a replacement reports a refused restore 
 	expect(get(speed.state)).toEqual({ rate, feedback: `Speed 1.3x not applied — still ${rate}x` });
 	expect(storage.setItem).toHaveBeenCalledTimes(result === 'throw' ? 1 : 2);
 	expect(storage.getItem()).toBe(result === 'throw' ? '1.3' : String(rate));
+
+	retire();
+	const next = attach();
+	const restored = result === 'throw' ? 1.3 : rate;
+	expect(next.audio.playbackRate).toBe(restored);
+	expect(get(speed.state)).toEqual({ rate: restored, feedback: '' });
 });
 
 test('retired source readback cannot publish or persist, and the next source restores the last verified rate', () => {

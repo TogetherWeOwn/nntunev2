@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const account = vi.hoisted(() => ({ clear: () => {} }));
-vi.mock('../auth-fence.js', () => ({
+vi.mock('../auth-fence.js', async (original) => ({
+	...(await original<typeof import('../auth-fence.js')>()),
+	signInSettled: async () => {},
 	observeAccountSession: (clear: () => void) => {
 		account.clear = clear;
 		const owner = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work: () => unknown) => work() };
@@ -51,6 +53,79 @@ it('hides at once, saves, and puts the song back when saving fails', async () =>
 	expect(hidden.isArtistHidden({ artistMbid: ARTIST })).toBe(false);
 });
 
+it('drops a hide still waiting its turn when the member who asked has gone', async () => {
+	const { hidden, hiddenMenuActions } = await import('./hidden.svelte.js');
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await hidden.load();
+	const first = Promise.withResolvers<Response>();
+	fetchMock.mockReturnValueOnce(first.promise);
+	let current = true;
+	const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => (current ? work() : undefined) } as never;
+	for (const { run } of hiddenMenuActions({ recordingMbid: SONG, title: 'Time', artist: 'Pink Floyd', artistMbid: ARTIST }, asker)) run();
+	await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+	current = false;
+	first.resolve(Response.json({ hidden: true }));
+	await vi.waitFor(() => expect(hidden.isArtistHidden({ artistMbid: ARTIST })).toBe(false));
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it.each([['says so when a hide from a menu fails', false, ['We couldn’t do that. Try again.']], ['tells the next member nothing of it', true, []]] as const)('%s', async (_, left, told) => {
+	const { hidden, hiddenMenuActions } = await import('./hidden.svelte.js');
+	const { onToasts } = await import('../shell/toasts.js');
+	let said: string[] = [];
+	onToasts((toasts) => { said = toasts.map(({ message }) => message); });
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await hidden.load();
+	const asker = { signal: new AbortController().signal, isCurrent: () => true, run: async () => { if (left) account.clear(); } } as never;
+	hiddenMenuActions({ recordingMbid: SONG, title: 'Time', artist: 'Pink Floyd' }, asker)[0]!.run();
+	expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(true);
+	await vi.waitFor(() => expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(false));
+	await new Promise((resolve) => setTimeout(resolve));
+	expect(said).toEqual(told);
+	expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('/v1/me/hidden/'), expect.anything());
+});
+
+it('tells an empty list from one that failed or is late, and asks again after a failure', async () => {
+	const hidden = await store();
+	fetchMock.mockResolvedValueOnce(new Response('{}', { status: 503 }));
+	expect(await hidden.known(1_000)).toBe(false);
+	const reply = Promise.withResolvers<Response>();
+	fetchMock.mockReturnValueOnce(reply.promise);
+	expect(await hidden.known(1)).toBe(false);
+	reply.resolve(list({ tracks: [], artists: [] }));
+	expect(await hidden.known(1_000)).toBe(true);
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+	account.clear();
+	expect(hidden.loaded).toBe(false);
+});
+
+it('after a 401 asks again only for a press, and works once the session answers', async () => {
+	const hidden = await store();
+	fetchMock.mockImplementation(async () => new Response('{}', { status: 401 }));
+	await hidden.load();
+	await hidden.load();
+	expect(fetchMock).toHaveBeenCalledTimes(1);
+	expect(await hidden.known(1_000)).toBe(false);
+	expect(hidden.signedOut).toBe(true);
+	await hidden.load();
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+	fetchMock.mockImplementation(async () => list());
+	expect(await hidden.known(1_000)).toBe(true);
+	expect(hidden.signedOut).toBe(false);
+	expect(hidden.isTrackHidden({ recordingMbid: SONG })).toBe(true);
+});
+
+it('forgets a 401 when the account changes', async () => {
+	const hidden = await store();
+	fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
+	expect(await hidden.known(1_000)).toBe(false);
+	account.clear();
+	expect(hidden.signedOut).toBe(false);
+	expect(hidden.tracks).toEqual([]);
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await vi.waitFor(() => expect(hidden.loaded).toBe(true));
+});
+
 it('forgets the list when the account changes', async () => {
 	const hidden = await store();
 	fetchMock.mockResolvedValueOnce(list());
@@ -65,4 +140,23 @@ it('offers only the menu entries it can act on', async () => {
 	expect(hiddenMenuActions({ recordingMbid: SONG, title: 'Time', artist: 'Pink Floyd', artistMbid: ARTIST }).map((a) => a.label))
 		.toEqual(['Hide this song', 'Don’t play this artist']);
 	expect(hiddenMenuActions({ recordingMbid: 'track-1', title: 'Time', artist: 'Pink Floyd' })).toEqual([]);
+});
+
+it('skips a song whose artist nobody has named yet only while an artist is hidden, and still checks the recording', async () => {
+	const { hidden, isQueueTrackBlocked } = await import('./hidden.svelte.js');
+	const song = { id: SONG, title: 'Time', artist: 'Pink Floyd', streamUrl: '', artistUnknown: true as const };
+	fetchMock.mockResolvedValueOnce(list({ tracks: [], artists: [] }));
+	await hidden.load();
+	expect(isQueueTrackBlocked(song)).toBe(false);
+	fetchMock.mockResolvedValueOnce(Response.json({ hidden: true }));
+	await hidden.hideArtist(ARTIST, 'Pink Floyd');
+	expect(isQueueTrackBlocked(song)).toBe(true);
+	expect(isQueueTrackBlocked({ ...song, artistUnknown: undefined, artistMbid: 'another artist' })).toBe(false);
+	expect(isQueueTrackBlocked({ ...song, artistUnknown: undefined, artistMbid: ARTIST })).toBe(true);
+	fetchMock.mockResolvedValueOnce(Response.json({}));
+	await hidden.unhideArtist(ARTIST);
+	expect(isQueueTrackBlocked(song)).toBe(false);
+	fetchMock.mockResolvedValueOnce(Response.json({ hidden: true }));
+	await hidden.hideTrack(SONG, song.title, song.artist);
+	expect(isQueueTrackBlocked(song)).toBe(true);
 });

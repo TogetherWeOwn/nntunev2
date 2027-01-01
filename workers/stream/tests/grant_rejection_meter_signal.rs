@@ -31,7 +31,9 @@ fn play_input<'a>(token: &'a str, track_id: &'a str) -> PlayInput<'a> {
         token,
         track_id,
         range: None,
-        server_addr: "127.0.0.1:119".parse::<SocketAddr>().unwrap(),
+        server_addr: "127.0.0.1:119"
+            .parse::<SocketAddr>()
+            .expect("valid loopback addr"),
         segments: &[],
         segment_ranges: None,
         cipher_key: 0,
@@ -140,7 +142,7 @@ fn accepted_grants_emit_nothing_new() {
     let mut cache = ContentCache::new();
     let mut meter = MemoryMeter::default();
     let plain = b"steady-state-audio".to_vec();
-    cache.put_track("track-9", plain.clone());
+    cache.put_track_at("track-9", plain.clone(), NOW);
 
     let token = grant::issue("user-1", "track-9", GOOD_EXP, SECRET);
     let input = play_input(&token, "track-9");

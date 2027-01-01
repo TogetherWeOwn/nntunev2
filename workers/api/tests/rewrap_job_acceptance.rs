@@ -24,7 +24,7 @@ const SEED_UPDATED_AT: i64 = 20;
 fn drive<F: Future>(future: F) -> F::Output {
     let waker = std::task::Waker::noop();
     let mut cx = TaskCx::from_waker(waker);
-    let mut pinned = Box::pin(future);
+    let mut pinned = std::pin::pin!(future);
     for _ in 0..10_000 {
         if let Poll::Ready(out) = pinned.as_mut().poll(&mut cx) {
             return out;

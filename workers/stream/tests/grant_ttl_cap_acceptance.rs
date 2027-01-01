@@ -80,10 +80,10 @@ fn expired_stays_expired_at_and_after_exp() {
 #[test]
 fn tampered_over_cap_token_is_bad_signature_not_a_ttl_rejection() {
     let token = token_exp(NOW + 86_400);
-    let mut tampered = token.clone();
-    let dot = tampered.find('.').unwrap();
-    let bytes = unsafe { tampered.as_bytes_mut() };
+    let dot = token.find('.').unwrap();
+    let mut bytes = token.into_bytes();
     bytes[dot + 1] = if bytes[dot + 1] == b'A' { b'B' } else { b'A' };
+    let tampered = String::from_utf8(bytes).unwrap();
     assert_eq!(
         grant::verify(&tampered, SECRET, NOW),
         Err(GrantError::BadSignature)

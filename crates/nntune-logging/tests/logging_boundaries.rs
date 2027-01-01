@@ -15,7 +15,12 @@ fn record(
 }
 
 fn assert_rejected(fields: Value) {
-    let direct = fields.as_object().unwrap().clone().into_iter().collect();
+    let direct = fields
+        .as_object()
+        .expect("fixture fields must be a JSON object")
+        .clone()
+        .into_iter()
+        .collect();
     assert!(fields_from_json(fields).is_err(), "JSON accepted fields");
     assert!(record(EVENT, direct, 0).is_err(), "record accepted fields");
 }
@@ -94,6 +99,10 @@ fn timestamps_with_years_outside_rfc3339_are_rejected() {
     assert_eq!(parsed["fields"], fields);
     assert_eq!(parsed["ts"], "9999-12-31T23:59:59.999Z");
     for millis in [LAST_MILLIS + 1, u64::MAX] {
-        assert!(record(EVENT, BTreeMap::new(), millis).is_err());
+        assert_eq!(
+            record(EVENT, BTreeMap::new(), millis).unwrap_err(),
+            LogError::BadTimestamp,
+            "timestamp {millis}"
+        );
     }
 }

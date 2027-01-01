@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 
 use nntune_backup::bundle;
 use nntune_backup::drill::{self, DrillError};
@@ -11,9 +11,14 @@ const MAX_FIXTURE_BYTES: usize = 16 * 1024 * 1024;
 const KEK_PREFIX: &str = "BACKUP_DRILL_KEK_V";
 
 fn usage() -> ! {
-    eprintln!("usage:");
-    eprintln!("  backup-drill synthetic [--bytes N (max {MAX_FIXTURE_BYTES})] [--tool NAME]");
-    eprintln!(
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "usage:");
+    let _ = writeln!(
+        stderr,
+        "  backup-drill synthetic [--bytes N (max {MAX_FIXTURE_BYTES})] [--tool NAME]"
+    );
+    let _ = writeln!(
+        stderr,
         "  backup-drill verify --rows <jsonl>   # KEKs via BACKUP_DRILL_KEK_V<version> (hex)"
     );
     std::process::exit(1);
@@ -94,20 +99,26 @@ fn main() {
             let plaintext: Vec<u8> = (0..bytes).map(|i| (i % 251) as u8).collect();
             match drill::run_synthetic_drill(&plaintext, tool) {
                 Ok((ev, bundle_dir, _)) => {
-                    println!("{}", serde_json::to_string_pretty(&ev).unwrap());
+                    let write_result = serde_json::to_string_pretty(&ev)
+                        .map_err(std::io::Error::other)
+                        .and_then(|json| write_stdout_line(&json));
                     if let Some(base) = bundle_dir.parent() {
                         let _ = std::fs::remove_dir_all(base);
+                    }
+                    if let Err(e) = write_result {
+                        let _ = writeln!(std::io::stderr().lock(), "error: {e}");
+                        std::process::exit(1);
                     }
                     if !ev.hash_match {
                         std::process::exit(2);
                     }
                 }
                 Err(DrillError::Bundle(bundle::BundleError::Io(_))) => {
-                    eprintln!("error: io failure");
+                    let _ = writeln!(std::io::stderr().lock(), "error: io failure");
                     std::process::exit(1);
                 }
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    let _ = writeln!(std::io::stderr().lock(), "error: {e}");
                     std::process::exit(2);
                 }
             }
@@ -125,13 +136,19 @@ fn main() {
             }
             let file = std::fs::File::open(rows).unwrap_or_else(|_| rows_read_failure());
             let keyring = keyring_from_env().unwrap_or_else(|e| {
-                eprintln!("error: {e}");
+                let _ = writeln!(std::io::stderr().lock(), "error: {e}");
                 std::process::exit(1);
             });
             let rep = verify::verify_reader(BufReader::new(file), &keyring, "backup-drill");
             drop(keyring);
             let rep = rep.unwrap_or_else(|_| rows_read_failure());
-            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            let write_result = serde_json::to_string_pretty(&rep)
+                .map_err(std::io::Error::other)
+                .and_then(|json| write_stdout_line(&json));
+            if let Err(e) = write_result {
+                let _ = writeln!(std::io::stderr().lock(), "error: {e}");
+                std::process::exit(1);
+            }
             if rep.failed > 0 || rep.rows == 0 {
                 std::process::exit(2);
             }
@@ -140,7 +157,16 @@ fn main() {
     }
 }
 
+fn write_stdout_line(line: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{line}")?;
+    out.flush()
+}
+
 fn rows_read_failure() -> ! {
-    eprintln!("error: invalid or unreadable rows export");
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "error: invalid or unreadable rows export"
+    );
     std::process::exit(1);
 }

@@ -20,7 +20,7 @@ function tab() {
 		/** Loads the page again: Library lists `listed` and nothing is queued yet. */
 		reload(listed: Track[]) {
 			const persistence = createLibraryQueuePersistence();
-			return { ...persistence, restored: persistence.restore(storage, empty, listed), refresh: (live: QueueState, now: Track[]) => persistence.restore(storage, live, now) };
+			return { ...persistence, restored: persistence.restore(storage, empty, () => listed), refresh: (live: QueueState, now: Track[]) => persistence.restore(storage, live, () => now) };
 		}
 	};
 }
@@ -73,7 +73,8 @@ it.each([
 	const page = tab();
 	page.reload([]).save(queue([track(recording), track('unlisted', { recordingMbid: other, artistMbid: artist })], 0));
 	const [key, raw] = [...page.values].at(-1)!;
-	const saved = JSON.parse(raw);
+	// Exercise a saved track without the separate, validated queue identity.
+	const { identities: _identities, ...saved } = JSON.parse(raw);
 	page.values.set(key, JSON.stringify({ ...saved, tracks: saved.tracks.map((song: Track) => ({ ...song, ...damaged })) }));
 	const { restored } = page.reload([track(recording)]);
 	expect(restored).toEqual(queue([track(recording), track('unlisted')], 0));

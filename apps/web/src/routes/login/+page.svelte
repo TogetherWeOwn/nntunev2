@@ -1,7 +1,6 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { ApiError } from '#lib/api/errors.js';
 
 	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
@@ -16,6 +15,7 @@
 
 	let email = $state('');
 	let status = $state<'idle' | 'sending' | 'sent' | 'error'>('idle');
+	let returns = $state(false);
 	let passkeyStatus = $state<
 		'idle' | 'working' | 'unsupported' | 'dismissed' | 'error' | 'email-required'
 	>('idle');
@@ -30,11 +30,11 @@
 		status = 'sending';
 		const attemptedEmail = email.trim();
 		try {
-			const { ApiClient } = await import('#lib/api/client.js');
+			const { emailSignInLink } = await import('#lib/email-login.js');
 			if (attempt.signal.aborted) return;
-			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
-			await client.requestMagicLink(attemptedEmail, attempt.signal);
+			const kept = await emailSignInLink(attemptedEmail, attempt.signal);
 			if (attempt.signal.aborted) return;
+			returns = kept;
 			status = 'sent';
 		} catch (error) {
 			if (attempt.signal.aborted) return;
@@ -147,7 +147,7 @@
 			</button>
 		</form>
 		{#if status === 'sent'}
-			<p role="status">Check your inbox for a sign-in link.</p>
+			<p role="status">Check your inbox for a sign-in link.{#if returns} Open it and we will bring you back.{/if}</p>
 		{:else if status === 'error'}
 			<p role="alert">Something went wrong. Try again.</p>
 		{/if}

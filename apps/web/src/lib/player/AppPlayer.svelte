@@ -98,6 +98,8 @@
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
 	$effect(() => { if (!signedOut) void hidden.load(); });
 	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
+	// An account switch clears the settings read at mount. Read the new listener's once they queue songs.
+	$effect(() => { if (!signedOut && !memberSettings.loaded && $queue.tracks.length) void untrack(memberSettings.load); });
 	let autoplayed: string | undefined;
 	$effect(() => {
 		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay
@@ -105,7 +107,8 @@
 		if (!seeds) return void (autoplayed = undefined);
 		if (seeds.key === autoplayed) return;
 		autoplayed = seeds.key;
-		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key));
+		const asker = untrack(() => player.sessionOwner);
+		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key, asker));
 	});
 	$effect.pre(() => {
 		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);
@@ -126,9 +129,14 @@
 		setRightPanel(queueSlot);
 		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
 	});
+	// Queue and Connect notices ("Could not reach …") reach a screen reader with the queue closed too. The open queue speaks
+	// them itself, so whatever it already said is not said again here when it closes.
+	const queueClosed = $derived(!showQueue && !shellQueue.hosted);
+	let spoken = $state.raw(player.queueAnnouncement);
+	$effect.pre(() => { if (!queueClosed) spoken = player.queueAnnouncement; });
 	let ListeningBar = $state.raw<typeof import('./ListeningBar.svelte').default>();
 	$effect(() => {
-		if ((player.connect.remote || player.connect.waiting) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
+		if ((player.connect.remote || player.connect.waiting || player.connect.pending) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
 	});
 	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
 	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);
@@ -157,6 +165,9 @@
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children(showNowPlaying ? nowPlayingSlot : null)}
 {#if ListeningBar}<ListeningBar />{/if}
+{#if player.device}
+	<p class="nt-visually-hidden" role="status" data-testid="player-announcement">{#key player.queueAnnouncement}{queueClosed && player.queueAnnouncement !== spoken ? player.queueAnnouncement.text : ''}{/key}</p>
+{/if}
 {#snippet connectAction()}
 	{#if controls}<controls.ConnectPicker />{/if}
 {/snippet}

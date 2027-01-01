@@ -3,6 +3,7 @@ import { expect, type Page } from '@playwright/test';
 import { installAccountLibrary } from './fixtures/account-library-mock.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { nextButton, openQueue, queueSong } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 import { test as armed } from './helpers/private-music-fixture.js';
 
 const song = (id: string, title: string) => ({ id, title, duration_ms: 272_000 });
@@ -85,11 +86,11 @@ const pageData = (path: string) => (url: URL) => {
 /** Holds the next request for `path`'s data until `release`. */
 async function hold(page: Page, matches: (url: URL) => boolean) {
 	const requested = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
-	await page.route(matches, async (route) => {
+	await routeOnce(page, matches, async (route) => {
 		requested.resolve();
 		await released.promise;
 		await route.fallback();
-	}, { times: 1 });
+	});
 	return { requested: requested.promise, release: released.resolve };
 }
 

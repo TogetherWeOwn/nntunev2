@@ -90,7 +90,7 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 				}
 				const reconciled = player.reconcileLibrary([...state.items, ...queue.snapshot.tracks], isCurrent);
 				if (reconciled && isCurrent() && receipt.deviceScope && receipt.storageScope) {
-					const next = queue.restoreLibraryQueue(receipt.storageScope, rowsFromLibrary(state.items).map(queuedRow));
+					const next = queue.restoreLibraryQueue(receipt.storageScope, () => rowsFromLibrary(state.items).map(queuedRow));
 					if (next && isCurrent()) {
 						queue.adoptCatalogueTracks(next.tracks.map((track) => track.id));
 						restored = replaceQueue(next);

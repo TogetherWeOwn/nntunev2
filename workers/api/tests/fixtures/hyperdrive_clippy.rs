@@ -20,3 +20,13 @@ async fn query_and_execute(
     generic.prepare_typed("SELECT 1", &[]).await?; // rejected
     Ok(())
 }
+
+#[allow(dead_code)]
+async fn wait_for_a_reply(url: worker::Url) -> worker::Result<()> {
+    let signal = worker::AbortController::default().signal();
+    worker::Fetch::Url(url.clone())
+        .send_with_signal(&signal)
+        .await?;
+    worker::Fetch::Url(url).send().await?; // rejected
+    Ok(())
+}

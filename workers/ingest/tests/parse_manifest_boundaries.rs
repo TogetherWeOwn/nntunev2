@@ -101,8 +101,8 @@ fn plan_and_hints() -> (AudioSelectionPlan, Vec<ExtractedAudio>) {
         "</nzb>",
         r#"<file date="1" subject="track02.flac"><segment bytes="100" number="1">seg-three@synthetic.invalid</segment></file></nzb>"#,
     );
-    let plan =
-        AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes())).unwrap();
+    let plan = AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes()))
+        .expect("test fixture");
     let extracted = plan
         .selections()
         .iter()
@@ -126,18 +126,31 @@ fn manifest_storage_and_grouping_share_the_ingest_owner_boundary() {
         prepare_manifest("job_fixture", "owner:other", &plan, extracted),
         Err(GroupingError::Manifest(ManifestError::Invalid))
     );
-    let mut stored = serde_json::to_value(manifest()).unwrap();
+
+    let (plan, extracted) = plan_and_hints();
+    let valid = prepare_manifest("job_fixture", "owner_other", &plan, extracted).unwrap();
+    let mut stored = serde_json::to_value(&valid).unwrap();
+    assert_eq!(
+        AcceptedAudioManifest::parse(&stored.to_string()).unwrap(),
+        valid
+    );
+    assert_eq!(
+        serde_json::from_value::<AcceptedAudioManifest>(stored.clone()).unwrap(),
+        valid
+    );
+
     stored["user_id"] = json!("owner:other");
     assert_eq!(
         AcceptedAudioManifest::parse(&stored.to_string()),
         Err(ManifestError::Invalid)
     );
-    assert!(serde_json::from_value::<AcceptedAudioManifest>(stored).is_err());
+    let error = serde_json::from_value::<AcceptedAudioManifest>(stored).unwrap_err();
+    assert_eq!(error.classify(), serde_json::error::Category::Data);
 }
 
 fn manifest() -> AcceptedAudioManifest {
     let (plan, extracted) = plan_and_hints();
-    prepare_manifest("job_fixture", "owner_fixture", &plan, extracted).unwrap()
+    prepare_manifest("job_fixture", "owner_fixture", &plan, extracted).expect("test fixture")
 }
 
 fn evidence(track_no: i32) -> MirrorEvidence {
