@@ -965,6 +965,153 @@ async fn target_fold_before_slot_release_does_not_borrow_live_proof() {
 }
 
 #[tokio::test]
+async fn fresh_equal_end_retry_updates_paid_evidence_without_reopening_a_terminal_target() {
+    for status in ["canceled", "incomplete_expired"] {
+        let mut fx = Fx::new().await;
+        fx.add_user("u1").await;
+        let mut expected = fx.seed_active("u1", "sub_old").await;
+        let mut listing = remote("sub_old", &[invoice("sub_old", 1), invoice("sub_old", 2)]);
+        listing.subscription.status = status.into();
+        let close = fx.fold_target("u1", &listing).await;
+        fx.put("u1", &close).await;
+        expected.status = status.into();
+        assert_eq!(fx.snap("sub_old").await, Some(expected.clone()));
+
+        listing.subscription.status = "active".into();
+        let mut tied = invoice("sub_old", 2);
+        tied.id = "inv_sub_old_z".into();
+        listing.invoices.push(tied);
+        let retry = fx.fold_target("u1", &listing).await;
+        assert_eq!(retry.read_anchor, expected.anchor);
+        assert_eq!(retry.row.status, "active");
+        fx.put("u1", &retry).await;
+        expected.anchor = Some("inv_sub_old_z".into());
+        assert_eq!(fx.snap("sub_old").await, Some(expected));
+        assert_eq!(fx.history_rows("sub_old").await, 3);
+        assert!(fx.live("u1").await.is_none());
+        fx.cleanup().await;
+    }
+}
+
+#[tokio::test]
+async fn terminal_status_survives_either_commit_order_and_allows_replacement() {
+    for status in ["canceled", "incomplete_expired"] {
+        for terminal_first in [true, false] {
+            let mut fx = Fx::new().await;
+            fx.add_user("u1").await;
+            let stored = fx.seed_active("u1", "sub_old").await;
+
+            // Both handlers read the same paid invoice before either commits.
+            let mut snapshot = remote("sub_old", &[invoice("sub_old", 1), invoice("sub_old", 2)]);
+            let active = fx.fold_target("u1", &snapshot).await;
+            snapshot.subscription.status = status.into();
+            let terminal = fx.fold_target("u1", &snapshot).await;
+            assert_eq!(active.row.status, "active");
+            assert!(!active.explicit_stale && !terminal.explicit_stale);
+            let writes = if terminal_first {
+                [&terminal, &active]
+            } else {
+                [&active, &terminal]
+            };
+            for write in writes {
+                fx.put("u1", write).await;
+            }
+            let ended = fx.snap("sub_old").await.unwrap();
+            assert_eq!(ended.status, status);
+            assert_eq!(ended.anchor, stored.anchor);
+            assert_eq!(ended.paid_through, stored.paid_through);
+            assert!(fx.live("u1").await.is_none());
+
+            let checkout = remote("sub_new", &[invoice("sub_new", 1), invoice("sub_new", 2)]);
+            let replacement = fx.fold_target("u1", &checkout).await;
+            fx.put("u1", &replacement).await;
+            fx.put("u1", &active).await;
+            let live = fx.live("u1").await.unwrap();
+            assert_eq!(live.stripe_subscription_id, "sub_new");
+            assert_eq!(live.status, "active");
+            assert_eq!(fx.snap("sub_old").await, Some(ended));
+            fx.cleanup().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn terminal_and_renewal_preserve_coverage_and_close_playback_in_either_order() {
+    use nntune_api::{billing, handlers, playback};
+
+    for (status, terminal_first) in [
+        ("canceled", true),
+        ("canceled", false),
+        ("incomplete_expired", true),
+        ("incomplete_expired", false),
+    ] {
+        let mut fx = Fx::new().await;
+        fx.add_user("u1").await;
+        let stored = fx.seed_active("u1", "sub_old").await;
+        let mut snapshot = remote("sub_old", &[invoice("sub_old", 1), invoice("sub_old", 2)]);
+        snapshot.subscription.status = status.into();
+        let terminal = fx.fold_target("u1", &snapshot).await;
+        assert!(!terminal.explicit_stale);
+        assert_eq!(terminal.row.status, status);
+        assert_eq!(terminal.row.paid_through_unix, stored.paid_through);
+
+        let mut renewal = remote(
+            "sub_old",
+            &[
+                invoice("sub_old", 1),
+                invoice("sub_old", 2),
+                invoice("sub_old", 3),
+            ],
+        );
+        renewal.subscription.current_period_end = Some(T + 3 * P);
+        let fresh = fx.fold_target("u1", &renewal).await;
+        assert_eq!(fresh.row.status, "active");
+        let writes = if terminal_first {
+            [&terminal, &fresh]
+        } else {
+            [&fresh, &terminal]
+        };
+        let mut expected = stored;
+        for write in writes {
+            fx.put("u1", write).await;
+            if write.row.status == status {
+                expected.status = status.into();
+            } else {
+                expected.period_end = Some(T + 3 * P);
+                expected.paid_through = Some(T + 3 * P);
+                expected.anchor = Some("inv_sub_old_3".into());
+            }
+            assert_eq!(fx.snap("sub_old").await, Some(expected.clone()));
+        }
+        assert_eq!(fx.history_rows("sub_old").await, 3);
+        let live = fx
+            .db
+            .query_opt(billing::subscription_live_select_statement(), &[&"u1"])
+            .await
+            .unwrap();
+        assert!(live.is_none());
+        let ever_paid = fx
+            .db
+            .query_one(billing::subscription_ever_paid_statement(), &[&"u1"])
+            .await
+            .unwrap()
+            .get("ever_paid");
+        let effective = billing::resolve_effective_plan(None, T + 2 * P + 1);
+        let refusal = playback::subscription_refusal(&effective, ever_paid).unwrap();
+        assert_eq!(refusal, playback::SubscriptionRefusal::Lapsed);
+        assert_eq!(handlers::subscription_refusal(refusal).status, 402);
+
+        fx.seed_active("u1", "sub_new").await;
+        assert_eq!(
+            fx.live("u1").await.unwrap().stripe_subscription_id,
+            "sub_new"
+        );
+        assert_eq!(fx.snap("sub_old").await, Some(expected));
+        fx.cleanup().await;
+    }
+}
+
+#[tokio::test]
 async fn trialing_row_recovers_to_active_and_past_due_on_the_same_paid_evidence() {
     let mut fx = Fx::new().await;
     for status in ["active", "past_due"] {
@@ -1574,9 +1721,11 @@ async fn abandoned_table_lock_expires_and_rollback_cleans_local_settings() {
 
 #[test]
 fn coupled_sql_relation_is_transformed_only_for_the_trusted_schema() {
-    let [lock, lookup, write] = billing_transaction_fixture::fixed_sql("billing_test_1_2");
+    let [lock, lookup, write, end_after_renewal] =
+        billing_transaction_fixture::fixed_sql("billing_test_1_2");
     assert!(lock.contains("billing_test_1_2.subscriptions IN SHARE ROW EXCLUSIVE"));
     assert!(lookup.contains("FROM billing_test_1_2.subscriptions WHERE"));
+    assert!(end_after_renewal.starts_with("UPDATE billing_test_1_2.subscriptions "));
     assert!(write.starts_with("INSERT INTO billing_test_1_2.subscriptions "));
     assert!(
         std::panic::catch_unwind(|| billing_transaction_fixture::fixed_sql("x; DROP")).is_err()

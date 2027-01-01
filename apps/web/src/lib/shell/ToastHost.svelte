@@ -2,7 +2,7 @@
 	import { dismissToast, type Toast } from '#lib/shell/toasts.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
-	let { toasts }: { toasts: Toast[] } = $props();
+	let { toasts, bare = false }: { toasts: readonly Toast[]; bare?: boolean } = $props();
 
 	function measureStack(stack: HTMLElement) {
 		const style = document.documentElement.style;
@@ -20,7 +20,7 @@
 	}
 </script>
 
-<div {@attach measureStack} class="nt-toasts" role="status" aria-live="polite">
+{#snippet items()}
 	{#each toasts as toast (toast.id)}
 		<div {@attach (node) => node.scrollIntoView({ block: 'nearest' })} class="nt-toast" data-testid="toast">
 			{#if toast.message}<span>{toast.message}</span>{/if}
@@ -30,43 +30,12 @@
 			{/if}
 		</div>
 	{/each}
-</div>
+{/snippet}
 
-<style>
-	.nt-toasts {
-		position: fixed;
-		inset-inline-end: var(--nt-space-3);
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) + var(--nt-space-3));
-		z-index: var(--nt-z-toast);
-		display: flex;
-		flex-direction: column;
-		gap: var(--nt-space-2);
-		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
-	}
-
-	:global(body:has(.duration.ask .failure)) .nt-toasts {
-		max-block-size: 35dvh;
-		overflow-y: auto;
-	}
-
-	.nt-toast {
-		display: flex;
-		align-items: center;
-		gap: var(--nt-space-2) var(--nt-space-3);
-		padding: var(--nt-space-2) var(--nt-space-3);
-		box-shadow: var(--nt-shadow-overlay);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
-		color: var(--nt-fg);
-	}
-
-	.nt-toast button {
-		padding: var(--nt-space-1) var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		white-space: nowrap;
-	}
-</style>
+{#if bare}
+	{@render items()}
+{:else}
+	<div {@attach measureStack} class="nt-toasts" role="status" aria-live="polite">
+		{@render items()}
+	</div>
+{/if}
