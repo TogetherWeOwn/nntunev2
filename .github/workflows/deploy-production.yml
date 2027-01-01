@@ -77,7 +77,6 @@ jobs:
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID }}
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
-      REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
       SERVICE_ACCOUNT_MONTHLY_REQUESTS: ${{ vars.SERVICE_ACCOUNT_MONTHLY_REQUESTS || '-1' }}
       HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
@@ -266,11 +265,16 @@ jobs:
           timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$mb" --tag "$DEPLOY_SHA"
 
       - name: Deploy Stream and the API without touching their secrets
+        id: deploy-api
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN: ${{ secrets.PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN }}
+          # Read the production Environment switch here for both rendering and the live-var check.
+          REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}
         run: |
           set -euo pipefail
+          export -n PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN
           umask 077
           state="$RUNNER_TEMP/worker-state.json"
           stream="$PWD/workers/stream/production.generated.json"
@@ -290,10 +294,14 @@ jobs:
           python3 -I ci/production-launch-config.py stream > "$stream"
           # A deploy replaces a Worker's plain vars, so refuse one that would drop a live var.
           python3 -I ci/production_worker_state.py check "$state" nntune-stream "$stream"
-          python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
+          PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN="$PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN" \
+            python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream" --tag "$DEPLOY_SHA"
           timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api" --tag "$DEPLOY_SHA"
+          if [[ "$REQUEST_FULFILMENT_PRODUCTION_ENABLED" == true ]]; then
+            echo 'fulfilment-enabled=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify the Workers kept their secrets and serve this commit
         env:
@@ -479,7 +487,7 @@ jobs:
           exit 1
 
       - name: Apply request-fulfilment database grants
-        if: env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'
+        if: steps.deploy-api.outputs.fulfilment-enabled == 'true'
         env:
           REQUEST_FULFILMENT_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
           REQUEST_FULFILMENT_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}

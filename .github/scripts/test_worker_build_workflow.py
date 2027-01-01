@@ -9,6 +9,7 @@ import sys
 import tempfile
 from textwrap import dedent
 import tomllib
+from typing import NotRequired, TypedDict, cast
 import unittest
 from unittest.mock import Mock, patch
 
@@ -28,6 +29,17 @@ WORKFLOW_SPEC.loader.exec_module(WORKFLOW)
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = "worker-build --release -- --locked"
+
+
+DeployStep = TypedDict("DeployStep", {
+    "name": str, "env": dict[str, str], "if": str, "run": str, "continue-on-error": NotRequired[bool],
+})
+
+
+class ProductionDeploy(TypedDict):
+    env: dict[str, str]
+    environment: dict[str, str]
+    steps: list[DeployStep]
 
 
 def job(text, name):
@@ -255,8 +267,13 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
     def test_production_web_observability_runs_after_read_only_gates_and_blocks_upload(self):
         import yaml
 
-        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())[
-            "jobs"]["deploy"]["steps"]
+        workflow = cast(dict[str, dict[str, ProductionDeploy]],
+                        yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text()))
+        deploy = workflow["jobs"]["deploy"]
+        # Must be read at step level so the production Environment variable is available,
+        # with no default that would make a deleted variable look like a requested shutdown.
+        self.assertNotIn("REQUEST_FULFILMENT_PRODUCTION_ENABLED", deploy["env"])
+        steps = deploy["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
             "Hold the API's Hyperdrive pool below its login limit",
@@ -268,9 +285,20 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             "Verify production serves this commit",
         )}
         self.assertEqual(sorted(at.values()), list(at.values()))
+        workers = steps[at["Deploy Stream and the API without touching their secrets"]]
+        self.assertEqual(workers["env"]["REQUEST_FULFILMENT_PRODUCTION_ENABLED"],
+                         "${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}")
+        token = "PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN"
+        self.assertEqual(deploy["environment"]["name"], "production")
+        self.assertNotIn(token, deploy["env"])
+        self.assertEqual(workers["env"][token], "${{ secrets.PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN }}")
+        run = workers["run"]
+        guard = 'python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"'
+        self.assertIn(f'{token}="${token}" \\', run)
+        self.assertLess(run.index(guard), run.index("wrangler deploy"))
         grants = steps[-1]
         self.assertEqual(grants["name"], "Apply request-fulfilment database grants")
-        self.assertEqual(grants["if"], "env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'")
+        self.assertEqual(grants["if"], "steps.deploy-api.outputs.fulfilment-enabled == 'true'")
         self.assertIn("request_fulfilment_database.py production", grants["run"])
         redact = steps[at["Apply and verify production query redaction"]]
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py apply", redact["run"])
