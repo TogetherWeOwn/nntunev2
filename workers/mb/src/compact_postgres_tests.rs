@@ -2,7 +2,9 @@
 //! (`tests/fixtures/compact_worker_parity.sql`).
 
 use super::compact::{self, Mirror};
+use super::http_layer::search_mirror;
 use super::*;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{config::Host, types::Type, Client, Config, NoTls, Row};
 
 const ABSENT: &str = "0ff00000-0000-4000-8000-000000000000";
@@ -117,6 +119,25 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     assert_eq!(ids.len(), 17);
     ids.push(ABSENT.into());
     let rows = read_all(&ids).await;
+    let mut row_mirror = Mirror::open(connect("SET ROLE worker_reader").await)
+        .await
+        .unwrap();
+    let q = "nightfall";
+    let search = |hits: Vec<SearchHit>| {
+        hits.iter()
+            .map(|hit| hit.to_json(Kind::Artist))
+            .collect::<Vec<_>>()
+    };
+    let expected_search = search(
+        search_mirror(&mut row_mirror, Kind::Artist, q, 3, 0)
+            .await
+            .unwrap(),
+    );
+    assert!(!expected_search.is_empty());
+    let artist_mbid = expected_search[0]["mbid"].as_str().unwrap();
+    let lookup = compact::lookup(Kind::Artist);
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&artist_mbid];
+    let expected_lookup = answer(&row_mirror.query(lookup, params).await.unwrap());
 
     // A read still on the row layout now fails instead of agreeing by accident.
     owner
@@ -132,13 +153,49 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         assert_eq!(packed, rows);
     }
 
+    // Separate held connections force each read path to recover from a stale layout.
+    let lookup_mirror = Mirror::open(connect("SET ROLE worker_reader").await)
+        .await
+        .unwrap();
+    let mut search_connection = Mirror::open(connect("SET ROLE worker_reader").await)
+        .await
+        .unwrap();
+    assert!(lookup_mirror.is_packed());
+    assert!(search_connection.is_packed());
+
     owner
         .batch_execute(
             "GRANT SELECT ON ALL TABLES IN SCHEMA public TO worker_reader;
-             REVOKE ALL ON SCHEMA mb_pruned FROM worker_reader;
+             REVOKE ALL ON SCHEMA mb_pruned FROM worker_reader",
+        )
+        .await
+        .unwrap();
+    let error = lookup_mirror.query(lookup, params).await.unwrap_err();
+    assert_eq!(error.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    let error = search_mirror(&mut search_connection, Kind::Artist, q, 3, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(error.stage(), RepoStage::Query);
+
+    // Restore access, then apply the two rollback changes in the same commit.
+    owner
+        .batch_execute("GRANT USAGE ON SCHEMA mb_pruned TO worker_reader")
+        .await
+        .unwrap();
+    owner
+        .batch_execute(
+            "REVOKE ALL ON SCHEMA mb_pruned FROM worker_reader;
              DROP TABLE mb_pruned.mb_cutover_active",
         )
         .await
         .unwrap();
+    assert_eq!(
+        answer(&lookup_mirror.query(lookup, params).await.unwrap()),
+        expected_lookup
+    );
+    let hits = search_mirror(&mut search_connection, Kind::Artist, q, 3, 0)
+        .await
+        .unwrap();
+    assert_eq!(search(hits), expected_search);
     assert_eq!(read_all(&ids).await, rows);
 }

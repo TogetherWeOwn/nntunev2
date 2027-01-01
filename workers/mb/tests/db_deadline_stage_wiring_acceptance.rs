@@ -185,7 +185,7 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
         lookup_query == 1,
         "lookup must stage its driver failure as Query once, found {lookup_query}"
     );
-    let search = slice_between(&http, "async fn search(", "async fn release_recordings(");
+    let search = slice_between(&http, "async fn search_mirror(", "fn hit_from_row(");
     let search_query = search.matches("RepoStage::Query").count();
     assert!(
         search_query == 1,
@@ -266,7 +266,10 @@ fn readme_documents_the_deadline_and_staged_failure_line() {
 #[test]
 fn search_sets_each_tier_floor_inside_a_bounded_read_only_transaction() {
     let http = http_layer_source();
-    let search = slice_between(&http, "async fn search(", "async fn release_recordings(");
+    let entry = slice_between(&http, "async fn search(", "async fn release_recordings(");
+    assert!(entry.contains("let search = search_mirror("));
+    assert!(entry.contains("with_db_deadline(Self::db_budget(), search)"));
+    let search = slice_between(&http, "async fn search_mirror(", "fn hit_from_row(");
     let mut last = 0;
     for needle in [
         "impl SearchTier for PgSearchTier",
@@ -280,7 +283,7 @@ fn search_sets_each_tier_floor_inside_a_bounded_read_only_transaction() {
     ] {
         assert_eq!(search.matches(needle).count(), 1, "exactly one `{needle}`");
         let at = search.find(needle).unwrap();
-        assert!(at > last, "`{needle}` is out of order in PgRepo::search");
+        assert!(at > last, "`{needle}` is out of order in search_mirror");
         last = at;
     }
 }

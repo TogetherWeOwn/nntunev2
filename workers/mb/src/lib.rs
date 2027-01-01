@@ -1677,54 +1677,10 @@ mod http_layer {
             limit: u32,
             offset: u32,
         ) -> Result<Vec<SearchHit>, RepoError> {
-            struct PgSearchTier<'a, 'c> {
-                tx: &'a tokio_postgres::Transaction<'c>,
-                statement: &'a tokio_postgres::Statement,
-                normalized_q: &'a str,
-            }
-
-            impl SearchTier for PgSearchTier<'_, '_> {
-                async fn page_at(
-                    &mut self,
-                    floor: &'static str,
-                ) -> Result<Vec<SearchHit>, RepoError> {
-                    self.tx
-                        .batch_execute(&search_floor_sql(floor))
-                        .await
-                        .map_err(query_failed)?;
-                    let rows = self
-                        .tx
-                        .query(self.statement, &[&self.normalized_q])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))?;
-                    rows.iter().map(hit_from_row).collect()
-                }
-            }
-
             let outcome: Result<Vec<SearchHit>, RepoError> = async {
                 let mut client = self.connect().await?;
-                let sql = client.pick(compact::search(kind, limit, offset));
-                with_db_deadline(Self::db_budget(), async {
-                    let tx = client
-                        .build_transaction()
-                        .read_only(true)
-                        .start()
-                        .await
-                        .map_err(query_failed)?;
-                    tx.batch_execute(&search_tx_timeout_sql())
-                        .await
-                        .map_err(query_failed)?;
-                    let statement = tx.prepare(sql.as_str()).await.map_err(query_failed)?;
-                    let mut tier = PgSearchTier {
-                        tx: &tx,
-                        statement: &statement,
-                        normalized_q,
-                    };
-                    let hits = search_by_tiers(&mut tier, limit).await?;
-                    tx.commit().await.map_err(query_failed)?;
-                    Ok(hits)
-                })
-                .await
+                let search = search_mirror(&mut client, kind, normalized_q, limit, offset);
+                with_db_deadline(Self::db_budget(), search).await
             }
             .await;
             if let Err(err) = &outcome {
@@ -2028,6 +1984,82 @@ mod http_layer {
                 .try_get("medium_no")
                 .map_err(|_| RepoError::new(RepoStage::Decode))?,
         })
+    }
+
+    pub(super) async fn search_mirror(
+        client: &mut compact::Mirror,
+        kind: Kind,
+        normalized_q: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<SearchHit>, RepoError> {
+        struct PgSearchTier<'a, 'c> {
+            tx: &'a tokio_postgres::Transaction<'c>,
+            statement: &'a tokio_postgres::Statement,
+            normalized_q: &'a str,
+            layout_error: bool,
+        }
+
+        impl SearchTier for PgSearchTier<'_, '_> {
+            async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError> {
+                self.tx
+                    .batch_execute(&search_floor_sql(floor))
+                    .await
+                    .map_err(query_failed)?;
+                let rows = self
+                    .tx
+                    .query(self.statement, &[&self.normalized_q])
+                    .await
+                    .map_err(|error| {
+                        self.layout_error = compact::Mirror::is_layout_error(&error);
+                        RepoError::new(RepoStage::Query)
+                    })?;
+                rows.iter().map(hit_from_row).collect()
+            }
+        }
+
+        let [row, packed] = compact::search(kind, limit, offset);
+        loop {
+            let is_packed = client.is_packed();
+            let sql = if is_packed { &packed } else { &row };
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(query_failed)?;
+            tx.batch_execute(&search_tx_timeout_sql())
+                .await
+                .map_err(query_failed)?;
+
+            let error = match tx.prepare(sql.as_str()).await {
+                Ok(statement) => {
+                    let mut tier = PgSearchTier {
+                        tx: &tx,
+                        statement: &statement,
+                        normalized_q,
+                        layout_error: false,
+                    };
+                    match search_by_tiers(&mut tier, limit).await {
+                        Ok(hits) => {
+                            tx.commit().await.map_err(query_failed)?;
+                            return Ok(hits);
+                        }
+                        Err(error) if is_packed && tier.layout_error => error,
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) if is_packed && compact::Mirror::is_layout_error(&error) => {
+                    query_failed(error)
+                }
+                Err(error) => return Err(query_failed(error)),
+            };
+            // The marker probe must run outside the failed search transaction.
+            tx.rollback().await.map_err(query_failed)?;
+            if !client.confirm_rollback().await {
+                return Err(error);
+            }
+        }
     }
 
     fn hit_from_row(row: &tokio_postgres::Row) -> Result<SearchHit, RepoError> {

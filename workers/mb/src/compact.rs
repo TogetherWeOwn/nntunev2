@@ -1,6 +1,8 @@
 //! Every read as a pair: its statement on the row tables, then its twin on the packed mirror.
 //! `Mirror` accepts only pairs, so no read can stay behind on one layout.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Error, Row, TransactionBuilder};
 
@@ -16,21 +18,55 @@ const LAYOUT: &str = "
 
 pub(super) struct Mirror {
     client: Client,
-    packed: bool,
+    packed: AtomicBool,
 }
 
 impl Mirror {
     pub(super) async fn open(client: Client) -> Result<Self, Error> {
         let packed = client.query_one(LAYOUT, &[]).await?.try_get(0)?;
-        Ok(Self { client, packed })
+        Ok(Self {
+            client,
+            packed: AtomicBool::new(packed),
+        })
     }
 
+    #[cfg(test)]
     pub(super) fn pick<T>(&self, [row, packed]: [T; 2]) -> T {
-        if self.packed {
+        if self.is_packed() {
             packed
         } else {
             row
         }
+    }
+
+    pub(super) fn is_packed(&self) -> bool {
+        self.packed.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn is_layout_error(error: &Error) -> bool {
+        matches!(
+            error.code(),
+            Some(
+                &SqlState::INSUFFICIENT_PRIVILEGE
+                    | &SqlState::UNDEFINED_TABLE
+                    | &SqlState::INVALID_SCHEMA_NAME
+                    | &SqlState::UNDEFINED_FUNCTION
+            )
+        )
+    }
+
+    pub(super) async fn confirm_rollback(&self) -> bool {
+        // The rollback revokes compact access and drops the marker in one commit.
+        let active = self
+            .client
+            .query_one(LAYOUT, &[])
+            .await
+            .and_then(|row| row.try_get::<_, bool>(0));
+        if matches!(active, Ok(false)) {
+            self.packed.store(false, Ordering::Relaxed);
+            return true;
+        }
+        false
     }
 
     pub(super) async fn query(
@@ -38,7 +74,15 @@ impl Mirror {
         read: [&str; 2],
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, Error> {
-        self.client.query(self.pick(read), params).await
+        let [row, packed] = read;
+        if self.is_packed() {
+            match self.client.query(packed, params).await {
+                Err(ref error) if Self::is_layout_error(error) && self.confirm_rollback().await => {
+                }
+                result => return result,
+            }
+        }
+        self.client.query(row, params).await
     }
 
     pub(super) async fn query_opt(
@@ -46,7 +90,15 @@ impl Mirror {
         read: [&str; 2],
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, Error> {
-        self.client.query_opt(self.pick(read), params).await
+        let [row, packed] = read;
+        if self.is_packed() {
+            match self.client.query_opt(packed, params).await {
+                Err(ref error) if Self::is_layout_error(error) && self.confirm_rollback().await => {
+                }
+                result => return result,
+            }
+        }
+        self.client.query_opt(row, params).await
     }
 
     pub(super) fn build_transaction(&mut self) -> TransactionBuilder<'_> {
