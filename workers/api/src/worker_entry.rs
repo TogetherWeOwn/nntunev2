@@ -38,7 +38,7 @@ pub(crate) mod billing_deadline_test;
 pub(crate) mod billing_webhook_ack_test;
 
 use crate::native_rest::{playlist_route, PlaylistRoute};
-use crate::postgres::{PgClient, PgConnect, PgQuery};
+use crate::postgres::{MirrorQuery, PgClient, PgConnect, PgQuery};
 use crate::session::SessionRecord;
 use crate::vault::{
     AuditEvent, ValidatedTarget, DIAL_TIMEOUT_MS, MAX_DIAL_ADDRESSES, TOTAL_TIMEOUT_MS,
@@ -2254,11 +2254,9 @@ impl PgStore {
         let track = cursor.map(|c| c.track_no);
         let mirror = self.connect_mirror().await?;
         let rows = mirror
-            .query_typed(
-                mirror.mirror_statement(
-                    crate::catalogue::tracks_page_statement(),
-                    crate::catalogue_compact::TRACKS_PAGE,
-                ),
+            .query_mirror(
+                crate::catalogue::tracks_page_statement(),
+                crate::catalogue_compact::TRACKS_PAGE,
                 &[
                     (&pair_releases, Type::TEXT_ARRAY),
                     (&pair_recordings, Type::TEXT_ARRAY),
@@ -2359,11 +2357,9 @@ impl PgStore {
         }
         let mirror = self.connect_mirror().await?;
         let rows = mirror
-            .query_typed(
-                mirror.mirror_statement(
-                    crate::meter_sink::track_meter_meta_mirror_statement(),
-                    crate::catalogue_compact::RECORDING_DURATION,
-                ),
+            .query_mirror(
+                crate::meter_sink::track_meter_meta_mirror_statement(),
+                crate::catalogue_compact::RECORDING_DURATION,
                 &[(&mbid, Type::TEXT)],
             )
             .await
@@ -7738,11 +7734,9 @@ impl Store for PgStore {
                 release_mbids.dedup();
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::library_enrichment_statement(),
-                            crate::catalogue_compact::LIBRARY_ENRICHMENT,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::library_enrichment_statement(),
+                        crate::catalogue_compact::LIBRARY_ENRICHMENT,
                         &[
                             (&release_mbids, Type::TEXT_ARRAY),
                             (&recording_mbids, Type::TEXT_ARRAY),
@@ -7831,11 +7825,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_artists");
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::artists_list_statement(),
-                            crate::catalogue_compact::ARTISTS,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::artists_list_statement(),
+                        crate::catalogue_compact::ARTISTS,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7883,11 +7875,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_releases");
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::releases_list_with_group_statement(),
-                            crate::catalogue_compact::RELEASES_WITH_GROUP,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::releases_list_with_group_statement(),
+                        crate::catalogue_compact::RELEASES_WITH_GROUP,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7934,11 +7924,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_tracks");
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::tracks_list_statement(),
-                            crate::catalogue_compact::TRACKS,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::tracks_list_statement(),
+                        crate::catalogue_compact::TRACKS,
                         &[
                             (&pair_releases, Type::TEXT_ARRAY),
                             (&pair_recordings, Type::TEXT_ARRAY),
@@ -8878,11 +8866,9 @@ impl Store for PgStore {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::release_read_statement(),
-                            crate::catalogue_compact::RELEASE,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::release_read_statement(),
+                        crate::catalogue_compact::RELEASE,
                         &[(&mbid, Type::TEXT)],
                     )
                     .await
@@ -8911,11 +8897,9 @@ impl Store for PgStore {
                 let mirror = self.connect_mirror().await?;
                 let limit = i64::from(crate::catalogue::CATALOGUE_RELEASE_TRACKS_MAX);
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::release_tracks_statement(),
-                            crate::catalogue_compact::RELEASE_TRACKS,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::release_tracks_statement(),
+                        crate::catalogue_compact::RELEASE_TRACKS,
                         &[(&mbid, Type::TEXT), (&limit, Type::INT8)],
                     )
                     .await
