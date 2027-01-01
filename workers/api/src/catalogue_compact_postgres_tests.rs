@@ -8,7 +8,7 @@ use tokio_postgres::{config::Host, Client, Config, NoTls};
 
 const MEMBER: &str = "parity-member";
 const COMPILATION: &str = "c0000000-0000-0000-0000-000000000009";
-const RELEASES: [&str; 9] = [
+const RELEASES: [&str; 10] = [
     "00000000-0000-0000-0000-000000000001",
     "00000000-0000-0000-0000-000000000002",
     "00000000-0000-0000-0000-000000000003",
@@ -18,12 +18,16 @@ const RELEASES: [&str; 9] = [
     "00000000-0000-0000-0000-000000000007",
     "d0000000-0000-0000-0000-000000000001",
     "0ff00000-0000-0000-0000-000000000000",
+    COMPILATION,
 ];
-const RECORDINGS: [&str; 6] = [
+const RECORDINGS: [&str; 9] = [
     "10000000-0000-0000-0000-000000000001",
     "10000000-0000-0000-0000-000000000002",
     "10000000-0000-0000-0000-000000000003",
     "10000000-0000-0000-0000-000000000004",
+    "10000000-0000-0000-0000-000000000006",
+    "10000000-0000-0000-0000-000000000007",
+    "10000000-0000-0000-0000-000000000008",
     "ffff0000-0000-0000-0000-000000000005",
     "0ff00000-0000-0000-0000-000000000000",
 ];
@@ -45,7 +49,9 @@ const LIBRARY: &str = "
          ARRAY['10000000-0000-0000-0000-000000000004', '0ff00000-0000-0000-0000-000000000000']),
         ('job-7', 'parity-member', NULL, ARRAY['10000000-0000-0000-0000-000000000004']),
         ('job-8', NULL, '00000000-0000-0000-0000-000000000007',
-         ARRAY['10000000-0000-0000-0000-000000000006', '10000000-0000-0000-0000-000000000001'])
+         ARRAY['10000000-0000-0000-0000-000000000006', '10000000-0000-0000-0000-000000000001']),
+        ('job-9', 'parity-member', 'c0000000-0000-0000-0000-000000000009',
+         ARRAY['10000000-0000-0000-0000-000000000006', '10000000-0000-0000-0000-000000000007'])
     ) AS row(job, owner, release, recordings);
     INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids)
     SELECT 'job-0', 'job-0', 'parity-member', '00000000-0000-0000-0000-000000000006',
@@ -132,16 +138,16 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
             break;
         }
     }
-    assert_eq!(walked.len(), 58, "every member occurrence");
+    assert_eq!(walked.len(), 60, "every member occurrence");
     assert!(walked.windows(2).all(|pair| pair[0] < pair[1]), "no repeat");
 
     let ids = RELEASES.map(str::to_owned);
     let mut art = catalogue_art::mirror_releases(store, &ids).await;
     art.sort_by(|a, b| a.release_mbid.cmp(&b.release_mbid));
-    assert_eq!(art.len(), 8, "every known release");
+    assert_eq!(art.len(), 9, "every known release");
     note!("art", art);
     let mut mirror = store.connect_mirror().await.unwrap();
-    for id in RELEASES.iter().chain(&[COMPILATION]) {
+    for id in RELEASES {
         note!(id, store.catalogue_release(id).await.unwrap());
         note!(id, release_on(&mirror, id).await.unwrap());
         let target = resolve_target_on(&mirror, TargetKind::Release, id, None).await;
@@ -152,8 +158,16 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
     }
     for id in RECORDINGS {
         note!(id, store.mb_duration_for(Some(id)).await.unwrap());
-        let target = resolve_target_on(&mirror, TargetKind::Recording, id, None).await;
-        note!(id, target.unwrap());
+        let target = resolve_target_on(&mirror, TargetKind::Recording, id, None)
+            .await
+            .unwrap();
+        if id == RECORDINGS[0] {
+            assert_eq!(
+                target.as_ref().map(|target| target.title.as_str()),
+                Some("Track")
+            );
+        }
+        note!(id, target);
     }
     for medium_no in [None, Some(2), Some(3)] {
         let place = medium_no.map(|medium_no| crate::member_playlists::Place {
@@ -172,6 +186,17 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
         assert_eq!(target.is_some(), medium_no == Some(2));
         note!("repeated recording", target);
     }
+    let repeated = store
+        .track_request_target(
+            TargetKind::Recording,
+            "10000000-0000-0000-0000-000000000009",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeated.artist_name.as_deref(), Some("Performer"));
     for query in [
         "album",
         "REISSUE",
@@ -236,7 +261,7 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     let row_performers = performers(&store).await;
     assert!(rows.iter().any(|(_, value)| value.contains("Red Bar")));
 
-    for expected in ["First pressing", "Printed version"] {
+    for expected in ["First pressing", "Printed version", "Track (radio edit)"] {
         assert!(rows.iter().any(|(_, value)| value.contains(expected)));
     }
 
@@ -303,16 +328,12 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     assert_eq!(read_all(&store).await, rows);
     assert_eq!(performers(&store).await, row_performers);
 
-    // The one accepted difference, #3285: see the comment on LIBRARY_ENRICHMENT.
+    assert_eq!(packed_performers, row_performers);
     let named = |names: [Option<&str>; 5]| names.map(|name| name.map(str::to_owned)).to_vec();
     let (performer, various) = (Some("Performer"), Some("Various Artists"));
     let listed = r#"[["10000000-0000-0000-0000-000000000006", "a0000000-0000-0000-0000-000000000001", "Performer"]]"#;
     assert_eq!(
         row_performers,
         named([performer, various, performer, performer, Some(listed)])
-    );
-    assert_eq!(
-        packed_performers,
-        named([various, various, various, None, None])
     );
 }
