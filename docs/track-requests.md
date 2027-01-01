@@ -442,14 +442,15 @@ Then:
    ```
 
    The first deploy after the change logs
-   `Request fulfilment goes off with this deploy`. If it fails, or no deploy
-   since the change logged that line, treat fulfilment as still on.
+   `Request fulfilment goes off with this deploy`. Even if a later step of the
+   deploy fails, the API upload may already have paused fulfilment; run the
+   checks in step 3 regardless of the workflow result.
 3. Verify it stopped. `https://nntune.com/healthz` reports the redeployed
    commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
    answers 404, not 401. Then run this block twice on the app primary with app
    reader access, at least 10 minutes apart. `running` must be `0` both times
    and `steps` must not change. A tick that began before the deploy counts as
-   running until it ends, or for 15 minutes if it was cut off.
+   running until it ends, or for up to 30 minutes from acquisition if it was cut off.
 
    ```sql
    SELECT (SELECT count(*) FROM public.fulfilment_run_locks
