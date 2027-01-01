@@ -370,10 +370,13 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
 
-Production arms it only when the `production` Environment variable
-`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
-adds the var and both secrets from the same Environment, or fails.
-Only a set `false` switches it off again. That deploy removes the cron, the
+Production renders fulfilment on when the resolved
+`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`. Set the variable in
+the `production` Environment. The deployed API Worker holds the music-source
+secrets.
+Pausing live fulfilment requires an exact `false` in the workflow and
+confirmation of the same value from the GitHub API for the `production`
+Environment. That deploy removes the cron, the
 catalogue writer binding and the vars `REQUEST_FULFILMENT_ENABLED`,
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
 `SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
@@ -383,15 +386,16 @@ switches it on. The config also leaves out the 300-second CPU limit; which limit
 the live Worker then runs under is unverified.
 
 While fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
-fulfilment stays on, when the switch arrives empty, when the config is only
-partly off, or when any other live var would go.
+fulfilment stays on, when the switch arrives empty, when the Environment
+lookup fails or disagrees, when the config is only partly off, or when any other
+live var would go.
 
-Keep the variable in the Environment only. GitHub
-[takes the Environment's copy](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
-over a repository copy, and a repository copy over an organization one. So a
-repository `false` does nothing while the Environment says `true`, and deleting
-the Environment's copy hands the switch to the next copy down. With no copy
-left the switch arrives empty, so the deploy fails while fulfilment is live.
+Keep the variable in the Environment only. GitHub makes Environment variables
+available after the job starts, so they cannot overwrite values already present
+in the workflow's `vars` or `env` contexts. A repository or organization copy can
+therefore affect the rendered configuration. The deploy guard reads the
+Environment directly before accepting a pause.
+[GitHub configuration variable precedence](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
 
 ### Switching fulfilment off
 
@@ -423,8 +427,14 @@ Then:
    The counts must be `1`, `0` and `0`, in that order. On any other answer,
    stop until the owner has said which copy is meant and only the Environment
    has one.
-2. Set it to `false` and redeploy `main`. Without `--env production` this
-   writes a repository copy and fulfilment stays on:
+2. Ensure the `production` Environment has a
+   `PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN` secret. Use a fine-grained token
+   scoped to `TogetherWeOwn/nntunev2` with **Environments: read**. The deploy
+   uses it to read the Environment's switch during the pause. An absent, expired,
+   or insufficiently scoped credential blocks the pause.
+   [GitHub's Environment variable API permissions](https://docs.github.com/en/rest/actions/variables#get-an-environment-variable)
+
+   Set the Environment variable to `false` and redeploy `main`.
 
    ```bash
    gh variable set REQUEST_FULFILMENT_PRODUCTION_ENABLED --repo TogetherWeOwn/nntunev2 \

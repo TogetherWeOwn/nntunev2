@@ -77,7 +77,7 @@ jobs:
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID }}
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
-      # No default: the live-var check lets fulfilment go off for a set `false`, never for a missing variable.
+      # The resolved value renders the config. The live-var check verifies any pause against the Environment API.
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
       SERVICE_ACCOUNT_MONTHLY_REQUESTS: ${{ vars.SERVICE_ACCOUNT_MONTHLY_REQUESTS || '-1' }}
@@ -270,8 +270,10 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN: ${{ secrets.PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN }}
         run: |
           set -euo pipefail
+          export -n PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN
           umask 077
           state="$RUNNER_TEMP/worker-state.json"
           stream="$PWD/workers/stream/production.generated.json"
@@ -291,7 +293,8 @@ jobs:
           python3 -I ci/production-launch-config.py stream > "$stream"
           # A deploy replaces a Worker's plain vars, so refuse one that would drop a live var.
           python3 -I ci/production_worker_state.py check "$state" nntune-stream "$stream"
-          python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
+          PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN="$PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN" \
+            python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream" --tag "$DEPLOY_SHA"
           timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api" --tag "$DEPLOY_SHA"
