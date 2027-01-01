@@ -80,7 +80,6 @@ pub mod lyrics_search;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
 mod lyrics_store;
 mod magic_redemption;
-#[cfg(not(feature = "browser-playback-worker"))]
 pub mod member_devices;
 pub mod member_playlists;
 pub mod meter_sink;
@@ -90,6 +89,7 @@ pub mod music_source_runtime;
 pub mod native_rest;
 pub mod original_source;
 pub mod plan_limits;
+pub mod plan_streams;
 pub mod play_counts;
 pub mod play_grant;
 pub mod playback;
@@ -267,8 +267,10 @@ pub async fn billing_schedule(
 ) {
     #[cfg(feature = "encrypted-upload-caller")]
     if event.cron() == request_fulfilment::runtime::CRON {
-        if request_fulfilment::ready_check::on_the_hour(event.schedule()) {
-            request_fulfilment::ready_check::run(&env).await;
+        if request_fulfilment::ready_check::on_the_hour(event.schedule())
+            && worker_entry::dispatch_ready_check(&env).await.is_err()
+        {
+            worker::console_error!("ready check dispatch failed");
         }
         if let Err(code) = request_fulfilment::runtime::run(&env).await {
             worker::console_error!("request fulfilment cron: {}", code);

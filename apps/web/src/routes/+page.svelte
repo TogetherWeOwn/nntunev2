@@ -1,5 +1,14 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import Icon from '#lib/design/Icon.svelte';
+
+	onMount(() => {
+		try {
+			if (window.localStorage.getItem('nntune.auth.pending-signout.v1')) {
+				void import('#lib/shell/resume-sign-out.js').then(({ resumePendingSignOut }) => resumePendingSignOut()).catch(() => {});
+			}
+		} catch {}
+	});
 </script>
 
 <svelte:head>

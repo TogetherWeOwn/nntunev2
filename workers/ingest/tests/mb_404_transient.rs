@@ -83,7 +83,15 @@ fn search_200_success_controls_still_parse() {
 
 #[test]
 fn recordings_404_never_becomes_a_zero_recording_success_via_fallback() {
-    for body in AMBIGUOUS_404_BODIES {
+    let empty = format!(r#"{{"release_mbid":"{MBID_A}","recordings":[]}}"#);
+    let populated = format!(
+        r#"{{"release_mbid":"{MBID_A}","recordings":[{{"mbid":"{MBID_B}","track_no":1,"medium_no":1}}]}}"#
+    );
+    for body in AMBIGUOUS_404_BODIES
+        .iter()
+        .copied()
+        .chain([empty.as_str(), populated.as_str()])
+    {
         let outcome = recording_mbids_or_fallback(parse_mb_recordings_response(404, body));
         assert_ne!(
             outcome,
@@ -97,6 +105,12 @@ fn recordings_404_never_becomes_a_zero_recording_success_via_fallback() {
             "recordings 404 with body {body:?} must propagate as a retry"
         );
     }
+
+    assert_eq!(
+        recording_mbids_or_fallback(parse_mb_recordings_response(200, &populated)),
+        Ok(vec![MBID_B.to_string()]),
+        "the same recordings body on a 200 must preserve the recording MBID"
+    );
 }
 
 #[test]

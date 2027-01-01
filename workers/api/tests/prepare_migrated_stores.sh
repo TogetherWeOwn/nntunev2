@@ -86,9 +86,11 @@ psql_run -d ts-nntunev2-parity-db < "$root/containers/mb-import/prune-mirror.sql
 psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-fulfil-db" TEMPLATE nntune_mirror_ci'
 psql_run -d ts-nntunev2-fulfil-db < "$fixtures/compact_fulfilment_parity.sql"
 psql_run -d ts-nntunev2-fulfil-db < "$root/containers/mb-import/prune-mirror.sql"
+
 psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-worker-db" TEMPLATE nntune_mirror_ci'
 psql_run -d ts-nntunev2-worker-db < "$root/workers/mb/tests/fixtures/compact_worker_parity.sql"
 psql_run -d ts-nntunev2-worker-db < "$root/containers/mb-import/prune-mirror.sql"
+psql_run -d ts-nntunev2-worker-db < "$root/containers/mb-import/compact-delta.sql"
 
 port="$(docker_clean port "$id" 5432/tcp)"
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]

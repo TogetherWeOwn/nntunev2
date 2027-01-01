@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import { browserStorage } from '../library/cache.js';
+import { setting, type GetStorage } from '../settings/storage.js';
 
 export const EQ_BANDS_HZ = [60, 150, 400, 1000, 2400, 15000] as const;
 export type EqGains = readonly [number, number, number, number, number, number];
@@ -40,45 +40,57 @@ export const DEFAULT_PLAYBACK_PREFS: PlaybackPrefs = {
 	crossfadeSeconds: 0
 };
 
-const clamp = (value: unknown, min: number, max: number, fallback: number) =>
-	typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-export function parsePlaybackPrefs(raw: string | null): PlaybackPrefs {
-	let value: Record<string, any> = {};
-	try { value = JSON.parse(raw ?? 'null') ?? {}; } catch {}
+function decodePrefs(value: unknown): PlaybackPrefs | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+	const { eq, normalise, crossfadeSeconds } = value as Partial<PlaybackPrefs>;
+	if (normalise !== undefined && typeof normalise !== 'boolean') return;
+	if (crossfadeSeconds !== undefined && !Number.isFinite(crossfadeSeconds)) return;
+	if (eq !== undefined && (!eq || typeof eq !== 'object' || Array.isArray(eq))) return;
+	const { enabled, preset, gains } = eq ?? {};
+	if (enabled !== undefined && typeof enabled !== 'boolean') return;
+	if (preset !== undefined && (typeof preset !== 'string' || (preset !== 'custom' && !Object.hasOwn(EQ_PRESETS, preset)))) return;
+	if (gains !== undefined && (!Array.isArray(gains) || gains.length !== EQ_BANDS_HZ.length || !gains.every(Number.isFinite))) return;
 	const d = DEFAULT_PLAYBACK_PREFS;
-	const gains = Array.isArray(value.eq?.gains) && value.eq.gains.length === EQ_BANDS_HZ.length
-		? (value.eq.gains.map((g: unknown) => clamp(g, -EQ_MAX_DB, EQ_MAX_DB, 0)) as unknown as EqGains) : d.eq.gains;
-	const preset = value.eq?.preset === 'custom' || value.eq?.preset in EQ_PRESETS ? value.eq.preset : d.eq.preset;
 	return {
-		eq: { enabled: value.eq?.enabled === true, preset, gains },
-		normalise: typeof value.normalise === 'boolean' ? value.normalise : d.normalise,
-		crossfadeSeconds: Math.round(clamp(value.crossfadeSeconds, 0, CROSSFADE_MAX_SECONDS, d.crossfadeSeconds))
+		eq: {
+			enabled: enabled ?? d.eq.enabled, preset: preset ?? d.eq.preset,
+			gains: gains ? gains.map((g) => clamp(g, -EQ_MAX_DB, EQ_MAX_DB)) as unknown as EqGains : d.eq.gains
+		},
+		normalise: normalise ?? d.normalise,
+		crossfadeSeconds: Math.round(clamp(crossfadeSeconds ?? d.crossfadeSeconds, 0, CROSSFADE_MAX_SECONDS))
 	};
 }
 
-type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'> | null;
-
-export function createPlaybackPrefs(getStorage: () => Storage = () => browserStorage('local')) {
-	const read = () => { try { return parsePlaybackPrefs(getStorage()?.getItem(PLAYBACK_PREFS_STORAGE_KEY) ?? null); } catch { return parsePlaybackPrefs(null); } };
-	const store = writable<PlaybackPrefs>(read());
-	let current = read();
-	store.set(current);
-	const commit = (next: PlaybackPrefs) => {
-		current = next;
-		store.set(next);
-		try { getStorage()?.setItem(PLAYBACK_PREFS_STORAGE_KEY, JSON.stringify(next)); } catch {}
-	};
+export function createPlaybackPrefs(getStorage?: GetStorage) {
+	const saved = setting(PLAYBACK_PREFS_STORAGE_KEY, decodePrefs, JSON.stringify, getStorage);
+	let current = DEFAULT_PLAYBACK_PREFS;
+	const store = writable(current);
+	function refresh() {
+		const read = saved.read();
+		if (read.kind === 'unreadable') return;
+		current = read.kind === 'value' ? read.value : DEFAULT_PLAYBACK_PREFS;
+		store.set(current);
+	}
+	function update(change: (prefs: PlaybackPrefs) => PlaybackPrefs) {
+		current = saved.update(current, (base) => decodePrefs(change(base)) ?? base);
+		store.set(current);
+	}
+	refresh();
 	if (typeof window !== 'undefined') {
 		window.addEventListener('storage', (event) => {
-			if (event.key === PLAYBACK_PREFS_STORAGE_KEY) { current = read(); store.set(current); }
+			if (event.key === PLAYBACK_PREFS_STORAGE_KEY) refresh();
 		});
 	}
 	return {
 		subscribe: store.subscribe,
 		get: () => current,
-		update: (change: (prefs: PlaybackPrefs) => PlaybackPrefs) => commit(parsePlaybackPrefs(JSON.stringify(change(current)))),
-		reset: () => commit(DEFAULT_PLAYBACK_PREFS)
+		update,
+		reset: () => {
+			current = saved.replace(DEFAULT_PLAYBACK_PREFS);
+			store.set(current);
+		}
 	};
 }
 

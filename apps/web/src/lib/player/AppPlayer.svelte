@@ -25,14 +25,23 @@
 	import { autoplaySeeds } from './autoplay.js';
 </script>
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
+	let { children, claimShareEntry, signedOut, mode = 'inline', rememberPlayerOpener }: {
 		children: Snippet<[nowPlaying: Snippet | null]>;
 		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
-		openNowPlaying?: (event: MouseEvent) => void;
+		rememberPlayerOpener?: (id: string) => void;
 	} = $props();
+	function openNowPlaying(event: MouseEvent): void {
+		if (!rememberPlayerOpener || event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		event.preventDefault();
+		const link = event.currentTarget as HTMLElement;
+		rememberPlayerOpener(link.id);
+		const lyrics = link.dataset.lyrics === undefined ? {} : { showLyrics: true as const };
+		void goto('/now-playing', { state: { nowPlayingFromMini: true, ...lyrics } });
+	}
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
 	let shareOwner: string | undefined;
@@ -118,9 +127,14 @@
 		setRightPanel(queueSlot);
 		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
 	});
+	// Queue and Connect notices ("Could not reach …") reach a screen reader with the queue closed too. The open queue speaks
+	// them itself, so whatever it already said is not said again here when it closes.
+	const queueClosed = $derived(!showQueue && !shellQueue.hosted);
+	let spoken = $state.raw(player.queueAnnouncement);
+	$effect.pre(() => { if (!queueClosed) spoken = player.queueAnnouncement; });
 	let ListeningBar = $state.raw<typeof import('./ListeningBar.svelte').default>();
 	$effect(() => {
-		if ((player.connect.remote || player.connect.waiting) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
+		if ((player.connect.remote || player.connect.waiting || player.connect.pending) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
 	});
 	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
 	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);
@@ -149,6 +163,9 @@
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children(showNowPlaying ? nowPlayingSlot : null)}
 {#if ListeningBar}<ListeningBar />{/if}
+{#if player.device}
+	<p class="nt-visually-hidden" role="status" data-testid="player-announcement">{#key player.queueAnnouncement}{queueClosed && player.queueAnnouncement !== spoken ? player.queueAnnouncement.text : ''}{/key}</p>
+{/if}
 {#snippet connectAction()}
 	{#if controls}<controls.ConnectPicker />{/if}
 {/snippet}
@@ -160,7 +177,7 @@
 		fallback={() => document.getElementById('nt-player-options')} />{/if}
 {#if canPlay}
 	<div class="nt-wrap">
-		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction} {playbackMenu} {connectAction}>
+		<NativePlayer volumeControls={soundControls} {sticky} {expanded} openNowPlaying={rememberPlayerOpener ? openNowPlaying : undefined} {favoriteAction} {playbackMenu} {connectAction}>
 			{#snippet decoder()}
 				{#if streamUrl}
 					{#if protectedPlay}
@@ -177,7 +194,7 @@
 	</div>
 {:else if sticky && currentTrack}
 	<div class="nt-track-entry nt-wrap" data-testid="mini-player">
-		<a id="nt-player-track" href="/now-playing" onclick={openNowPlaying}>
+		<a id="nt-player-track" href="/now-playing" onclick={rememberPlayerOpener ? openNowPlaying : undefined}>
 			{displayTitle(currentTrack)}
 			{#if displayArtist(currentTrack)}<span>{' — ' + displayArtist(currentTrack)}</span>{/if}
 			<span class="nt-visually-hidden">Now Playing</span>

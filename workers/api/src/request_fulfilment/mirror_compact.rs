@@ -20,21 +20,15 @@ macro_rules! release_group {
     };
 }
 
-// #3285: the packed mirror has no recording-to-releases index, so a recording's barcodes
-// come from its own release and that release's group. The row layout also finds the
-// recording on releases of other groups, such as a compilation.
 pub(super) const RECORDING_HINTS: &str = "
     SELECT rec.title, a.name AS artist_name,
            ARRAY(SELECT i.isrc FROM mb_pruned.mb_recording_isrcs(rec.mbid) AS i(isrc)
                  ORDER BY i.isrc LIMIT 20) AS isrcs,
            ARRAY(SELECT ean FROM (
                SELECT DISTINCT CASE WHEN b.barcode LIKE '0%' THEN substr(b.barcode, 2)
-                                    ELSE b.barcode END AS ean, e.mbid = rec.release_mbid AS own
-               FROM (SELECT rec.release_mbid AS mbid UNION (SELECT s.mbid
-                       FROM mb_pruned.mb_linked_releases(r.release_group_mbid, 'group') AS s(mbid)
-                       ORDER BY s.mbid LIMIT 200)) e
-               JOIN mb_release_barcode b ON b.release_mbid = e.mbid
-               WHERE rec.mbid IN (SELECT t.recording_mbid FROM mb_pruned.mb_tracks_for_release(e.mbid) t)
+                                    ELSE b.barcode END AS ean, t.release_mbid = rec.release_mbid AS own
+               FROM mb_pruned.mb_tracks_for_recording(rec.mbid) t
+               JOIN mb_release_barcode b ON b.release_mbid = t.release_mbid
            ) found ORDER BY own DESC, ean LIMIT 12) AS barcodes
     FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) rec
     LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) r ON true
@@ -233,7 +227,8 @@ pub(super) const TRACKLIST: &str = "
     ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
 pub(super) const ALBUM_POSITIONS: &str = "
-    SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track
+    SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track,
+           EXISTS (SELECT FROM mb_pruned.mb_isrc_recordings($2::text[])) AS named_elsewhere
     FROM mb_pruned.mb_tracks_for_release($1::text::uuid) t
     WHERE t.medium_no > 0 AND t.track_no > 0
       AND NOT EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release($1::text::uuid) x

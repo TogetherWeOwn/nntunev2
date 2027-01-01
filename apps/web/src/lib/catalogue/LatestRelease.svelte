@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { artAt } from '../library/art.js';
 	import Artwork from '../player/Artwork.svelte';
+	import { cardId } from './artist-view.svelte.js';
 	import type { CatalogueAlbum } from './client.js';
 
 	let { album }: { album: CatalogueAlbum } = $props();
@@ -11,7 +12,7 @@
 	<Artwork src={artAt(album.art_url, 250)} sizes="6rem" alt="" class="image" />
 	<div>
 		<h2 id={id}>Latest release</h2>
-		<a href={`/album/${album.release_mbid ?? album.mbid}`}>{album.title}</a>
+		<a href={`/album/${cardId(album)}`}>{album.title}</a>
 		<p>{[album.year, album.type].filter(Boolean).join(' · ')}</p>
 	</div>
 </section>

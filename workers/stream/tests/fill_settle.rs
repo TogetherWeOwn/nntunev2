@@ -16,6 +16,9 @@ use nntune_stream::play::{play, play_with_timeouts, PlayError, PlayInput, PlaySt
 use nntune_stream::pool::{CircuitState, Pool, CIRCUIT_FAILURE_THRESHOLD};
 use nntune_stream::yenc::{self, PartSpec};
 
+#[path = "support/provider_failure.rs"]
+mod provider_failure;
+
 const SECRET: &[u8] = b"fill-settle-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
 const EXP_UNIX: u64 = NOW_UNIX + 900;
@@ -231,7 +234,7 @@ fn bytes_served(meter: &MemoryMeter) -> u64 {
 
 fn seed_one_below_threshold(pool: &mut StreamPool) {
     for _ in 0..(CIRCUIT_FAILURE_THRESHOLD - 1) {
-        pool.record_provider_error();
+        provider_failure::record(pool);
     }
     assert!(
         !pool.quarantined(),

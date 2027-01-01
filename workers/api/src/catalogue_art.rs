@@ -450,11 +450,9 @@ pub(super) async fn mirror_releases(
         return Vec::new();
     };
     let Ok(rows) = db
-        .query_typed(
-            db.mirror_statement(
-                crate::catalogue::library_releases_statement(),
-                crate::catalogue_compact::LIBRARY_RELEASES,
-            ),
+        .query_mirror(
+            crate::catalogue::library_releases_statement(),
+            crate::catalogue_compact::LIBRARY_RELEASES,
             &[(&ids, Type::TEXT_ARRAY)],
         )
         .await

@@ -24,3 +24,4 @@ workers/*
 !workers/stream/
 !workers/youtube/
 *.md
+rust-toolchain.toml

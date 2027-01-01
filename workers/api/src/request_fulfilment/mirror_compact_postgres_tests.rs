@@ -286,8 +286,7 @@ async fn requests_keep_their_edition() {
     }
 }
 
-/// `elsewhere` lists the barcodes of recording 2 on releases outside its own release group.
-async fn evidence(mirror: &Mirrored, elsewhere: &[u32]) {
+async fn evidence(mirror: &Mirrored) {
     let hints = async |target: Target| mirror.target_hints(&target).await.unwrap().unwrap();
     let eans = |list: &[u32]| list.iter().map(|n| ean(*n)).collect::<Vec<_>>();
     let codes = |list: &[u32]| {
@@ -298,8 +297,7 @@ async fn evidence(mirror: &Mirrored, elsewhere: &[u32]) {
     let own = hints(recording(2)).await;
     assert_eq!((own.title.as_str(), own.isrcs), ("Song", codes(&[2])));
     assert_eq!(own.artist.as_deref(), Some("Fixture Band"));
-    let known = [&[1, 2, 3, 4], elsewhere].concat();
-    assert_eq!(own.barcodes, eans(&known));
+    assert_eq!(own.barcodes, eans(&[1, 2, 3, 4, 5, 8]));
     assert_eq!(hints(release(3)).await.barcodes, eans(&[3, 1, 2, 4]));
     assert_eq!(hints(release(3)).await.isrcs, codes(&[1, 2, 3, 4]));
     let compilation = hints(recording(7)).await.artist;
@@ -475,6 +473,17 @@ async fn editions(mirror: &Mirrored) {
     let found = mirror.album_files_match(&bare, &files).await;
     assert_eq!(found, album(7, &positions, true));
     assert_eq!(mirror.album_files_match(&bare, &files[..2]).await, Ok(None));
+    let mut files = files;
+    files[0].isrc = Some(code(999));
+    assert_eq!(
+        mirror.album_files_match(&bare, &files).await,
+        album(7, &positions, true)
+    );
+    files[0].isrc = Some(code(2));
+    assert_eq!(
+        mirror.album_files_match(&bare, &files).await,
+        album(7, &[], false)
+    );
 }
 
 /// A mirror that cannot answer is an error to retry, never a missing match.
@@ -498,10 +507,9 @@ async fn fails(mirror: Mirrored) {
 async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped() {
     let owner = connect("").await;
     let run = async |sql: &str| owner.batch_execute(sql).await.unwrap();
-    let everywhere: &[u32] = &[5, 8];
     let rows = mirror().await;
     requests_keep_their_edition().await;
-    evidence(&rows, everywhere).await;
+    evidence(&rows).await;
     editions(&rows).await;
 
     // A reader still on the row layout now fails instead of agreeing by accident.
@@ -518,8 +526,7 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
     .await;
     let packed = mirror().await;
     requests_keep_their_edition().await;
-    // The one accepted difference, #3285: see the comment on compact::RECORDING_HINTS.
-    evidence(&packed, &[]).await;
+    evidence(&packed).await;
     editions(&packed).await;
     run("REVOKE SELECT ON mb_release_barcode FROM fulfilment_reader").await;
     assert_eq!(packed.target_hints(&release(1)).await, Err(StoreError));
@@ -530,9 +537,10 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
          DROP TABLE mb_pruned.mb_cutover_active",
     )
     .await;
-    fails(packed).await;
+    evidence(&packed).await;
+    editions(&packed).await;
     let rows = mirror().await;
     requests_keep_their_edition().await;
-    evidence(&rows, everywhere).await;
+    evidence(&rows).await;
     editions(&rows).await;
 }
