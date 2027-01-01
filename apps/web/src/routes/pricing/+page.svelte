@@ -2,7 +2,7 @@
 	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { observeAccountSession, signInSettled, subscribeAuthFenceInvalidation } from '#lib/auth-fence.js';
 	import {
 		listSelectablePlans,
 		planFromDTO,
@@ -39,17 +39,31 @@
 				.map((dto) => planFromDTO(dto))
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
 			plans = hydrated.length ? hydrated : plans.map((plan) => ({ ...plan, selectable: false }));
-			if (hydrated.length && hydrated.every((plan) => !plan.selectable)) {
-				const owner = await account.capture();
-				if (!owner) return;
-				const subscription = await fetchSubscription(fetch, owner, 'silent');
-				if (alive && owner.isCurrent()) {
-					planLocked = subscription.state === 'active' && subscription.canChangePlan === false;
-				}
-			}
 		} catch {} finally {
 			if (alive) mounted = true;
 		}
+	});
+
+	$effect(() => {
+		if (!mounted || !plans.length || plans.some((plan) => plan.selectable)) return;
+		const lifetime = new AbortController();
+		let attempt = 0;
+		async function refresh() {
+			const current = ++attempt;
+			planLocked = false;
+			try {
+				await signInSettled(lifetime.signal);
+				const owner = await account.capture();
+				if (!owner || current !== attempt || lifetime.signal.aborted) return;
+				const subscription = await fetchSubscription(fetch, owner, 'silent');
+				if (!lifetime.signal.aborted && current === attempt && owner.isCurrent()) {
+					planLocked = subscription.state === 'active' && subscription.canChangePlan === false;
+				}
+			} catch {}
+		}
+		subscribeAuthFenceInvalidation(() => queueMicrotask(() => void refresh()), lifetime.signal);
+		void refresh();
+		return () => lifetime.abort();
 	});
 
 	async function choose(planId: string) {

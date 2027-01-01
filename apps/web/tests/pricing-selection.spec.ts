@@ -369,6 +369,11 @@ test('an authoritative unmapped plan stays visible without checkout', async ({ p
 	await expect(plus.getByRole('button')).toHaveCount(0);
 });
 
+async function signIn(page: Page, member: string) {
+	await page.context().addCookies([{ name: 'sid', value: member, url: 'http://localhost:4173', httpOnly: true }]);
+	await page.addInitScript(() => localStorage.setItem('nntune.auth.generation.v1', crypto.randomUUID()));
+}
+
 const closedPlans = [
 	{ id: 'plus', priceCents: 800, streamHoursMonth: 100, maxConcurrentStreams: 1, selectable: false },
 	{ id: 'pro', priceCents: 1500, streamHoursMonth: 300, maxConcurrentStreams: 1, selectable: false },
@@ -380,6 +385,7 @@ for (const { member, subscription, explained } of [
 	{ member: 'without a plan', subscription: { state: 'no_subscription', planId: null, status: null }, explained: false }
 ]) {
 	test(`closed plans ${explained ? 'explain the restriction' : 'make no claim'} for a member ${member}`, async ({ page }) => {
+		await signIn(page, 'member');
 		await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans: closedPlans } }));
 		await page.route('**/v1/me/subscription', (route) => route.fulfill({ json: {
 			...subscription, currentPeriodEnd: null, graceUntil: null, cancelAtPeriodEnd: false, canChangePlan: false
@@ -396,7 +402,9 @@ for (const { member, subscription, explained } of [
 		}
 		const answered = page.waitForResponse('**/v1/me/subscription', { timeout: 5_000 });
 		await page.goto('/pricing');
-		expect(await (await answered).finished()).toBeNull();
+		const response = await answered;
+		expect(await response.request().headerValue('cookie')).toContain('sid=member');
+		expect(await response.finished()).toBeNull();
 		if (!explained) {
 			// Headers can arrive before the page reads the body and releases its stream reader.
 			await page.waitForFunction(() => {
@@ -413,6 +421,7 @@ for (const { member, subscription, explained } of [
 }
 
 test('one open plan allows checkout without reading the subscription', async ({ page }) => {
+	await signIn(page, 'member');
 	const plans = [closedPlans[0], { ...closedPlans[1], selectable: true }];
 	await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans } }));
 	let reads = 0;
@@ -424,4 +433,49 @@ test('one open plan allows checkout without reading the subscription', async ({ 
 	await expect(page.getByRole('button', { name: 'Choose Pro' })).toBeEnabled();
 	await expect(page.getByText('Unavailable', { exact: true })).toHaveCount(1);
 	expect(reads).toBe(0);
+});
+
+const lockedSubscription = {
+	state: 'active', planId: 'plus', status: 'active', currentPeriodEnd: null,
+	graceUntil: null, cancelAtPeriodEnd: false, canChangePlan: false
+};
+
+test('empty plans explain the restriction for a signed-in member', async ({ page }) => {
+	await signIn(page, 'member');
+	await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans: [] } }));
+	await page.route('**/v1/me/subscription', (route) => route.fulfill({ json: lockedSubscription }));
+	await page.goto('/pricing');
+	await expect(page.getByText('Unavailable', { exact: true }).first()).toBeVisible();
+	await expect(page.getByText(/changing plans isn't available yet/)).toBeVisible();
+});
+
+test('closed plans follow the current member across repeated account changes', async ({ page }) => {
+	await signIn(page, 'A');
+	await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans: closedPlans } }));
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => { release = resolve; });
+	await page.route('**/v1/me/subscription', async (route) => {
+		const cookie = await route.request().headerValue('cookie');
+		const firstMember = cookie?.includes('sid=A');
+		if (firstMember) await gate;
+		await route.fulfill({ json: { ...lockedSubscription, canChangePlan: firstMember } });
+	});
+	const initial = page.waitForRequest('**/v1/me/subscription');
+	await page.goto('/pricing');
+	const earlier = await initial;
+	const interrupted = page.waitForEvent('requestfailed', (request) => request === earlier);
+	const reason = page.getByText(/changing plans isn't available yet/);
+	for (const member of ['B', 'A', 'B']) {
+		await page.context().addCookies([{ name: 'sid', value: member, url: new URL(page.url()).origin, httpOnly: true }]);
+		const refreshed = page.waitForResponse('**/v1/me/subscription', { timeout: 5000 });
+		await page.evaluate(() => {
+			const key = 'nntune.auth.generation.v1';
+			localStorage.setItem(key, crypto.randomUUID());
+			window.dispatchEvent(new StorageEvent('storage', { key }));
+		});
+		expect(await (await refreshed).request().headerValue('cookie')).toContain('sid=' + member);
+		await expect(reason).toHaveCount(member === 'B' ? 1 : 0);
+		await interrupted;
+		release();
+	}
 });
