@@ -1030,7 +1030,9 @@ os._exit(0)"""
         migrator = {"PGHOST": "mirror", "PGUSER": "migrator"}
         runtime = {"PGUSER": "replay"}
         receipt = deploy.compact_receipt(revision, False, checkpoint, checkpoint, migrator)
-        read = lambda path: Path(deploy.__file__).read_bytes() if path == deploy.SELF else b"fixture"
+        def read(path: str):
+            return Path(deploy.__file__).read_bytes() if path == deploy.SELF else b"fixture"
+
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
         with (
@@ -1442,7 +1444,7 @@ class MirrorPostgresTest(unittest.TestCase):
             GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO {self.role['replay']};
             GRANT SELECT, UPDATE ON {deploy.CHECKPOINT} TO {self.role['replay']};""")
 
-    def sql(self, text, env=None):
+    def sql(self, text: str, env: dict[str, str] | None = None):
         return subprocess.run(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=text, env=env or self.env, text=True,
                               check=True, capture_output=True, timeout=30).stdout.strip()
 
@@ -1493,7 +1495,7 @@ class MirrorPostgresTest(unittest.TestCase):
         self.assertEqual(self.readable(), {"replay"})
 
     def test_postgres_compact_activation_needs_the_named_api_login_to_read_it(self):
-        replay, api, other, group, migrator = map(self.role.get, ("replay", "api", "other", "readers", "worker"))
+        replay, api, other, group, migrator = (self.role[k] for k in ("replay", "api", "other", "readers", "worker"))
         database = f"ts-nntunev2-reader{os.getpid()}-db"
         rows = [f"public.mb_{name}" for name in deploy.TABLES]
         unread = ["public.mb_recording_url", "public.mb_recording_music_video"]
@@ -1556,7 +1558,7 @@ class MirrorPostgresTest(unittest.TestCase):
                  FROM aclexplode(n.nspacl) x WHERE x.grantee <> n.nspowner)
                 FROM pg_namespace n WHERE nspname = 'mb_pruned'""")
 
-        def refused(reason, step, *args):
+        def refused(reason: str, step, *args: str):
             with self.assertRaisesRegex(deploy.Refused, reason):
                 step(coordinator, *args)
             self.assertEqual(packed(), "f|")
@@ -1596,7 +1598,7 @@ class MirrorPostgresTest(unittest.TestCase):
                 self.assertEqual(self.sql(f"""SELECT has_table_privilege('{reader}', 'mb_pruned.{table}', 'SELECT'),
                     has_table_privilege('{reader}', 'mb_pruned.{table}', 'INSERT, UPDATE, DELETE')"""), "t|f")
 
-        def load(name):
+        def load(name: str):
             """One credit and one display title in place of all there are, except the credits of other recordings."""
             source = work / "loaded.tsv"
             with patch.dict(os.environ, coordinator, clear=True):
@@ -1620,6 +1622,7 @@ class MirrorPostgresTest(unittest.TestCase):
                 deploy.activate_compact(coordinator, replay, api)
                 with (ThreadPoolExecutor() as pool,
                       subprocess.Popen(["psql", "-Xq"], stdin=subprocess.PIPE, env=self.env, text=True) as held):
+                    assert held.stdin is not None
                     held.stdin.write(f"BEGIN; LOCK TABLE {overlay} IN SHARE MODE;\n")
                     held.stdin.flush()
                     try:

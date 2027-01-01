@@ -2,12 +2,16 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
 from compact_replay import COMPACT_TABLES, STATE as COMPACT_STATE, packed, write_compact_changes
+from live_feed import Packet
+from live_projection import Projection
 from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes, title_rows
 from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
@@ -17,11 +21,11 @@ MAX_BACKFILL = 2 << 30
 GRANT = Path(__file__).with_name("title-release.json")
 
 
-def local_state(db):
+def local_state(db: sqlite3.Connection) -> tuple[tuple[int, str], datetime, bytes]:
     rows = db.execute("SELECT seq,digest,timestamp,sql FROM state LIMIT 2").fetchall()
     if len(rows) != 1:
         raise RefreshError("source_checkpoint_missing")
-    sequence, digest, timestamp, sql = rows[0]
+    sequence, digest, timestamp, sql = cast(tuple[int, str, str, bytes], rows[0])
     return (sequence, digest), datetime.fromisoformat(timestamp), sql
 
 
@@ -36,7 +40,8 @@ def mirror_state(compact=False):
     return int(sequence), digest
 
 
-def prepare_mirror_sql(previous, packet, before, after, work, compact=False):
+def prepare_mirror_sql(previous: tuple[int, str], packet: Packet, before: Projection, after: Projection,
+                       work: Path, compact=False):
     state, tables, target_prefix = STATE, TABLES, "public.mb_"
     if compact:
         state, tables, target_prefix = COMPACT_STATE, COMPACT_TABLES, "mb_pruned.delta_"
@@ -69,7 +74,7 @@ def prepare_mirror_sql(previous, packet, before, after, work, compact=False):
         return sql.read()
 
 
-def stage_packet(db, packet, work, compact=False):
+def stage_packet(db: sqlite3.Connection, packet: Packet, work: Path, compact=False):
     with db:
         db.execute("BEGIN IMMEDIATE")
         previous, timestamp, _ = local_state(db)
@@ -77,7 +82,7 @@ def stage_packet(db, packet, work, compact=False):
             return False
         if packet.sequence != previous[0] + 1 or packet.timestamp <= timestamp:
             raise RefreshError("sequence_gap")
-        titles = db.execute("SELECT state FROM track_title").fetchone()[0]
+        titles = cast(str, db.execute("SELECT state FROM track_title").fetchone()[0])
         if titles == "unchecked":
             raise RefreshError("track_titles_unchecked")
         if compact and titles == "published":
@@ -102,7 +107,7 @@ def stage_packet(db, packet, work, compact=False):
     return True
 
 
-def publish(db, work, compact=False):
+def publish(db: sqlite3.Connection, work: Path, compact=False):
     state = COMPACT_STATE if compact else STATE
     local, timestamp, sql = local_state(db)
     remote = mirror_state(compact)
@@ -121,10 +126,11 @@ def publish(db, work, compact=False):
     return local[0], timestamp
 
 
-def published_links(db):
+def published_links(db: sqlite3.Connection) -> tuple[str, ...]:
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projection_link'").fetchone() is None:
         return LEGACY_LINKS
-    return tuple(gid for (gid,) in db.execute("SELECT gid FROM projection_link"))
+    rows = cast(list[tuple[str]], db.execute("SELECT gid FROM projection_link").fetchall())
+    return tuple(gid for (gid,) in rows)
 
 
 def backfill_links(db, work):
@@ -198,8 +204,8 @@ def releasing():
     return grant() is not None
 
 
-def backfill_titles(db, work):
-    state = db.execute("SELECT state FROM track_title").fetchone()[0]
+def backfill_titles(db: sqlite3.Connection, work: Path) -> int:
+    state = cast(str, db.execute("SELECT state FROM track_title").fetchone()[0])
     if state == "published":
         return 0
     if state == "unchecked":

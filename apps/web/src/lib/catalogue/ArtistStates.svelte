@@ -15,7 +15,7 @@
 	<div class="state">
 		{#if view.kind === 'error'}
 			<h1>Couldn’t load this artist</h1>
-			<p role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
+			<p role="alert">Something went wrong. {#if view.reference}<ErrorReference reference={view.reference} />{/if}</p>
 			<button type="button" onclick={onretry}>Try again</button>
 		{:else if view.kind === 'signed-out'}
 			<h1>Sign in to see this artist</h1>

@@ -76,7 +76,8 @@ class Psql:
         self.lines.put(None)
 
     def send(self, sql: str) -> tuple[list[str], list[float], list[str]]:
-        assert self.proc.stdin and self.proc.stdout
+        if self.proc.stdin is None or self.proc.stdout is None:
+            raise RuntimeError("psql pipe unavailable")
         self.proc.stdin.write(f"\\set LAST_ERROR_SQLSTATE 00000\n{sql}\n\\echo {MARK} :LAST_ERROR_SQLSTATE\n")
         self.proc.stdin.flush()
         rows, times, errors = [], [], []

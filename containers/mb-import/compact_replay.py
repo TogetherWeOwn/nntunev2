@@ -1,10 +1,15 @@
 """Apply the live projector's row changes over an immutable packed snapshot."""
 
-from refresh import TABLES, emit
+from typing import BinaryIO
+
+from live_projection import Projection
+from refresh import TABLES, TableLayout, emit
 
 STATE = "mb_pruned.mb_cc0_refresh_state"
-# The packed tracks have no column for the title an edition prints, so stage_packet refuses published titles.
-COMPACT_TABLES = {**TABLES, "track": ("release_mbid recording_mbid medium_no track_no", (0, 2, 3), ())}
+# Packed tracks expose NULL titles. Only untitled stores can publish to this layout.
+COMPACT_TABLES: dict[str, TableLayout] = {
+    **TABLES, "track": ("release_mbid recording_mbid medium_no track_no", (0, 2, 3), ()),
+}
 
 # Project only keys touched by this packet. The packed views expand all pages
 # and are for full snapshot comparison; none belongs on the hourly write path.
@@ -30,7 +35,7 @@ CURRENT = {
 }
 
 
-def packed(rows):
+def packed(rows: Projection) -> Projection:
     """The projected rows that the packed snapshot holds. It has no audio-only links and no URL without a link.
 
     The projector returns every link of each URL in scope, so a URL whose first link appears or whose last link goes
@@ -42,7 +47,7 @@ def packed(rows):
             "track": {key: row.rpartition(b"\t")[0] + b"\n" for key, row in rows["track"].items()}}
 
 
-def write_compact_changes(sql):
+def write_compact_changes(sql: BinaryIO):
     for table, (names, indices, _) in COMPACT_TABLES.items():
         columns = names.split()
         key_columns = [columns[i] for i in indices]

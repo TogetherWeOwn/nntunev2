@@ -64,8 +64,8 @@ findings are attached to the test report as warnings, not failures.
 ## Deploy
 
 The tracked Wrangler config is [`wrangler.toml`](wrangler.toml) in this
-directory. Every merge to `main` deploys production directly: there is no
-staging deploy and no gate. `.github/workflows/deploy-production.yml`
+directory. A merge to `main` changes nothing in production; a maintainer starts
+the deploy, and there is no staging deploy. `.github/workflows/deploy-production.yml`
 builds the web app, applies the web Worker's query-string redaction, then
 uploads and deploys the Worker version at 100% (versions upload/deploy, so
 routes stay untouched) before smoke-checking that `https://nntune.com`

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import select
 import sqlite3
 import subprocess
 import time
@@ -10,17 +11,17 @@ import unittest
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import ANY, patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
+from live_feed import Packet as packet, Change as change
 from live_projection import title_rows
 from live_source import BASELINE, TITLE_FORMAT, connect, fill_track_names
 from recording_credit_load import load as load_credits
 from recording_display_title_load import load as load_display_titles
-from refresh import RefreshError, TABLES
+from refresh import RefreshError, TABLES, psql
 from test_live_source import seed_fixture
 from test_refresh import sql
 
@@ -29,14 +30,6 @@ TITLES = ("SELECT string_agg(concat_ws(':', medium_no, track_no, title), ',' "
           "ORDER BY release_mbid, medium_no, track_no) FROM mb_track")
 GRANT = replay.grant
 LEGACY_ABSENT = ("96969696-9696-4969-8969-969696969696", "97979797-9797-4979-8979-979797979797")
-
-
-def packet(sequence, timestamp, digest, changes):
-    return SimpleNamespace(sequence=sequence, timestamp=timestamp, digest=digest, changes=changes)
-
-
-def change(table, operation, key, values):
-    return SimpleNamespace(table=table, operation=operation, key=key, values=values)
 
 
 class ReplayTest(unittest.TestCase):
@@ -213,10 +206,8 @@ class ReplayTest(unittest.TestCase):
             def executemany(self, *args):
                 raise KeyboardInterrupt
 
-        self.db = Interrupt()
-        with self.assertRaises(KeyboardInterrupt):
+        with patch.object(self, "db", Interrupt()), self.assertRaises(KeyboardInterrupt):
             self.backfill()
-        self.db = real
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
         rows, (script,) = self.backfill()
         self.assertEqual(rows, 4)
@@ -280,7 +271,7 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
         sql("CREATE EXTENSION roaringbitmap")
         steady, first, added = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "abababab-abab-4bab-8bab-abababababab"
-        sql(f"""INSERT INTO mb_recording_credit SELECT mbid, n, mbid, 'Old', '' FROM mb_recording, generate_series(0, 2, 2) n;
+        sql("""INSERT INTO mb_recording_credit SELECT mbid, n, mbid, 'Old', '' FROM mb_recording, generate_series(0, 2, 2) n;
             INSERT INTO mb_recording_display_title SELECT mbid, 'Old' FROM mb_recording""")
         for script in ("prune-mirror.sql", "compact-delta.sql"):
             sql((TESTS.parent / script).read_text())
@@ -297,10 +288,10 @@ class ReplayTest(unittest.TestCase):
         )
         packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n}" * 64, (edit,))
                    for n, (edit, _) in enumerate(steps, 1)]
-        for step, (_, shown) in zip(packets, steps):
+        for step, (_, expected_url) in zip(packets, steps):
             self.assertTrue(replay.stage_packet(self.db, step, self.work, True))
             self.assertEqual(replay.publish(self.db, self.work, True)[0], step.sequence)
-            self.assertEqual(sql("SELECT mb_pruned.mb_url_lookup('cccccccc-cccc-4ccc-8ccc-cccccccccccc')"), shown)
+            self.assertEqual(sql("SELECT mb_pruned.mb_url_lookup('cccccccc-cccc-4ccc-8ccc-cccccccccccc')"), expected_url)
         self.assertEqual(sql("SELECT medium_no, track_no FROM mb_pruned.mb_tracks_for_release("
                              "'55555555-5555-4555-8555-555555555555') "
                              "WHERE recording_mbid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'"), "1|2")
@@ -308,7 +299,7 @@ class ReplayTest(unittest.TestCase):
         # Replay carries no credits or display titles. A load gives them to recordings only this layout holds.
         credits, titles = self.work / "credits.tsv", self.work / "titles.tsv"
 
-        def load(titled, *names):
+        def load(titled: tuple[str, ...], *names: str):
             credits.write_text("".join(f"{gid}\t{position}\t{first}\t{name}\t\n" for gid in (steady, added, first)
                                        for position, name in enumerate(names)))
             titles.write_text("".join(f"{gid}\t{names[0]}\n" for gid in titled))
@@ -326,7 +317,7 @@ class ReplayTest(unittest.TestCase):
         sql("CREATE TABLE mb_pruned.mb_cutover_active ()")
         everything, without_added, without_first = ("88New abNew ddNew\nabNew ddNew", "88New ddNew\nddNew",
                                                     "88New abNew\nabNew")
-        new = {"id": "59", "gid": added, "name": "\U0001f534", "length": None}
+        new: dict[str, str | None] = {"id": "59", "gid": added, "name": "\U0001f534", "length": None}
         for step, (edits, replayed, loaded) in enumerate((
             ((change("recording", "i", {}, new),), before_switch, everything),
             ((change("recording", "d", {"id": "59"}, {}),), without_added, without_added),
@@ -451,39 +442,17 @@ class ReplayTest(unittest.TestCase):
         later = [packet(self.packet.sequence + n, self.packet.timestamp + timedelta(hours=n), f"{n}" * 64, changes)
                  for n, changes in ((1, (change("track", "u", {**renamed, "name": "A recording (live)"},
                                                 {**renamed, "name": "Corrected edition"}),)), (2, ()))]
-        real = replay.psql
-        writers = []
+        writer = None
 
         def cut(send):
             # The job loses its connection while publishing; `send` decides what becomes of the script.
-            def psql(*, script=None, **query):
+            def interrupted(*, script=None, **query):
+                nonlocal writer
                 if script is None:
-                    return real(**query)
-                send(script)
+                    return psql(**query)
+                writer = send(script.read())
                 raise RefreshError("mirror transaction or connection failed")
-            return patch.object(replay, "psql", psql)
-
-        def late(script):
-            # A publish the job gave up on keeps running and commits a second later.
-            head, commit, tail = script.read().rpartition(b"COMMIT;")
-            writer = subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(writer.wait)
-            writer.stdin.write(head + b"SELECT pg_sleep(1);\n" + commit + tail)
-            writer.stdin.close()
-            writers.append(writer)
-
-        def held(*, statement, **options):
-            # Each check statement keeps its snapshot until no other session of this role is left on the mirror,
-            # as a slow backend can while that publish commits and leaves.
-            wait = """CREATE FUNCTION pg_temp.alone() RETURNS int LANGUAGE plpgsql AS $$ BEGIN
-                FOR i IN 1..500 LOOP
-                    EXIT WHEN NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename = current_user
-                        AND datname = current_database() AND pid <> pg_backend_pid());
-                    PERFORM pg_sleep(0.02), pg_stat_clear_snapshot();
-                END LOOP; RETURN 0; END $$;"""
-            return real(statement=f"{wait} WITH pause AS MATERIALIZED (SELECT pg_temp.alone()) "
-                        f"SELECT ({statement}) FROM pause", **options)
+            return patch.object(replay, "psql", interrupted)
 
         def ordinary(step):
             # No grant, and a backfill over any cap: titles prepared early or a publish that never committed
@@ -498,12 +467,12 @@ class ReplayTest(unittest.TestCase):
             replay.backfill_titles(self.db, self.work)
         ordinary(later[0])
         self.assertEqual(sql("SELECT count(title) FROM mb_track"), "0")
-        with cut(late), self.assertRaises(RefreshError):
+        with cut(self.late), self.assertRaises(RefreshError):
             replay.backfill_titles(self.db, self.work)
         with patch.object(replay, "grant", return_value=None):
-            with patch.object(replay, "psql", held):
+            with patch.object(replay, "psql", self.held):
                 self.assertEqual(replay.backfill_titles(self.db, self.work), 0)
-            self.assertEqual(writers[0].wait(), 0)
+            self.assertEqual(writer.wait(), 0)
             with self.assertRaisesRegex(RefreshError, "track_titles_unchecked"):
                 replay.stage_packet(self.db, later[1], self.work)
         titled = sql(TITLES)
@@ -531,6 +500,71 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(sql(TITLES), titled)
         self.assertTrue(replay.stage_packet(self.db, later[1], self.work))
         self.assertEqual(replay.publish(self.db, self.work)[0], later[1].sequence)
+
+    def late(self, script):
+        # Wait for this psql's reply. A separate session probe can miss a short-lived writer.
+        head, commit, tail = script.rpartition(b"COMMIT;")
+        writer = subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env={**os.environ, "PGAPPNAME": "late_publish"})
+        self.addCleanup(writer.wait)
+        with writer.stdin, writer.stdout:
+            writer.stdin.write(b"SHOW application_name;\n")
+            writer.stdin.flush()
+            ready, _, _ = select.select([writer.stdout], [], [], 10)
+            self.assertTrue(ready, "the late publish never reached the mirror")
+            name = writer.stdout.readline()
+            if not name:
+                return writer  # The caller checks the exit status.
+            self.assertEqual(name, b"late_publish\n")
+            # Commit only after the first check has taken its snapshot.
+            writer.stdin.write(head + b"""
+                SET LOCAL statement_timeout = '20s';
+                DO $$ BEGIN
+                    WHILE NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                            AND application_name = 'replay_check') LOOP
+                        PERFORM pg_sleep(0.02), pg_stat_clear_snapshot();
+                    END LOOP;
+                END $$;
+                """ + commit + tail)
+        return writer
+
+    def held(self, *, statement, **options):
+        # Each check statement keeps its snapshot until no other session of this role is left on the mirror,
+        # as a slow backend can while that publish commits and leaves.
+        wait = """CREATE FUNCTION pg_temp.alone() RETURNS int LANGUAGE plpgsql AS $$ BEGIN
+            PERFORM set_config('application_name', 'replay_check', true);
+            FOR i IN 1..500 LOOP
+                EXIT WHEN NOT EXISTS (SELECT FROM pg_stat_activity WHERE usename = current_user
+                    AND datname = current_database() AND pid <> pg_backend_pid());
+                PERFORM pg_sleep(0.02), pg_stat_clear_snapshot();
+            END LOOP; RETURN 0; END $$;"""
+        return psql(statement=f"{wait} WITH pause AS MATERIALIZED (SELECT pg_temp.alone()) "
+                    f"SELECT ({statement}) FROM pause", **options)
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_slow_replay_check_keeps_the_pre_commit_snapshot(self):
+        self.postgres_mirror(titles="absent")
+        writer = self.late(b"BEGIN; UPDATE mb_track SET title='late'; COMMIT;")
+        time.sleep(1.1)
+        self.assertEqual(self.held(statement="SELECT count(title) FROM mb_track"), "0")
+        self.assertEqual(writer.wait(), 0)
+        self.assertEqual(sql("SELECT count(title) FROM mb_track"), "4")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_slow_session_query_does_not_hide_a_late_publish(self):
+        self.postgres_mirror(titles="absent")
+        query = sql
+
+        def slow_query(*args, **kwargs):
+            time.sleep(12)
+            return query(*args, **kwargs)
+
+        with patch(f"{__name__}.sql", slow_query):
+            writer = self.late(b"BEGIN; UPDATE mb_track SET title='late'; COMMIT;")
+        self.held(statement="SELECT 1")
+        self.assertEqual(writer.wait(), 0)
+        self.assertEqual(sql("SELECT count(title) FROM mb_track"), "4")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_imported_titles_wait_for_track_names(self):

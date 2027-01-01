@@ -14,10 +14,12 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import IO
 
 from etl import COPY_ENCODE, MAX_COPY_ROW, NULL, decode_copy_text, validate_timestamp
 
-TABLES = {
+TableLayout = tuple[str, tuple[int, ...], tuple[int, ...]]
+TABLES: dict[str, TableLayout] = {
     "artist": ("mbid name sort_name \"type\" country", (0,), (3, 4)),
     "release_group": ("mbid name artist_mbid \"type\"", (0,), (2, 3)),
     "release": ("mbid artist_mbid title release_type year caa_url release_group_mbid", (0,), (1, 3, 4, 5, 6)),
@@ -168,7 +170,7 @@ def write_delta(table, before, after, sql, target_prefix="public.mb_", tables=TA
             emit(sql, r"\.")
 
 
-def emit(sql, *lines):
+def emit(sql: IO[bytes], *lines: str):
     sql.write(("\n".join(lines) + "\n").encode())
 
 

@@ -9,7 +9,6 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -106,7 +105,7 @@ class JobTest(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["input"], output.getvalue())
 
     def test_cycle_recovers_checkpoint_and_follows_advancing_feed(self):
-        args = SimpleNamespace(work=self.work, token_file=self.work / "token",
+        args = job.RunArgs(work=self.work, token_file=self.work / "token",
                                keyring=self.work / "keyring", signer="A" * 40)
         feed = Mock()
         feed.latest.side_effect = [190837, 190838, 190838]
@@ -147,7 +146,7 @@ class JobTest(unittest.TestCase):
         self.assertEqual(report["search_views"], "refreshed")
 
     def test_a_granted_cycle_writes_only_its_release(self):
-        args = SimpleNamespace(work=self.work, token_file=self.work / "token",
+        args = job.RunArgs(work=self.work, token_file=self.work / "token",
                                keyring=self.work / "keyring", signer="A" * 40)
         feed, report = Mock(), {}
         timestamp = datetime(2026, 11, 28, tzinfo=timezone.utc)

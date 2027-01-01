@@ -11,8 +11,10 @@ import tempfile
 import time
 import tomllib
 import urllib.parse
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from collections.abc import Callable
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
+from typing import cast
 
 APPLIER_LOCKS = (Path("/var/lib/nntunev2-mb-replay/replay.lock"), Path("/var/lib/nntunev2-mb-refresh/refresh.lock"))
 REPOSITORY = "https://github.com/TogetherWeOwn/nntunev2.git"
@@ -256,7 +258,7 @@ def require(condition, reason):
         raise Refused(reason)
 
 
-def command(*args, env=ENV, data=None, timeout=30, cwd=None, begin=nullcontext()):
+def command(*args, env=ENV, data=None, timeout=30, cwd=None, begin: AbstractContextManager[None] = nullcontext()):
     """Run a command and return its output. A write passes `begin=unstopped(...)`, held while the command starts."""
     with begin:
         process = subprocess.Popen(args, stdin=None if data is None else subprocess.PIPE, stdout=subprocess.PIPE,
@@ -277,7 +279,7 @@ def finish(process, data, timeout):
             raise
 
 
-def parse(request):
+def parse(request: str):
     parts = request.split()
     require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES, *COMPACT_MODES),
             "invalid_request")
@@ -290,14 +292,14 @@ def parse(request):
     return mode, ref, proof[0] if proof else None
 
 
-def revision(ref):
+def revision(ref) -> Callable[[str], bytes]:
     git = ("git", "-C", str(DEPLOY), "-c", "core.hooksPath=/dev/null")
     command(*git, "fetch", "--depth=1", "--no-tags", REPOSITORY, "+refs/heads/main:refs/remotes/staging/main")
     require(command(*git, "rev-parse", "refs/remotes/staging/main").decode().strip() == ref, "ref_is_not_main")
     return lambda path: command(*git, "show", f"{ref}:{path}")
 
 
-def connection(config, role):
+def connection(config, role) -> dict[str, str]:
     host = config["host"]
     require(re.fullmatch(r"[a-z0-9.-]+\.psdb\.cloud", host) and
             hashlib.sha256(host.encode()).hexdigest() == MIRROR_HOST_SHA, "unexpected_mirror_endpoint")
@@ -309,7 +311,7 @@ def connection(config, role):
             "PGGSSENCMODE": "disable"}
 
 
-def sql(env, statement, *, variables=(), begin=nullcontext(), timeout=30):
+def sql(env, statement, *, variables=(), begin: AbstractContextManager[None] = nullcontext(), timeout=30):
     return command("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", *variables, env=env,
                    data=statement.encode(), begin=begin, timeout=timeout).decode().strip()
 
@@ -422,9 +424,9 @@ def pending_titles(local):
     return {"checkpoint": local, "titles": rows, "title_bytes": size, "title_digest": digest.hexdigest()}
 
 
-def title_state():
+def title_state() -> str:
     with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
-        return db.execute("SELECT state FROM track_title").fetchone()[0]
+        return cast(str, db.execute("SELECT state FROM track_title").fetchone()[0])
 
 
 def titles_published():
@@ -1025,7 +1027,7 @@ def unstopped(reason):
         yield
 
 
-def compact_status(migrator):
+def compact_status(migrator: dict[str, str]):
     identity = sql(migrator, f"BEGIN READ ONLY; SELECT current_database(), {CURSORS}; ROLLBACK;")
     require(identity == f"postgres|{CURSOR_SHA}", "unexpected_mirror_database")
     active, original, candidate = sql(migrator, f"""BEGIN READ ONLY;
@@ -1045,20 +1047,21 @@ def compact_status(migrator):
     return active == "t", checkpoint(original, CHECKPOINT), checkpoint(candidate, COMPACT_STATE)
 
 
-def compact_receipt(ref, active, original, candidate, migrator):
+def compact_receipt(ref: str, active: bool, original: str | None, candidate: str | None, migrator: dict[str, str]):
     return hashlib.sha256(json.dumps(
         [ref, active, original, candidate, migrator["PGHOST"], migrator["PGUSER"]]).encode()).hexdigest()
 
 
-def compact_sql(migrator, source, checkpoint, artifact):
+def compact_sql(migrator: dict[str, str], source: bytes, checkpoint: str, artifact: str):
     command("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1",
             "-v", f"compact_expected_checkpoint={checkpoint}", "-v", f"compact_build_sha={artifact}",
             env=migrator, data=source, timeout=4500, begin=unstopped("stopped_during_compact_step"))
 
 
-def check_api_reader(migrator, reader):
+def check_api_reader(migrator: dict[str, str], reader: object):
     """Refuse unless `reader` is a login that reads all the row tables, can change nothing, and lets `migrator` act as it."""
-    require(reader and isinstance(reader, str), "compact_api_reader_missing")
+    if not isinstance(reader, str) or not reader:
+        raise Refused("compact_api_reader_missing")
     tables = ",".join(f"'public.mb_{name}'" for name in TABLES)
     scoped, _, usable = sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
         SET LOCAL search_path=pg_catalog;
@@ -1078,9 +1081,10 @@ def check_api_reader(migrator, reader):
         ROLLBACK;""", variables=("-v", f"reader={reader}")).partition("|")
     require(scoped == "t", "compact_api_reader_not_scoped")
     require(usable == "t", "compact_api_reader_needs_set_role")
+    return reader
 
 
-def activate_compact(migrator, role, api_reader):
+def activate_compact(migrator: dict[str, str], role: str, api_reader: str):
     catalogue = ",".join(f"'mb_{name}'" for name in TABLES)
     delta = ",".join(f"mb_pruned.delta_{name}" for name in TABLES)
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='20s';
@@ -1121,18 +1125,18 @@ def activate_compact(migrator, role, api_reader):
         begin=unstopped("stopped_during_compact_step"))
 
 
-def compact_artifact(migrator, digest):
+def compact_artifact(migrator: dict[str, str], digest: str):
     require(sql(migrator, f"SELECT sha FROM {COMPACT_ARTIFACT};") == digest, "compact_build_artifact_mismatch")
     return sql(migrator, "SELECT to_regclass('mb_pruned.delta_recording') IS NOT NULL;") == "t"
 
 
-def retire_row_layout(migrator):
+def retire_row_layout(migrator: dict[str, str]):
     names = ", ".join(f"public.mb_{name}" for name in RETIRED_RELATIONS)
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; {COMPACT_GRANT_LOCK}
         DROP TABLE {names}; COMMIT;""", begin=unstopped("stopped_during_compact_step"))
 
 
-def undo_compact(migrator):
+def undo_compact(migrator: dict[str, str]):
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL search_path=pg_catalog;
         {COMPACT_GRANT_LOCK}
         DROP TABLE {COMPACT_MARKER};
@@ -1150,7 +1154,8 @@ def undo_compact(migrator):
         COMMIT;""", begin=unstopped("stopped_during_compact_step"))
 
 
-def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
+def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes], migrator: dict[str, str],
+            runtime: dict[str, str] | None, api_reader: object = None):
     require(Path(__file__).read_bytes() == read(SELF), "installed_command_differs_from_main")
     if mode == "compact-pause":
         command("systemctl", "disable", "--now", TIMER)
@@ -1182,7 +1187,8 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
             # The packed layout cannot hold the title an edition prints, and replay stops rather than drop one.
             require(title_state() == "untitled", "compact_track_titles_unsupported")
         if mode == "compact-build":
-            require(not active and original and source_state(original) == original, "compact_source_moved")
+            if active or not original or source_state(original) != original:
+                raise Refused("compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
             # This login owns the packed views of both tables and the hand-back after an undo, and runs their loads.
             require(sql(migrator, f"""SELECT bool_and(has_table_privilege(name, privilege)) FROM (VALUES
@@ -1207,14 +1213,14 @@ def compact(mode, ref, proof, read, migrator, runtime, api_reader=None):
             require(size < COMPACT_RELATION_CAP and compact_artifact(migrator, digest), "compact_candidate_not_ready")
             check_credentials()
             role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
-            check_api_reader(migrator, api_reader)
+            api_reader = check_api_reader(migrator, api_reader)
             # A failed install must leave readers on the old layout and both appliers paused.
             install(read, runtime, None, compact=True, start=False)
             activate_compact(migrator, role, api_reader)
             require(compact_status(migrator) == (True, original, candidate), "compact_activation_readback_mismatch")
         elif mode == "compact-retire":
-            require(active and candidate and source_state(candidate) == candidate,
-                    "compact_retire_checkpoint_moved")
+            if not active or not candidate or source_state(candidate) != candidate:
+                raise Refused("compact_retire_checkpoint_moved")
             require(size < COMPACT_RELATION_CAP, "compact_candidate_exceeds_disk_budget")
             if original:
                 require(int(candidate.split("|")[0]) > int(original.split("|")[0]), "compact_replay_has_not_advanced")
@@ -1268,7 +1274,7 @@ def run(request):
         require(Path(__file__).read_bytes() == read(SELF), "installed_command_differs_from_main")
         stat = CONFIG.lstat()
         require(stat.st_uid == 0 and stat.st_mode & 0o777 == 0o600 and not CONFIG.is_symlink(), "invalid_custody")
-        config = json.loads(CONFIG.read_bytes())
+        config: dict[str, object] = json.loads(CONFIG.read_bytes())
         migrator, runtime = (connection(config, role) for role in ("migrator", "replay"))
         require(migrator["PGUSER"] != runtime["PGUSER"], "shared_database_identity")
         if mode in MIRROR_MODES:
