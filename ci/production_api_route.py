@@ -6,32 +6,77 @@ API holds (`/v1/*`, `/healthz`, the artwork patterns), so this adds the one rout
 Re-running it is a no-op. It never removes a route; withdraw one in the dashboard.
 """
 
+from collections.abc import Callable
+from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
 import sys
 import urllib.error
 import urllib.request
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / ".github" / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from json_boundary import (
+    decode_json,
+    expect_list,
+    expect_object,
+    optional_str,
+    require_bool,
+    require_field,
+    require_str,
+)
 
 API = "https://api.cloudflare.com/client/v4"
 SCRIPT = "nntune-api"
 
 
-def call(method, path, body=None):
+@dataclass(frozen=True)
+class ApiRoute:
+    pattern: str
+    script: str | None
+
+
+def parse_route(raw: object) -> ApiRoute:
+    row = expect_object(raw, label="Cloudflare route")
+    return ApiRoute(
+        pattern=require_str(row, "pattern", label="Cloudflare route", non_empty=True),
+        script=optional_str(row, "script", label="Cloudflare route"),
+    )
+
+
+def call(method: str, path: str, body: dict[str, object] | None = None) -> object:
     request = urllib.request.Request(
-        f"{API}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}",
-                 "Content-Type": "application/json"})
+        f"{API}{path}",
+        method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={
+            "Authorization": f"Bearer {os.environ['CLOUDFLARE_API_TOKEN']}",
+            "Content-Type": "application/json",
+        },
+    )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)["result"]
+            raw = response.read()
     except urllib.error.HTTPError as error:
         sys.exit(f"Cloudflare refused {method} {path.rsplit('/', 1)[-1]}: HTTP {error.code}")
+    payload = expect_object(decode_json(raw), label="Cloudflare response")
+    if not require_bool(payload, "success", label="Cloudflare response"):
+        sys.exit(f"Cloudflare did not accept {method} {path.rsplit('/', 1)[-1]}")
+    return require_field(payload, "result", label="Cloudflare response")
 
 
-def ensure_route(zone, pattern, send=call):
+def ensure_route(
+    zone: str,
+    pattern: str,
+    send: Callable[..., object] = call,
+) -> str:
     path = f"/zones/{zone}/workers/routes"
-    held = [row for row in send("GET", path) if row["pattern"] == pattern]
-    if any(row["script"] != SCRIPT for row in held):
+    routes = [parse_route(row) for row in expect_list(send("GET", path), label="Cloudflare routes")]
+    held = [row for row in routes if row.pattern == pattern]
+    if any(row.script != SCRIPT for row in held):
         sys.exit(f"{pattern} already belongs to another Worker")
     if held:
         return "present"

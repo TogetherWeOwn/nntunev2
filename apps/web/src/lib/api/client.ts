@@ -1,12 +1,14 @@
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
+	actingListener, AUTH_GENERATION_KEY, captureAuthFence, currentListener, endSessions, heldAccountSession, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER,
+	signingIn, signInMarks, signInSettled, storageOwner, validSessionBinding, type AccountSession, type Listener, type observeAccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
-import { ApiError, parseErrorBody } from './errors.js';
+import { ApiError, parseErrorBody, responseReference } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
-import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import { showRequestReference } from '#lib/shell/toasts.js';
 import type { SolveChallenge } from '../turnstile.js';
 
 export { ApiError } from './errors.js';
@@ -58,6 +60,7 @@ export const API_REQUEST_TIMEOUT_MS = 30_000;
 export interface MagicLinkResult {
 	ok: true;
 	email?: string;
+	return_path?: string;
 }
 
 interface RegisterFinishResponse extends MagicLinkResult {
@@ -349,7 +352,7 @@ export function isTrackRequestQuery(query: string): boolean {
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
-const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'not_found'] as const;
+const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'incomplete', 'not_found'] as const;
 export type RequestProgress = (typeof REQUEST_PROGRESS)[number];
 
 export type TrackRequest = {
@@ -364,6 +367,8 @@ export type TrackRequest = {
 	supporters: number;
 	fulfilment?: RequestFulfilment;
 	progress?: RequestProgress;
+	/** Whether a song of an album that does not play in full can be played. */
+	playable?: boolean;
 };
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
 export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
@@ -425,9 +430,10 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress } = row;
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress, playable } = row;
 	const request: TrackRequest = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
 	if (progress && REQUEST_PROGRESS.includes(progress)) request.progress = progress;
+	if (typeof playable === 'boolean') request.playable = playable;
 	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
 		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return request;
 	return { ...request, fulfilment: {
@@ -555,17 +561,26 @@ function toLibraryItem(value: unknown): MemberLibraryItem {
 	return row as MemberLibraryItem;
 }
 
-function toLibraryItems(body: unknown): MemberLibraryItem[] {
-	const items = (body as { items?: unknown } | null)?.items;
+/** `signIn` is whose items these are, if the server says so. The cookie of another sign-in can come, and go again, while a request waits. */
+export type MemberLibrary = { items: MemberLibraryItem[]; signIn?: string };
+
+function toMemberLibrary(body: unknown): MemberLibrary {
+	const { items, session_binding: signIn } = (body ?? {}) as { items?: unknown; session_binding?: unknown };
 	if (!Array.isArray(items)) throw new Error('Invalid member library');
-	return items.map(toLibraryItem);
+	return { items: items.map(toLibraryItem), ...(validSessionBinding(signIn) && { signIn }) };
 }
 
+/** The server answers a write that names another sign-in with 412. An unproven tab names none. */
+const of = (signIn: string | null) => signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined;
 const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
 
+/** The sign-in that an answer is for. An API from before those names leaves it out. */
+type OfSignIn = { session_binding?: unknown };
+/** The header that names the sign-in of a change. */
+type Named = Record<string, string>;
 export type HiddenTrack = { id: string; title: string; artist: string };
 export type HiddenArtist = { id: string; name: string };
-export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
+export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] } & OfSignIn;
 
 export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
 	show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
@@ -638,7 +653,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; protocol?: number; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -688,13 +703,16 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
+	async fetchPlayPiece(
+		trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal,
+		read: (response: Response) => Promise<ArrayBuffer>, isPlaying?: () => boolean
+	): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
 		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
 		try {
-			const { data } = await this.requestWithStatus<Blob>(path, { method: 'GET', signal }, { binary: true });
-			return { kind: 'piece', bytes: await data.arrayBuffer() };
+			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read, isPlaying });
+			return { kind: 'piece', bytes: data };
 		} catch (error) {
 			if (error instanceof ApiError) {
 				if (error.status === 429 && error.code === 'piece_budget_exhausted') {
@@ -713,67 +731,69 @@ export class ApiClient {
 		});
 	}
 
-	async getMemberSettings(signal?: AbortSignal): Promise<MemberSettings> {
+	async getMemberSettings(signal?: AbortSignal): Promise<MemberSettings & OfSignIn> {
 		return memberSettings(await this.get<unknown>('/v1/me/settings', undefined, signal));
 	}
 
-	async putMemberSettings(patch: Partial<MemberSettings>): Promise<MemberSettings> {
-		return memberSettings(await this.put<unknown>('/v1/me/settings', patch));
+	async putMemberSettings(patch: Partial<MemberSettings>, named?: Named): Promise<MemberSettings> {
+		return memberSettings(await this.put<unknown>('/v1/me/settings', patch, named));
 	}
 
-	async getTasteExclusions(signal?: AbortSignal): Promise<TasteExclusion[]> {
-		const { items } = await this.get<{ items?: unknown[] }>('/v1/me/taste-exclusions', undefined, signal);
-		if (!Array.isArray(items)) throw new Error('Invalid taste exclusions');
-		return items as TasteExclusion[];
+	async getTasteExclusions(signal?: AbortSignal): Promise<{ items: TasteExclusion[] } & OfSignIn> {
+		const list = await this.get<{ items: TasteExclusion[] }>('/v1/me/taste-exclusions', undefined, signal);
+		if (!Array.isArray(list.items)) throw new Error('Invalid taste exclusions');
+		return list;
 	}
 
-	async setTasteExclusion(kind: TasteKind, targetId: string, on: boolean): Promise<void> {
+	async setTasteExclusion(kind: TasteKind, targetId: string, on: boolean, named?: Named): Promise<void> {
 		const body = { kind, target_id: targetId };
-		await (on ? this.put('/v1/me/taste-exclusions', body) : this.delete('/v1/me/taste-exclusions', undefined, body));
+		await (on ? this.put('/v1/me/taste-exclusions', body, named) : this.delete('/v1/me/taste-exclusions', named, body));
 	}
 
 	async exportMyData(signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { binary: true });
+		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { read: (response) => response.blob() });
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
-	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.get<unknown>('/v1/me/library', undefined, signal));
+	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.get<unknown>('/v1/me/library', undefined, signal));
 	}
 
-	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item));
+	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item, of(signIn)));
 	}
 
-	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string): Promise<void> {
-		await this.delete<unknown>(libraryRoute(kind, id));
+	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string, signIn: string | null): Promise<void> {
+		await this.delete<unknown>(libraryRoute(kind, id), of(signIn));
 	}
 
-	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }));
+	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }, of(signIn)));
 	}
 
-	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
+	/** Whose the items are is in the body, so an API that does not know it refuses the import. */
+	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[], signIn: string): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.post<unknown>('/v1/me/library/import', { session_binding: signIn, items }));
 	}
 
 	async getHidden(signal?: AbortSignal): Promise<HiddenList> {
 		return this.get<HiddenList>('/v1/me/hidden', undefined, signal);
 	}
 
-	async hide(item: { kind: 'track'; id: string; title: string; artist: string } | { kind: 'artist'; id: string; name: string }): Promise<void> {
+	async hide(item: { kind: 'track'; id: string; title: string; artist: string } | { kind: 'artist'; id: string; name: string }, named?: Named): Promise<void> {
 		await (item.kind === 'track'
-			? this.put<unknown>(`/v1/me/hidden/tracks/${item.id}`, { title: item.title, artist: item.artist })
-			: this.put<unknown>(`/v1/me/hidden/artists/${item.id}`, { name: item.name }));
+			? this.put<unknown>(`/v1/me/hidden/tracks/${item.id}`, { title: item.title, artist: item.artist }, named)
+			: this.put<unknown>(`/v1/me/hidden/artists/${item.id}`, { name: item.name }, named));
 	}
 
-	async unhide(kind: 'track' | 'artist', id: string): Promise<void> {
-		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`);
+	async unhide(kind: 'track' | 'artist', id: string, named?: Named): Promise<void> {
+		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`, named);
 	}
 
-	async requestMagicLink(email: string, signal?: AbortSignal): Promise<MagicLinkResult> {
+	async requestMagicLink(email: string, signal?: AbortSignal, returnPath?: string | null): Promise<MagicLinkResult> {
+		const body = returnPath ? { email, return_path: returnPath } : { email };
 		return this.withSigninChallenge((turnstile_token) =>
-			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email, turnstile_token }, signal));
+			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { ...body, turnstile_token }, signal));
 	}
 
 	private async withSigninChallenge<T>(send: (token?: string) => Promise<T>): Promise<T> {
@@ -1258,7 +1278,12 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, read, isPlaying }: {
+			expected?: string;
+			statusOnly?: (status: number) => boolean;
+			read?: (response: Response) => Promise<T>;
+			isPlaying?: () => boolean;
+		} = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1272,6 +1297,8 @@ export class ApiClient {
 			throw new Error('API request must stay on the application origin');
 		}
 		const headers: Record<string, string> = {
+			...PAGE,
+			...(COOKIE_MUTATIONS.has(route) && KEEPS_UNSENT),
 			...((init.headers as Record<string, string> | undefined) ?? {}),
 			accept: 'application/json'
 		};
@@ -1354,7 +1381,9 @@ export class ApiClient {
 				const parsed = parseErrorBody(body, response.status);
 				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
-				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({
+					status: response.status, headers: response.headers, body, piecePlaying: isPlaying?.()
+				}) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
@@ -1368,7 +1397,7 @@ export class ApiClient {
 				return { data: undefined as T, status: 204, headers: response.headers };
 			}
 			try {
-				const data = (await Promise.race([aborted, binary ? response.blob() : readCappedJson(response, bodyDeadline.signal)])) as T;
+				const data = (await Promise.race([aborted, read ? read(response) : readCappedJson(response, bodyDeadline.signal)])) as T;
 				assertCurrent();
 				return { data, status: response.status, headers: response.headers };
 			} catch (error) {
@@ -1406,4 +1435,175 @@ export class ApiClient {
 			true
 		);
 	}
+}
+
+/** Starts `write` as `owner` once, or never. The lock keeps another account from signing in until it has settled, or `ms` at most: a hung write must not block a sign-out.
+ *  Kept here because a file of its own adds a chunk to every page's list, and /login is at its size limit. */
+export async function holdOwner<T>(owner: AccountSession, write: () => T | Promise<T>, ms = 2000) {
+	let sent: { reply: Promise<T> } | undefined;
+	// A slow browser can take too long to say whether an account is changing. Nothing has started then, so it is asked again.
+	for (let tries = 0; !sent && tries < 3 && owner.isCurrent(); tries++) await owner.run(() => {
+		sent = { reply: (async () => write())() };
+		return Promise.race([sent.reply, new Promise((resolve) => setTimeout(resolve, ms))]);
+	});
+	return sent;
+}
+
+/** Sends one request as `owner`. */
+export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient, owner: AccountSession) => Promise<T>): Promise<T> {
+	const sent = await holdOwner(owner, () => send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), owner), 0);
+	if (!sent) throw new Error('Account changed');
+	return sent.reply;
+}
+
+type ObservedAccount = ReturnType<typeof observeAccountSession>;
+
+/**
+ * Call it at the press, before anything waits. It sends for the listener who pressed (`asker`, if the page already holds their session) or for nobody.
+ * A press made during a sign-in, or on what the page still showed of an earlier listener, is nobody's. The next press works.
+ */
+export function bindPress(account: ObservedAccount, asker?: AccountSession) {
+	const known = asker ?? actingListener();
+	const leftBehind = account.prepare() && !known;
+	const presser: Listener = known ?? currentListener();
+	const marks = signInMarks(), nobodys = presser.interrupted ?? signingIn();
+	// The store then also hears when this session ends.
+	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
+	return {
+		isCurrent: () => !leftBehind && presser.isCurrent(),
+		/** Whether to say that it failed. A listener who left while the press waited is told nothing. `kept`: the store has not changed listeners since. */
+		async tells(kept = true) {
+			// A page that finds out about a switch takes back what it has said, so it finds out first.
+			await captured;
+			return leftBehind || (kept && presser.isCurrent()) || await nobodys || !!await marks;
+		},
+		async send<T>(request: (api: ApiClient, owner: AccountSession) => Promise<T>): Promise<T> {
+			const owner = 'run' in presser ? presser as AccountSession : await captured;
+			if (leftBehind || !owner || await nobodys || !presser.isCurrent()) throw new Error('Account changed');
+			return asOwner(owner, request);
+		}
+	};
+}
+
+class NoAccountSession extends Error {}
+const SIGN_IN_TURNS = 3, FIRST_RETRY_MS = 1_000, LAST_RETRY_MS = 30_000;
+
+/** For a store that keeps something of the listener. Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
+export async function accountClient(account: ObservedAccount): Promise<ApiClient> {
+	for (let turn = 1; turn <= SIGN_IN_TURNS; turn++) {
+		await signInSettled();
+		account.prepare();
+		const owner = await account.capture();
+		if (owner) return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
+	throw new NoAccountSession('No account session');
+}
+
+/** Loads such a store again once its account has changed. While the browser cannot say who is signed in, that is asked again, less and less often. */
+export function reloadAfterSwitch(load: () => unknown) {
+	let wait = 0, timer: ReturnType<typeof setTimeout> | undefined;
+	return {
+		start() {
+			clearTimeout(timer);
+			wait = FIRST_RETRY_MS;
+			queueMicrotask(load);
+		},
+		failed(cause: unknown) {
+			clearTimeout(timer);
+			if (!wait || !(cause instanceof NoAccountSession)) return void (wait = 0);
+			timer = setTimeout(load, wait);
+			wait = Math.min(2 * wait, LAST_RETRY_MS);
+		},
+		done() {
+			clearTimeout(timer);
+			wait = 0;
+		}
+	};
+}
+
+// What follows is only for signed-in pages. In a file of its own it would be one more chunk, and each of those makes /login longer by its name in the lists of lazy files.
+
+/** What answers said of an account session's sign-in, and before that the last check of whose the data in this browser is. */
+const named = new WeakMap<AccountSession, string>(), checked = new WeakMap<AccountSession, string | undefined>();
+/** The last one that turned out to be over. Storage that takes no writes still tells of it. */
+let over: string | undefined;
+
+/** It is looked up once, when the session is new. A later check can be of someone else, while the page still shows what it got before. */
+function checkedAtFirst(session: AccountSession): string | undefined {
+	if (!checked.has(session)) {
+		const [at, signIn] = storageOwner();
+		checked.set(session, at === session.generation && signIn !== over && validSessionBinding(signIn) ? signIn : undefined);
+	}
+	return checked.get(session);
+}
+const signInOf = (session: AccountSession) => checkedAtFirst(session) ?? named.get(session);
+
+/** The page missed a sign-in. A new generation ends every session from before it, in every tab, as a sign-in in another tab does.
+ *  A browser that is busy skips it, so it is tried again for as long as the session is there. */
+async function missedSignIn(session: AccountSession) {
+	for (let tries = 0; tries < 3 && session.isCurrent(); tries++) {
+		if (tries) await signInSettled();
+		await session.run(() => {
+			over = signInOf(session);
+			try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
+			endSessions();
+		});
+	}
+}
+
+export const isOtherSignIn = (cause: unknown) => cause instanceof ApiError && cause.status === 412;
+
+/** The hidden list, the account settings or the taste profile, and whose the page got. Every change names that sign-in, and the API stores nothing (412) if the cookie
+ *  is of another one by then. That cookie can come without any other sign of it in the browser. `startOver` drops what the page got and asks again. */
+export function ownChoices(account: ObservedAccount, startOver: () => void) {
+	type Question = { session: AccountSession; signIn: string | undefined | Promise<string | undefined> };
+	let last: Question | undefined;
+	return {
+		/** An answer for another sign-in than the page's is dropped. */
+		async read<T extends OfSignIn>(ask: (api: ApiClient) => Promise<T>) {
+			const api = await accountClient(account), session = heldAccountSession(), answer = ask(api);
+			let question: Question | undefined;
+			if (session) {
+				const first = last?.session !== session;
+				question = last = { session, signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
+					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, () => undefined) : undefined) };
+			}
+			const { session_binding: its, ...choices } = await answer;
+			if (session && validSessionBinding(its)) {
+				if ((signInOf(session) ?? its) !== its) {
+					await missedSignIn(session);
+					throw new Error('Account changed');
+				}
+				named.set(session, its);
+				if (last === question) last = { session, signIn: signInOf(session) };
+			}
+			return choices;
+		},
+		/**
+		 * Call it at the press. It waits for the answer to the first question, which went out when the page opened. An answer to a later one, or to another
+		 * store, can be of someone who came since. Without a name only an API from before the names takes the change.
+		 */
+		press(asker?: AccountSession) {
+			const presser = bindPress(account, asker), session = heldAccountSession();
+			const question = last?.session === session ? last : session && { session, signIn: checkedAtFirst(session) };
+			return {
+				...presser,
+				async send(change: (api: ApiClient, named?: Named) => Promise<unknown>) {
+					const name = await question?.signIn;
+					await presser.send(async (api, owner) => {
+						const signIn = question?.session === owner ? name : undefined;
+						try {
+							await change(api, signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined);
+						} catch (cause) {
+							if (isOtherSignIn(cause) && owner.isCurrent()) {
+								if (signIn) await missedSignIn(owner);
+								else if (last?.session !== owner || last === question) startOver();
+							}
+							throw cause;
+						}
+					});
+				}
+			};
+		}
+	};
 }

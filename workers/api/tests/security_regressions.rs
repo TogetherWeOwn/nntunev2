@@ -374,6 +374,7 @@ fn magic_record() -> auth::MagicLinkRecord {
         issued_at: NOW,
         expires_at: NOW + 900,
         used: false,
+        return_path: None,
     }
 }
 
