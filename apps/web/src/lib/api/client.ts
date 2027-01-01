@@ -1478,7 +1478,7 @@ export function bindPress(account: ObservedAccount, asker?: AccountSession) {
 	// The store then also hears when this session ends.
 	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
 	return {
-		fresh: !('run' in presser),
+		fresh: presser.settledAtPress,
 		isCurrent: () => !leftBehind && presser.isCurrent(),
 		/** Whether to say that it failed. A listener who left while the press waited is told nothing. `kept`: the store has not changed listeners since. */
 		async tells(kept = true) {
@@ -1591,7 +1591,7 @@ export const isOtherSignIn = (cause: unknown) => cause instanceof ChoiceConflict
  *  is of another one by then. That cookie can come without any other sign of it in the browser. `startOver` drops what the page got and asks again. */
 export function ownChoices(account: ObservedAccount, startOver: () => void) {
 	type Check = Promise<string | undefined>;
-	type Question = { session: AccountSession; earlier?: Check; fallback?: Check; signIn: string | undefined | Check };
+	type Question = { session: AccountSession; earlier?: Check; unconfirmed?: Check; fallback?: Check; signIn: string | undefined | Check };
 	let last: Question | undefined;
 	return {
 		/** An answer for another sign-in than the page's is dropped. */
@@ -1607,6 +1607,8 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, (cause) => cause?.status === 401 ? undefined : fallback) : undefined) };
 			}
 			const { session_binding: its, ...choices } = await answer.catch((cause) => {
+				// Once the list has failed, an independent likes check cannot prove who opened the page.
+				if (last === question && question?.earlier) last = { ...question, unconfirmed: question.earlier, earlier: undefined };
 				if (session && fallback && cause?.status !== 401) likes.set(session, fallback);
 				throw cause;
 			});
@@ -1639,7 +1641,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 				async send(change: (api: ApiClient, named?: Named) => Promise<unknown>) {
 					let name = question && (checkedAtFirst(question.session) ?? await question.earlier ?? await question.signIn ?? await initial);
 					// A later check can confirm the original read, but cannot identify an otherwise unknown page.
-					if (!name && check && (known || question?.fallback)) {
+					if (!name && check && !question?.unconfirmed && (known || question?.fallback)) {
 						const confirmed = await check;
 						if (confirmed && (confirmed === known || confirmed === await question?.fallback)) name = confirmed;
 					}
@@ -1658,6 +1660,15 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 							if (refused(cause) && owner.isCurrent()) {
 								if (signIn) await missedSignIn(owner);
 								else {
+									// An unconfirmed check can still reveal a switch, never authorize a retry.
+									const prior = await question?.unconfirmed;
+									if (prior) {
+										const current = await api.readSessionBinding(owner.signal, 'fallback').catch(() => undefined);
+										if (current && current !== prior) {
+											await missedSignIn(owner);
+											throw new ChoiceConflict('Account changed');
+										}
+									}
 									cause.needsReload = true;
 									if (last?.session !== owner || last === question) startOver();
 								}

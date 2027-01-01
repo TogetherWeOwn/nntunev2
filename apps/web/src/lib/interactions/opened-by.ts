@@ -22,12 +22,12 @@ export function openedBy() {
 		const then = await before, now = await marksNow();
 		if (then === '' && now === '' && opener.isCurrent() && heldAccountSession()?.isCurrent() !== false) return opener;
 		// The page now finds out as well, and loads for whoever is signed in. That can take a while, so who that is counts only by what the opener was known by.
-		const session = await findOut();
+		const previous = heldAccountSession(), session = await findOut();
 		// Two lists that the browser could not give say nothing about whether they are the same.
 		if (then === undefined || now === undefined) return;
 		// A session just settled here has not asked the API anything yet, so `bindPress` treats it as new rather than pre-existing.
 		if (session) return isSameListener(session, opener.generation, then)
-			? { generation: session.generation, isCurrent: session.isCurrent } : undefined;
+			? { generation: session.generation, isCurrent: session.isCurrent, settledAtPress: session !== previous } : undefined;
 		// Storage still refuses, so there is no session, and what needs one fails and says so.
 		const { generation: id } = opener, isCurrent = () => generation() === id;
 		return now === then && isCurrent() ? { generation: id, isCurrent } : undefined;

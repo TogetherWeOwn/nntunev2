@@ -483,6 +483,33 @@ describe('the next listener’s own menu on a page the earlier one left open', (
 });
 
 describe('stale Hide', () => {
+	it('rejects an early menu when the cookie changes after session capture but before Hide', async () => {
+		const { press } = await choices['a hidden song']();
+		const menu = (await import('../interactions/opened-by.js')).openedBy();
+		expect(await (await import('../auth-fence.js')).captureAuthFence()).toBeDefined();
+		cookie = 'B';
+		let done: Promise<unknown> | undefined;
+		expect(await menu(() => { done = press(true); })).toBe(true);
+		expect([await done, rows]).toEqual(['reload', { A: none(), B: none() }]);
+	});
+
+	it.each(['before', 'after'])('rejects likes checked for the next listener %s the first hidden list fails', async (when) => {
+		const { store, press } = await choices['a hidden song']();
+		expect(await (await import('../auth-fence.js')).captureAuthFence()).toBeDefined();
+		const switchAndCheck = async () => {
+			cookie = 'B';
+			expect(await askLikes()).toBe(signInOf('B'));
+		};
+		if (when === 'before') await switchAndCheck();
+		down = true;
+		await store.load();
+		expect(reads()).toBe(1);
+		expect(store.loaded).toBe(false);
+		down = false;
+		if (when === 'after') await switchAndCheck();
+		expect([await press(true), rows]).toEqual(['reload', { A: none(), B: none() }]);
+	});
+
 	it.each(['first press', 'early menu', 'loaded control'])('leaves both lists alone after a switch at the %s', async (when) => {
 		const { store, press } = await choices['a hidden song']();
 		if (when === 'loaded control') await store.load();
