@@ -58,7 +58,7 @@
 		</button>
 	{/if}
 	{#if failure}
-		<span class="failure" role="alert">{failure.message}{#if failure.reference} <ErrorReference reference={failure.reference} />{/if}</span>
+		<span class="failure" role="alert">{failure.message} {#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</span>
 	{/if}
 </span>
 

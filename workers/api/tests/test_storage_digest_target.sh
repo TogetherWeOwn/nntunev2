@@ -20,3 +20,19 @@ run 1 DATABASE_URL='host=localhost dbname=nntune_ci'
 run 1 DATABASE_URL="$url" GITHUB_ACTIONS=false
 run 1 DATABASE_URL="$url" RUNNER_ENVIRONMENT=self-hosted
 run 1
+
+# A new connection can take seconds, so psql_run refuses to start a deadline that is only seconds away.
+sed -n '/^short_deadline=/p; /^psql_run() {$/,/^}$/p' "$root/workers/api/tests/storage_digest_reservation_race.sh" >"$dir/psql_run"
+deadline() {
+  local expected="$1" status=0; shift
+  PATH="$dir:$PATH" bash -c '. "$1"; shift; psql_run "$@"' deadline "$dir/psql_run" "$@" </dev/null >/dev/null 2>"$dir/refusal" || status=$?
+  [[ "$status" == "$expected" ]] || { printf 'expected exit %s, got %s: %s\n' "$expected" "$status" "$*" >&2; exit 1; }
+  [[ "$status" == 42 ]] || grep -q 'then set it with monitor' "$dir/refusal"
+}
+deadline 1 -Atc "SELECT clock_timestamp() + interval '8 seconds'"
+deadline 1 -Atc "UPDATE public.ingest_session_cleanup_intents SET claimed_until=clock_timestamp() + interval '8 seconds' RETURNING claimed_until"
+deadline 1 -c "UPDATE public.ingest_session_reservations SET idle_deadline=absolute_deadline - interval '23 hours 59 minutes 52 seconds'"
+deadline 42 -Atc "SELECT clock_timestamp() + interval '1 minute'"
+deadline 42 -Atc "SELECT clock_timestamp() + interval '3600 seconds'"
+deadline 42 -Atc "SELECT clock_timestamp() - interval '5 seconds'"
+deadline 42 -c "UPDATE public.ingest_session_reservations SET idle_deadline=absolute_deadline - interval '23 hours 55 minutes'"
