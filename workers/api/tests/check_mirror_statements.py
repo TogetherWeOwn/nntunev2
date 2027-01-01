@@ -8,6 +8,7 @@ import contextlib
 import json
 import re
 import sys
+from typing import NotRequired, TypedDict, cast
 
 import check_runtime_privileges as login
 
@@ -141,16 +142,16 @@ def optional(sql, types):
             and not re.search(rf"~\* (?:\('\^' \|\| )?\${number}\b", sql)]
 
 
-def cast_to_uuid(sql, number):
+def cast_to_uuid(sql: str, number: int) -> bool:
     """Whether a cast to uuid follows the parameter, or the column that `unnest($1, $2) AS p(a, b)` makes of it."""
     forms = [rf"\${number}(?:::text(?:\[\])?)?"]
-    for arrays, table, columns in re.findall(r"\bunnest\(([^()]*)\)(?: WITH ORDINALITY)? AS (\w+)\(([^()]*)\)", sql):
+    for arrays, table, columns in re.findall(r"\bunnest\(([^()]*)\)(?: WITH ORDINALITY)? AS (\w+)\s*\(([^()]*)\)", sql):
         forms += [rf"(?<![\w.])(?:{table}\.)?{column.strip()}" for array, column in zip(arrays.split(","), columns.split(","))
                   if re.match(rf"\s*\${number}\b", array)]
     return any(re.search(rf"{form}::uuid", sql) for form in forms)
 
 
-def fill(sql, types, given, text):
+def fill(sql: str, types: list[str], given: int | None, text: str) -> str:
     """The statement with a value for each parameter. The optional ones are left out, or all but `given`."""
     def value(match):
         number = int(match[1])
@@ -177,19 +178,34 @@ def fill(sql, types, given, text):
     return re.sub(r"\$(\d+)\b", value, re.sub(r"--[^\n]*", "", sql))
 
 
-def whole_reads(plan):
-    """The tables a plan reads from end to end.
+Plan = TypedDict("Plan", {
+    "Total Cost": float,
+    "Node Type": str,
+    "Filter": NotRequired[str],
+    "Parent Relationship": NotRequired[str],
+    "Relation Name": NotRequired[str],
+    "Plans": NotRequired[list["Plan"]],
+})
 
-    With a LIMIT, the total is what the planner expects to read before it can stop. It takes a text to be common, so this
-    misses `title ILIKE '%…%' LIMIT 20`, which reads the whole table when few titles match.
+
+def whole_reads(plan: Plan) -> set[str]:
+    """The tables a plan may read from end to end.
+
+    EXISTS can discount a subplan's contribution to the top-level cost. A filtered sequential scan or one feeding
+    a join can still exhaust the table if there are no matches. A subplan that is just an unfiltered sequential
+    scan can answer EXISTS after the first row.
     """
-    if plan["Total Cost"] < WHOLE:
-        return set()
-    found, pending = set(), [plan]
+    expensive = plan["Total Cost"] >= WHOLE
+    found: set[str] = set()
+    pending = [(plan, False)]
     while pending:
-        node = pending.pop()
-        pending += node.get("Plans", ())
-        if "Relation Name" in node and node["Total Cost"] >= WHOLE:
+        node, inside_subplan = pending.pop()
+        subplan_root = node.get("Parent Relationship") in ("InitPlan", "SubPlan")
+        pending.extend((child, inside_subplan or subplan_root) for child in node.get("Plans", ()))
+        slow_subplan_scan = node["Node Type"] == "Seq Scan" and (
+            inside_subplan or (subplan_root and "Filter" in node)
+        )
+        if (expensive or slow_subplan_scan) and "Relation Name" in node and node["Total Cost"] >= WHOLE:
             found.add(node["Relation Name"])
     return found
 
@@ -216,7 +232,7 @@ def problems(url, statements):
         if error or all(error for _, error in results):
             found.append((name, given, "run", f"cannot run with sample values: {error or results[0][1]}. Teach fill() the type."))
             continue
-        for table in whole_reads(json.loads(plan)[0]["Plan"]):
+        for table in whole_reads(cast(Plan, json.loads(cast(str, plan))[0]["Plan"])):
             when = f" when only ${given} is given" if given else ""
             found.append((name, given, table, f"reads all of {table}{when}. {FAST}"))
         rows = [row for answer, _ in results for row in json.loads(answer or "null", object_pairs_hook=list) or ()]
@@ -252,12 +268,13 @@ def mirror_statements():
     return found
 
 
-def check(url):
+def check(url: str) -> tuple[list[str], str]:
     """Every problem found, and a summary."""
     statements = mirror_statements()
     found, unplanned, credited = problems(url, {place: sql for place, (_, _, sql) in statements.items()})
     excepted = {(*view, given) for view, filters in SLOW_FILTERS.items() for given in filters} | ALBUM_CREDITS.keys()
-    failures, used = [], {}
+    failures: list[str] = []
+    used = {}
     for place, given, what, message in found:
         file, identity, _ = statements[place]
         known = identity if what == "credit" else (file, what, given)
