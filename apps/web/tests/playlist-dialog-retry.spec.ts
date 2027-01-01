@@ -425,6 +425,7 @@ test('another selection during an in-flight load that fails does not strand fold
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 
 	await chooseRowAction(page, nightRow, 'Delete');
+	await expect(sidebar).toHaveAttribute('data-fixture-dialog-request', 'delete:night');
 	await gate.release();
 	await expect(failure(page)).toBeInViewport();
 	await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -466,6 +467,7 @@ test('selecting another target while the dialog chunk loads opens only the newer
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 
 	await chooseRowAction(page, nightRow, 'Delete');
+	await expect(sidebar).toHaveAttribute('data-fixture-dialog-request', 'delete:night');
 	await gate.release();
 	const dialog = page.getByRole('dialog', { name: 'Delete “Late night”?' });
 	await expect(page.getByRole('dialog')).toHaveCount(1);
