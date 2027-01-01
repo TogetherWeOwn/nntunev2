@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Fail a PR or commit whose new/changed migration cannot be rolled back."""
+"""Fail a PR or commit whose new or changed migration cannot be rolled back: the live version keeps reading the old schema."""
 
 import argparse
+from collections.abc import Iterable
 import re
 import subprocess
 import sys
@@ -14,16 +15,16 @@ QUALIFIED_NAME = r'(?:(?:"?\w+"?\.)?)"?(\w+)"?'
 GIT_TIMEOUT_SECONDS = 30
 
 
-def strip_comments(sql):
+def strip_comments(sql: str) -> str:
     sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
     return re.sub(r"--[^\n]*", " ", sql)
 
 
-def statements(sql):
+def statements(sql: str) -> list[str]:
     return [" ".join(s.lower().split()) for s in strip_comments(sql).split(";") if s.strip()]
 
 
-def alter_clauses(statement):
+def alter_clauses(statement: str) -> list[str]:
     depth, clauses, current = 0, [], ""
     for char in statement:
         depth += char == "("
@@ -37,7 +38,7 @@ def alter_clauses(statement):
     return clauses
 
 
-def ddl_start(statement):
+def ddl_start(statement: str) -> str:
     """Cut a statement down to its first destructive DDL verb, including inside DO blocks."""
     found = re.search(
         r"\b(?:drop|alter)\s+(?:table|materialized\s+view|view|function|procedure|type)\b",
@@ -46,8 +47,8 @@ def ddl_start(statement):
     return statement[found.start():] if found else statement
 
 
-def violations(sql):
-    found = []
+def violations(sql: str) -> list[tuple[str, str | None]]:
+    found: list[tuple[str, str | None]] = []
     for statement in map(ddl_start, statements(sql)):
         table = re.match(rf"alter table {NAME}\s+(.*)", statement)
         drop_tables = re.match(r"drop table\s+(.*)", statement)
@@ -114,55 +115,42 @@ def violations(sql):
     return found
 
 
-def git(root, *args, ok=(0,)):
+def git(root: Path | str, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS,
+    ).stdout
+
+
+def used_at_base(root: Path | str, base_ref: str, name: str) -> bool:
     result = subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
+        ["git", "-C", str(root), "grep", "-wiq", "-e", name, base_ref, "--", *CODE_PATHS],
+        check=False, capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
     )
-    if result.returncode not in ok:
-        raise RuntimeError(f"git {' '.join(args)} failed ({result.returncode}): {result.stderr.strip()}")
-    return result
+    if result.returncode not in (0, 1):  # 1 is "not found"; anything else is a search that did not run.
+        result.check_returncode()
+    return result.returncode == 0
 
 
-def _existing_code_paths(root, base_ref):
-    out = git(root, "ls-tree", "--name-only", base_ref, "--", *CODE_PATHS).stdout
-    found_roots = {line.strip() for line in out.splitlines() if line.strip()}
-    present = [
-        path for path in CODE_PATHS
-        if path in found_roots or any(p == path or p.startswith(path + "/") for p in found_roots)
-    ]
-    return present or list(CODE_PATHS)
-
-
-def used_at_base(root, base_ref, name, *, code_paths=None):
-    paths = code_paths if code_paths is not None else _existing_code_paths(root, base_ref)
-    return git(root, "grep", "-wiq", "-e", name, base_ref, "--", *paths, ok=(0, 1)).returncode == 0
-
-
-def check_files(git_root, base_ref, paths, *, file_root=None):
-    base_dir = Path(file_root) if file_root is not None else Path(git_root)
-    code_paths = _existing_code_paths(git_root, base_ref)
-    problems = []
+def check_files(
+    git_root: Path | str, base_ref: str, paths: Iterable[str], *, file_root: Path | None = None,
+) -> list[str]:
+    base_dir = Path(git_root) if file_root is None else file_root
+    problems: list[str] = []
     for path in paths:
-        sql = (base_dir / path).read_text(encoding="utf-8")
-        for reason, name in violations(sql):
-            if name is not None and not used_at_base(git_root, base_ref, name, code_paths=code_paths):
+        for reason, name in violations((base_dir / path).read_text(encoding="utf-8")):
+            if name is not None and not used_at_base(git_root, base_ref, name):
                 continue
             detail = f" ({name} is still used by the code now in production)" if name else ""
             problems.append(f"{path}: {reason}{detail}")
     return problems
 
 
-def check(root, base_ref):
-    changed = git(
-        root, "diff", "--name-only", "--diff-filter=AM", f"{base_ref}...HEAD", "--", "migrations/*.sql"
-    ).stdout.split()
-    return check_files(root, base_ref, changed)
+def check(root: Path | str, base_ref: str, only: set[str] | None = None) -> list[str]:
+    changed = git(root, "diff", "--name-only", "--diff-filter=AMR", f"{base_ref}...HEAD", "--", "migrations/*.sql").split()
+    return check_files(root, base_ref, (path for path in changed if only is None or path in only))
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".")
     parser.add_argument("--base-ref", required=True)

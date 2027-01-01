@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { pageAction } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const CONTEXT = 'account-likes-fixture';
 const KEY = `nntune.library.favorites.v1.${CONTEXT}`;
@@ -14,7 +15,11 @@ async function seedLibrary(page: Page, ids: string[] = [], verified = true): Pro
 	await page.addInitScript(({ context, key, ids, verified, binding }) => {
 		if (location.pathname !== '/library/liked') return;
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
-		if (verified) sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
+		if (verified) {
+			sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
+			localStorage.setItem('nntune.auth.generation.v1', 'seeded');
+			localStorage.setItem('nntune.library.owner.v1', `seeded ${binding}`);
+		}
 		localStorage.setItem(key, JSON.stringify(ids));
 	}, { context: CONTEXT, key: KEY, ids, verified, binding: BINDING });
 	await page.route('**/api/library', (route) => route.fulfill({
@@ -123,7 +128,7 @@ for (const cause of ['refused Like', 'failed sign-out']) {
 for (const status of [401, 503]) {
 	test(`Liked Songs handles a direct ${status}`, async ({ page }) => {
 		await seedLibrary(page, [TRACK]);
-		await page.route('**/v1/me/likes', (route) => route.fulfill({ status, json: {} }), { times: 1 });
+		await routeOnce(page, '**/v1/me/likes', (route) => route.fulfill({ status, json: {} }));
 		await page.goto('/library/liked');
 		const main = page.getByRole('main');
 		await expect(main.getByRole('alert')).toContainText('Could not load your Liked Songs.');

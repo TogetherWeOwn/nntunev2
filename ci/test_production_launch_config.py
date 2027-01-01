@@ -95,6 +95,9 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
+        self.assertEqual(rendered["placement"], {"region": "aws:us-east-1"})
+        self.assertIn({"binding": "READY_CHECK", "service": "nntune-api",
+                       "props": {"ready_check": True}}, rendered["services"])
         self.assertEqual(rendered["limits"], {"cpu_ms": 300000})
         for key in ("PRODUCTION_MB_HYPERDRIVE_ID",
                     "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
@@ -103,8 +106,10 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             launch.api_config(env, verified_hyperdrive_ids=bindings[:-1])
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
-        self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
-        self.assertNotIn("limits", launch.api_config(fixture, verified_hyperdrive_ids=bindings))
+        fixture_config = launch.api_config(fixture, verified_hyperdrive_ids=bindings)
+        self.assertEqual(fixture_config["triggers"]["crons"], [])
+        self.assertNotIn("limits", fixture_config)
+        self.assertNotIn("READY_CHECK", [s["binding"] for s in fixture_config["services"]])
         with self.assertRaises(ValueError):
             launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
 
@@ -200,7 +205,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["vars"], {
             "RP_ID": "nntune.com",
             "RP_ORIGIN": "https://nntune.com",
-            "BUILD_SHA": BASE["DEPLOY_SHA"],
+            "BUILD_SHA": BASE["DEPLOY_SHA"], "RELEASE_SHA": BASE["DEPLOY_SHA"],
             "SESSION_TTL_SECS": "86400",
             "VAULT_KEK_VERSION": "1",
             "HYPERDRIVE_CACHING_DISABLED": "1",
@@ -336,7 +341,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
         self.assertNotIn("routes", config)
-        self.assertEqual(config["vars"], {"BUILD_SHA": BASE["DEPLOY_SHA"], "ENVIRONMENT": "production",
+        self.assertEqual(config["vars"], {"BUILD_SHA": BASE["DEPLOY_SHA"], "RELEASE_SHA": BASE["DEPLOY_SHA"], "ENVIRONMENT": "production",
                                           "ART_ENABLED": "1"})
         self.assertEqual(config["hyperdrive"], [{"binding": "MB_DB", "id": MB_DB}])
         self.assertEqual(config["r2_buckets"], [{"binding": "ART_CACHE", "bucket_name": "nntunev2-art-prod"}])

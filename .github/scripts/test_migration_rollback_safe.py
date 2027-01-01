@@ -1,10 +1,7 @@
-import os
-import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import migration_rollback_safe as safe
 
@@ -118,26 +115,22 @@ class RepositoryTests(unittest.TestCase):
         END $$;""")
         self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
 
+    def test_a_changed_or_renamed_pending_migration_is_checked_too(self):
+        for name in ("0002_change.sql", "0003_renamed.sql"):
+            with self.subTest(name=name):
+                root = self.repo("SELECT label FROM users", "ALTER TABLE users ADD COLUMN label text;\n" * 20)
+                (root / "migrations/0002_change.sql").rename(root / "migrations" / name)
+                with (root / "migrations" / name).open("a") as migration:
+                    migration.write("ALTER TABLE users ALTER COLUMN label SET NOT NULL;\n")
+                self.run_git(root, "add", "-A")
+                self.run_git(root, "commit", "-q", "-m", "edit")
+                self.assertEqual(safe.check(root, "HEAD~1"), [f"migrations/{name}: SET NOT NULL"])
 
-    def assert_failed_git_call_is_not_approval(self, call, output=""):
-        root = self.repo("SELECT legacy_flag FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
-        self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
-        wrapper = root / ".git/wrapper/git"
-        wrapper.parent.mkdir()
-        wrapper.write_text(
-            f'#!/bin/sh\ncase " $* " in {call}) echo "{output}"; echo "fatal: injected failure" >&2; exit 128;; esac\n'
-            f'exec "{shutil.which("git")}" "$@"\n'
-        )
-        wrapper.chmod(0o755)
-        with mock.patch.dict(os.environ, PATH=f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"):
-            with self.assertRaisesRegex(RuntimeError, "fatal: injected failure"):
-                safe.check(root, "HEAD~1")
-
-    def test_failed_search_is_not_taken_for_an_unused_name(self):
-        self.assert_failed_git_call_is_not_approval('*" grep "*')
-
-    def test_failed_listing_does_not_narrow_the_search(self):
-        self.assert_failed_git_call_is_not_approval('*" ls-tree "*', output="crates")
+    def test_a_failed_search_is_not_an_unused_name(self):
+        root = self.repo("SELECT id FROM users", "SELECT 1;")
+        self.assertFalse(safe.used_at_base(root, "HEAD~1", "legacy_flag"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            safe.used_at_base(root, "missing", "legacy_flag")
 
 
 if __name__ == "__main__":

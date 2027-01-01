@@ -8,10 +8,12 @@ Runs pinned squawk (.squawk.toml) plus repo-specific checks:
 4. Changes that the live release cannot read (at commit via migration_rollback_safe).
 """
 
+from __future__ import annotations
+
 import argparse
 from collections import Counter
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 import hashlib
-import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
@@ -21,11 +23,12 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict, cast
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+from json_boundary import decode_json, expect_list, expect_object, optional_value, require_int, require_str  # noqa: E402
 import migration_rollback_safe as rollback_safe  # noqa: E402
 
 REPO_ROOT = SCRIPT_DIR.parents[1]
@@ -180,8 +183,8 @@ ALTER_VIEW_OPTS_RE = re.compile(
     re.I,
 )
 DROP_OBJECT_RE = re.compile(
-    rf"\bDROP\s+(MATERIALIZED\s+VIEW|VIEW|TABLE|FUNCTION|PROCEDURE|TRIGGER|TYPE|INDEX)\s+"
-    rf"(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(.*)",
+    r"\bDROP\s+(MATERIALIZED\s+VIEW|VIEW|TABLE|FUNCTION|PROCEDURE|TRIGGER|TYPE|INDEX)\s+"
+    r"(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(.*)",
     re.I | re.S,
 )
 ALTER_TABLE_STMT_RE = re.compile(
@@ -285,6 +288,12 @@ COL_CONSTRAINT_BOUNDARY_RE = re.compile(
 )
 
 
+ObjectKey = tuple[str, str, str]
+QualifiedName = tuple[str, str]
+Finding = tuple[str, str, str]
+ConstraintRule = tuple[str, str, tuple[str, ...]]
+
+
 class LintError(RuntimeError):
     pass
 
@@ -294,7 +303,7 @@ class ViewSpec(NamedTuple):
     schema: str
     name: str
     col_list: str
-    options: tuple
+    options: tuple[tuple[str, str], ...]
     query_norm: str
 
 
@@ -304,7 +313,7 @@ class FunctionSpec(NamedTuple):
     name: str
     args_norm: str
     returns_norm: str
-    attrs_norm: tuple
+    attrs_norm: tuple[str, ...]
     body_norm: str
 
 
@@ -321,20 +330,23 @@ class ConstraintSpec(NamedTuple):
     name: str
     named: bool
     expr: str
-    columns: tuple
-    options: tuple
+    columns: tuple[str, ...]
+    options: tuple[str, ...]
 
-    def rule(self):
+    def rule(self) -> ConstraintRule:
         """What the constraint enforces, whatever it is called."""
         return (self.kind, self.expr, self.options)
 
 
 class TableSpec:
-    def __init__(self, schema, name, columns=None, constraints=None):
+    def __init__(
+        self, schema: str, name: str, columns: Mapping[str, ColumnSpec] | None = None,
+        constraints: Iterable[ConstraintSpec] | None = None,
+    ):
         self.schema = schema
         self.name = name
-        self.columns = dict(columns or {})
-        self.constraints = list(constraints or [])
+        self.columns: dict[str, ColumnSpec] = dict(columns or {})
+        self.constraints: list[ConstraintSpec] = list(constraints or [])
 
     def copy(self):
         return TableSpec(self.schema, self.name, dict(self.columns), list(self.constraints))
@@ -353,7 +365,7 @@ class IndexSpec(NamedTuple):
     def signature(self):
         return (self.unique, self.schema, self.table, self.method, self.key_expr, self.include_expr, self.where_expr)
 
-    def effective_name(self, used=()):
+    def effective_name(self, used: Collection[str] = ()) -> str:
         if self.name:
             return self.name
         columns = index_column_names(", ".join(filter(None, (self.key_expr, self.include_expr))))
@@ -371,7 +383,7 @@ class IndexEntry(NamedTuple):
     eff_name: str
 
 
-def pg_object_name(table, addition, label):
+def pg_object_name(table: str, addition: str, label: str) -> str:
     """Join name parts as PostgreSQL's makeObjectName does, shortening the longer part first."""
     room = PG_NAME_BYTES - len(label) - (2 if addition else 1)
     while len(table) + len(addition) > room:
@@ -382,7 +394,7 @@ def pg_object_name(table, addition, label):
     return "_".join(part for part in (table, addition, label) if part)
 
 
-def unused_object_name(table, addition, label, used):
+def unused_object_name(table: str, addition: str, label: str, used: Collection[str]) -> str:
     """Pick the name PostgreSQL gives an unnamed object: label, then label1, label2 and so on."""
     name = pg_object_name(table, addition, label)
     number = 0
@@ -392,9 +404,9 @@ def unused_object_name(table, addition, label, used):
     return name
 
 
-def index_column_names(elements):
+def index_column_names(elements: str) -> list[str]:
     """Name each index element as PostgreSQL does: its column or function, else expr."""
-    names = []
+    names: list[str] = []
     for element in split_top_level_commas(elements):
         leading = re.match(IDENT, element)
         base = name = bare_name(leading.group(0)) if leading else "expr"
@@ -406,31 +418,31 @@ def index_column_names(elements):
     return names
 
 
-def split_qualified(identifier):
+def split_qualified(identifier: str) -> QualifiedName:
     parts = [p.strip().strip('"').lower()[:PG_NAME_BYTES] for p in identifier.split(".") if p.strip()]
     if len(parts) >= 2:
         return parts[-2], parts[-1]
     return "", parts[0] if parts else ""
 
 
-def bare_name(identifier):
+def bare_name(identifier: str) -> str:
     return split_qualified(identifier)[1]
 
 
-def is_large_rewrite_table(table):
+def is_large_rewrite_table(table: str) -> bool:
     if table in LARGE_APP_TABLES:
         return True
     return table.startswith("mb_") and table not in SMALL_MIRROR_TABLES
 
 
-def git_blob_sha1(data):
+def git_blob_sha1(data: bytes) -> str:
     header = f"blob {len(data)}\0".encode("ascii")
     return hashlib.sha1(header + data).hexdigest()
 
 
-def strip_sql_comments(sql):
+def strip_sql_comments(sql: str) -> str:
     """Blank -- and /* ... */ comments, keeping every other character in place, quoted text included."""
-    out = []
+    out: list[str] = []
     i = 0
     n = len(sql)
     while i < n:
@@ -487,9 +499,9 @@ def strip_sql_comments(sql):
     return "".join(out)
 
 
-def strip_string_literals_for_scan(sql):
+def strip_string_literals_for_scan(sql: str) -> str:
     """Replace single-quoted and dollar-quoted literals with empty quotes for call scanning."""
-    out = []
+    out: list[str] = []
     i = 0
     n = len(sql)
     while i < n:
@@ -537,9 +549,9 @@ def strip_string_literals_for_scan(sql):
     return "".join(out)
 
 
-def normalize_sql(sql, *, lowercase_outside=False):
+def normalize_sql(sql: str, *, lowercase_outside: bool = False) -> str:
     """Collapse whitespace only outside SQL string literals, dollar-quotes, and quoted identifiers."""
-    out = []
+    out: list[str] = []
     i = 0
     n = len(sql)
     pending_space = False
@@ -593,11 +605,11 @@ def normalize_sql(sql, *, lowercase_outside=False):
     return "".join(out)
 
 
-def normalize_expr(expr):
+def normalize_expr(expr: str) -> str:
     """Canonicalize SQL expression while preserving literal and quoted-identifier contents."""
     cleaned = strip_sql_comments(expr).strip().rstrip(";").strip()
     norm = normalize_sql(cleaned, lowercase_outside=True)
-    out = []
+    out: list[str] = []
     i = 0
     n = len(norm)
     while i < n:
@@ -639,7 +651,7 @@ def normalize_expr(expr):
     return "".join(out).strip()
 
 
-def strip_outer_parens(expr):
+def strip_outer_parens(expr: str) -> str:
     s = expr.strip()
     while s.startswith("(") and s.endswith(")"):
         inner, end_pos = extract_balanced_parens(s, 0)
@@ -650,7 +662,7 @@ def strip_outer_parens(expr):
     return s
 
 
-def normalize_pg_type(raw_type):
+def normalize_pg_type(raw_type: str) -> str:
     """Canonicalize PostgreSQL built-in type aliases while preserving quoted tokens and COLLATE."""
     t = normalize_expr(raw_type)
     t = re.sub(r"\bpg_catalog\s*\.\s*", "", t)
@@ -675,11 +687,11 @@ def normalize_pg_type(raw_type):
     return normalize_expr(t)
 
 
-def split_top_level_statements(sql):
+def split_top_level_statements(sql: str) -> list[str]:
     """Split comment-stripped SQL on semicolons outside quotes and dollar-quoted strings."""
     cleaned = strip_sql_comments(sql)
-    statements = []
-    buf = []
+    statements: list[str] = []
+    buf: list[str] = []
     i = 0
     n = len(cleaned)
     while i < n:
@@ -726,9 +738,9 @@ def split_top_level_statements(sql):
     return statements
 
 
-def split_top_level_commas(text):
-    parts = []
-    buf = []
+def split_top_level_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
     depth = 0
     i = 0
     n = len(text)
@@ -780,7 +792,7 @@ def split_top_level_commas(text):
     return [p for p in parts if p]
 
 
-def extract_balanced_parens(text, open_idx):
+def extract_balanced_parens(text: str, open_idx: int) -> tuple[str, int]:
     """Given index of '(' in text, return (inner_text, index_after_close_paren)."""
     depth = 0
     i = open_idx
@@ -821,9 +833,9 @@ def extract_balanced_parens(text, open_idx):
     return text[open_idx + 1 :], n
 
 
-def _top_level_keyword_positions(text, pattern):
+def _top_level_keyword_positions(text: str, pattern: re.Pattern[str]) -> list[re.Match[str]]:
     """Return matches of pattern occurring at paren-depth 0 outside quotes."""
-    matches = []
+    matches: list[re.Match[str]] = []
     depth = 0
     i = 0
     n = len(text)
@@ -867,10 +879,10 @@ def _top_level_keyword_positions(text, pattern):
     return matches
 
 
-def _column_constraint_positions(col_rest):
+def _column_constraint_positions(col_rest: str) -> list[re.Match[str]]:
     """Top-level column constraint boundaries, ignoring SET NULL/SET DEFAULT/IS [NOT] NULL/DEFAULT NULL."""
     raw = _top_level_keyword_positions(col_rest, COL_CONSTRAINT_BOUNDARY_RE)
-    filtered = []
+    filtered: list[re.Match[str]] = []
     for m in raw:
         kw = " ".join(m.group(0).upper().split())
         prefix = col_rest[: m.start()].rstrip().upper()
@@ -884,7 +896,7 @@ def _column_constraint_positions(col_rest):
     return filtered
 
 
-def extract_default_expr(col_rest):
+def extract_default_expr(col_rest: str) -> str:
     """Extract full top-level DEFAULT expression, preserving nested parens and commas."""
     positions = _column_constraint_positions(col_rest)
     for idx, match in enumerate(positions):
@@ -895,7 +907,7 @@ def extract_default_expr(col_rest):
     return ""
 
 
-def extract_generated_stored(col_rest):
+def extract_generated_stored(col_rest: str) -> str:
     """Return canonical stored generated expression if GENERATED ALWAYS AS (...) STORED is present."""
     for m in re.finditer(r"\bGENERATED\s+ALWAYS\s+AS\s*\(", col_rest, re.I):
         inner, end_pos = extract_balanced_parens(col_rest, m.end() - 1)
@@ -905,7 +917,7 @@ def extract_generated_stored(col_rest):
     return ""
 
 
-def has_volatile_default_or_rewrite(col_rest):
+def has_volatile_default_or_rewrite(col_rest: str) -> bool:
     """Check whether an ADD COLUMN specification rewrites an existing large table under ACCESS EXCLUSIVE."""
     if SERIAL_TYPE_RE.match(col_rest):
         return True
@@ -921,8 +933,8 @@ def has_volatile_default_or_rewrite(col_rest):
     return False
 
 
-def _parse_view_options_str(inner):
-    opts = []
+def _parse_view_options_str(inner: str) -> tuple[tuple[str, str], ...]:
+    opts: list[tuple[str, str]] = []
     for part in split_top_level_commas(inner):
         if "=" in part:
             k, v = part.split("=", 1)
@@ -932,7 +944,7 @@ def _parse_view_options_str(inner):
     return tuple(sorted(opts))
 
 
-def parse_create_view(stmt, default_schema="public"):
+def parse_create_view(stmt: str, default_schema: str = "public") -> tuple[ViewSpec, bool] | None:
     match = CREATE_VIEW_PREFIX_RE.match(stmt)
     if not match:
         return None
@@ -968,7 +980,7 @@ def parse_create_view(stmt, default_schema="public"):
     ), if_not_exists
 
 
-def parse_create_function(stmt, default_schema="public"):
+def parse_create_function(stmt: str, default_schema: str = "public") -> FunctionSpec | None:
     match = CREATE_FUNC_PREFIX_RE.match(stmt)
     if not match:
         return None
@@ -994,7 +1006,7 @@ def parse_create_function(stmt, default_schema="public"):
                     attrs_text = tail[: as_m.start()] + " " + tail[as_m.end() + lead_ws + end_tag + len(tag) :]
                     break
         elif after_as.startswith("'"):
-            buf = []
+            buf: list[str] = []
             j = 1
             while j < len(after_as):
                 if after_as[j] == "'":
@@ -1022,7 +1034,7 @@ def parse_create_function(stmt, default_schema="public"):
         returns_norm = normalize_pg_type(ret_m.group(1))
         attrs_text = attrs_text[: ret_m.start()] + " " + attrs_text[ret_m.end() :]
 
-    attrs = set()
+    attrs: set[str] = set()
     lang_m = re.search(r"\bLANGUAGE\s+([A-Za-z_][A-Za-z0-9_]*)", attrs_text, re.I)
     if lang_m:
         attrs.add(f"language:{lang_m.group(1).lower()}")
@@ -1050,7 +1062,7 @@ def parse_create_function(stmt, default_schema="public"):
     )
 
 
-def constraint_options(text):
+def constraint_options(text: str) -> tuple[str, ...]:
     """Return the non-default options after a constraint's body, in a fixed order."""
     norm = normalize_expr(text)
     options = set(CONSTRAINT_OPTION_RE.findall(norm)) - DEFAULT_CONSTRAINT_OPTIONS
@@ -1062,13 +1074,13 @@ def constraint_options(text):
     return tuple(sorted(options))
 
 
-def expression_columns(expr, columns):
+def expression_columns(expr: str, columns: Collection[str]) -> tuple[str, ...]:
     """Return the table columns a normalized expression reads, once each."""
-    tokens = (quoted.lower() or word for quoted, word in COLUMN_TOKEN_RE.findall(expr))
+    tokens = ((match.group(1) or "").lower() or match.group(2) or "" for match in COLUMN_TOKEN_RE.finditer(expr))
     return tuple(dict.fromkeys(token for token in tokens if token in columns))
 
 
-def parse_constraint(text, table, columns, used, column=""):
+def parse_constraint(text: str, table: str, columns: Collection[str], used: set[str], column: str = "") -> ConstraintSpec | None:
     """Parse one constraint. column names the column definition it is written on, if any."""
     match = CONSTRAINT_RE.match(text)
     if not match:
@@ -1111,14 +1123,14 @@ def parse_constraint(text, table, columns, used, column=""):
     return ConstraintSpec(kind, name, named, expr, local, constraint_options(f"{head} {tail}"))
 
 
-def parse_column_def(col_name, rest, table_name, columns, used_constraint_names):
+def parse_column_def(col_name: str, rest: str, table_name: str, columns: Collection[str], used_constraint_names: set[str]) -> tuple[ColumnSpec, list[ConstraintSpec]]:
     positions = _column_constraint_positions(rest)
     type_end = positions[0].start() if positions else len(rest)
     data_type = normalize_pg_type(rest[:type_end])
     not_null = False
     default_expr = ""
     generated_expr = ""
-    constraints = []
+    constraints: list[ConstraintSpec] = []
     pending_name = ""
 
     for i, m in enumerate(positions):
@@ -1153,7 +1165,7 @@ def parse_column_def(col_name, rest, table_name, columns, used_constraint_names)
     return ColumnSpec(col_name, data_type, not_null, default_expr, generated_expr), constraints
 
 
-def parse_create_table(stmt, default_schema="public"):
+def parse_create_table(stmt: str, default_schema: str = "public") -> tuple[TableSpec, bool] | None:
     match = CREATE_TABLE_RE.match(stmt)
     if not match:
         return None
@@ -1163,15 +1175,15 @@ def parse_create_table(stmt, default_schema="public"):
     if open_idx == -1:
         return TableSpec(schema or default_schema, name), if_not_exists
     inner, _ = extract_balanced_parens(stmt, open_idx)
-    entries = []
+    entries: list[tuple[str, str, re.Match[str] | None]] = []
     for entry in split_top_level_commas(inner):
         is_constraint = re.match(r"CONSTRAINT\b", entry, re.I) or CONSTRAINT_RE.match(entry)
         col_m = None if is_constraint else COLUMN_ENTRY_RE.match(entry)
         entries.append((entry, bare_name(col_m.group(1)) if col_m else "", col_m))
     column_names = {col_name for _, col_name, _ in entries if col_name}
-    columns = {}
-    constraints = []
-    used_names = set()
+    columns: dict[str, ColumnSpec] = {}
+    constraints: list[ConstraintSpec] = []
+    used_names: set[str] = set()
     for entry, col_name, col_m in entries:
         if col_m:
             columns[col_name], col_constraints = parse_column_def(
@@ -1188,7 +1200,7 @@ def parse_create_table(stmt, default_schema="public"):
     return TableSpec(schema or default_schema, name, columns, constraints), if_not_exists
 
 
-def parse_create_index(stmt, default_schema="public"):
+def parse_create_index(stmt: str, default_schema: str = "public") -> tuple[IndexSpec, bool] | None:
     match = CREATE_INDEX_PREFIX_RE.match(stmt)
     if not match:
         return None
@@ -1223,12 +1235,22 @@ def parse_create_index(stmt, default_schema="public"):
     return spec, if_not_exists
 
 
-def extract_file_specs(sql):
+class FileSpecs(TypedDict):
+    views: dict[ObjectKey, ViewSpec]
+    functions: dict[ObjectKey, FunctionSpec]
+    tables: dict[QualifiedName, TableSpec]
+    other_objects: dict[ObjectKey, str]
+    indexes: list[IndexEntry]
+    acl_statements: list[str]
+    all_normalized: list[str]
+
+
+def extract_file_specs(sql: str) -> FileSpecs:
     """Extract canonical views, functions, tables, indexes, and ACLs from a SQL file."""
     state = SchemaState()
     default_schema_ref = ["public"]
-    acl_statements = []
-    all_normalized = []
+    acl_statements: list[str] = []
+    all_normalized: list[str] = []
     for stmt in split_top_level_statements(sql):
         norm = normalize_sql(stmt)
         all_normalized.append(norm)
@@ -1247,10 +1269,10 @@ def extract_file_specs(sql):
     }
 
 
-def extract_ddl_objects(sql):
+def extract_ddl_objects(sql: str) -> dict[tuple[str, str], list[str]]:
     """Compatibility helper mapping (kind, bare_name) -> normalized SQL texts."""
     specs = extract_file_specs(sql)
-    out = {}
+    out: dict[tuple[str, str], list[str]] = {}
     for (kind, _s, name), vspec in specs["views"].items():
         out.setdefault((kind, name), []).append(vspec.query_norm)
     for (kind, _s, name), fspec in specs["functions"].items():
@@ -1268,10 +1290,15 @@ def extract_ddl_objects(sql):
 class SchemaState:
     """Mutable schema state folded across migrations in numeric order."""
 
-    def __init__(self, initial_specs=None, prior_tables=None, prior_indexes=None):
-        initial_specs = initial_specs or {
-            "views": {}, "functions": {}, "tables": {}, "other_objects": {}, "indexes": [],
-        }
+    def __init__(
+        self, initial_specs: FileSpecs | None = None, prior_tables: Iterable[QualifiedName] | None = None,
+        prior_indexes: Iterable[QualifiedName] | None = None,
+    ):
+        if initial_specs is None:
+            initial_specs = {
+                "views": {}, "functions": {}, "tables": {}, "other_objects": {}, "indexes": [],
+                "acl_statements": [], "all_normalized": [],
+            }
         self.views = dict(initial_specs["views"])
         self.functions = dict(initial_specs["functions"])
         self.tables = {k: v.copy() for k, v in initial_specs["tables"].items()}
@@ -1279,13 +1306,13 @@ class SchemaState:
         self.indexes = list(initial_specs["indexes"])
         self.prior_tables = set(prior_tables or set())
         self.prior_indexes = set(prior_indexes or set())
-        self.acl_verbs = set()
-        self.noop_notes = []
+        self.acl_verbs: set[str] = set()
+        self.noop_notes: list[str] = []
 
 
-def altered_options(options, change):
+def altered_options(options: tuple[str, ...], change: str) -> tuple[str, ...]:
     """Apply ALTER CONSTRAINT, which resets only the deferral or enforcement it names."""
-    replaced = set()
+    replaced: set[str] = set()
     if re.search(r"\b(?:deferrable|initially)\b", change, re.I):
         replaced |= {"deferrable", "initially deferred"}
     if re.search(r"\benforced\b", change, re.I):
@@ -1293,12 +1320,12 @@ def altered_options(options, change):
     return tuple(sorted((set(options) - replaced) | set(constraint_options(change))))
 
 
-def _record_other_statement(state, key, stmt):
+def _record_other_statement(state: SchemaState, key: ObjectKey, stmt: str) -> None:
     """Keep every statement about an object this lint does not model, so no edit hides another."""
     state.other_objects[key] = "; ".join(filter(None, (state.other_objects.get(key), normalize_expr(stmt))))
 
 
-def _alter_table(state, key, clauses):
+def _alter_table(state: SchemaState, key: QualifiedName, clauses: str) -> None:
     tspec = state.tables[key]
     used_names = {c.name for c in tspec.constraints}
     for clause in split_top_level_commas(clauses):
@@ -1399,7 +1426,7 @@ def _alter_table(state, key, clauses):
             ]
 
 
-def _apply_statement_to_state(stmt, state, default_schema_ref):
+def _apply_statement_to_state(stmt: str, state: SchemaState, default_schema_ref: list[str]) -> None:
     sp_m = SEARCH_PATH_RE.match(stmt)
     if sp_m:
         schemas = [p.strip().strip('"').lower() for p in sp_m.group(1).split(",") if p.strip()]
@@ -1439,7 +1466,7 @@ def _apply_statement_to_state(stmt, state, default_schema_ref):
         schema, old_name = split_qualified(ren_idx.group(1))
         new_name = bare_name(ren_idx.group(2))
         eff_schema = schema or default_schema
-        updated = []
+        updated: list[IndexEntry] = []
         for e in state.indexes:
             if e.spec.schema == eff_schema and e.eff_name == old_name:
                 updated.append(IndexEntry(e.spec._replace(name=new_name), new_name))
@@ -1549,14 +1576,14 @@ def _apply_statement_to_state(stmt, state, default_schema_ref):
         state.acl_verbs.add(acl.group(1).lower())
 
 
-def _all_run(outcomes):
+def _all_run(outcomes: Collection[bool | None]) -> bool | None:
     """Combine run outcomes: False never runs, None may not run, True always runs."""
     if False in outcomes:
         return False
     return None if None in outcomes else True
 
 
-def _do_block_body(stmt):
+def _do_block_body(stmt: str) -> str | None:
     """Return the code a DO statement runs, or None for any other statement."""
     block = DO_BLOCK_RE.match(stmt)
     if not block:
@@ -1564,14 +1591,14 @@ def _do_block_body(stmt):
     return block.group(3) if block.group(1) is None else block.group(1).replace("''", "'")
 
 
-def _do_block_chunks(body):
+def _do_block_chunks(body: str) -> Iterator[tuple[str, bool, int]]:
     """Yield (chunk, certain, end) for a DO body, following only branches production can take."""
     cleaned = strip_sql_comments(body)
     end = 0
     chunks = split_top_level_statements(body)
     # A handler can roll back anything before it, so a body with one proves nothing.
     reached = None if any(re.match(r"EXCEPTION\b", chunk, re.I) for chunk in chunks) else True
-    blocks = []
+    blocks: list[bool | None] = []
     declaring = False
     for chunk in chunks:
         end = cleaned.index(chunk, end) + len(chunk)
@@ -1613,7 +1640,7 @@ def _do_block_chunks(body):
         yield chunk, certain is True, end
 
 
-def _executed_sql(chunk):
+def _executed_sql(chunk: str) -> str:
     """Return the text of EXECUTE '...', or the chunk itself."""
     literal = EXECUTE_LITERAL_RE.fullmatch(chunk)
     if not literal:
@@ -1621,7 +1648,7 @@ def _executed_sql(chunk):
     return literal.group(3) if literal.group(1) is None else literal.group(1).replace("''", "'")
 
 
-def migration_statements(sql):
+def migration_statements(sql: str) -> Iterator[tuple[str, bool]]:
     """Yield (statement, certain), opening DO blocks. certain is False when production may skip it."""
     for stmt in split_top_level_statements(sql):
         body = _do_block_body(stmt)
@@ -1633,15 +1660,15 @@ def migration_statements(sql):
                 yield inner, certain
 
 
-def _comments_only(sql):
+def _comments_only(sql: str) -> str:
     """Blank the code in sql, keeping its comments and line breaks."""
     return "".join(ch if ch != code or ch == "\n" else " " for ch, code in zip(sql, strip_sql_comments(sql)))
 
 
-def lift_do_blocks(sql):
+def lift_do_blocks(sql: str) -> str:
     """Put the DDL of each DO block at the top level, on the same lines, so squawk reads it too."""
     cleaned = strip_sql_comments(sql)
-    out = []
+    out: list[str] = []
     copied = end = 0
     for stmt in split_top_level_statements(sql):
         start = cleaned.index(stmt, end)
@@ -1649,7 +1676,8 @@ def lift_do_blocks(sql):
         body = _do_block_body(stmt)
         if body is None:
             continue
-        lifted = ["\n" * re.match(r"[^'$]*", stmt).group(0).count("\n")]
+        prefix = re.match(r"[^'$]*", stmt)
+        lifted = ["\n" * (prefix.group(0).count("\n") if prefix else 0)]
         done = 0
         for chunk, _, stop in _do_block_chunks(body):
             ddl = [s for s in split_top_level_statements(_executed_sql(chunk)) if LOCKING_DDL_RE.match(s)]
@@ -1667,8 +1695,10 @@ def lift_do_blocks(sql):
 
 
 def fold_migrations_onto_state(
-    initial_specs, migration_texts, *, prior_tables=None, prior_indexes=None, run_uncertain=True
-):
+    initial_specs: FileSpecs, migration_texts: Iterable[str], *,
+    prior_tables: Iterable[QualifiedName] | None = None, prior_indexes: Iterable[QualifiedName] | None = None,
+    run_uncertain: bool = True,
+) -> SchemaState:
     """Apply migrations in numeric order onto initial_specs to compute the final schema state."""
     state = SchemaState(initial_specs, prior_tables=prior_tables, prior_indexes=prior_indexes)
     for sql in migration_texts:
@@ -1679,7 +1709,7 @@ def fold_migrations_onto_state(
     return state
 
 
-def is_watched_non_migration_sql(rel_path):
+def is_watched_non_migration_sql(rel_path: str) -> bool:
     if not rel_path.endswith(".sql"):
         return False
     if rel_path in WATCHED_SCHEMA_SQL:
@@ -1692,12 +1722,12 @@ def is_watched_non_migration_sql(rel_path):
     return True
 
 
-def _git(root, *args, ok=None):
+def _git(root: Path, *args: str, ok: Collection[int] | None = None) -> subprocess.CompletedProcess[bytes]:
     """Run git. Pass ok, the exit codes that are answers, wherever a failure could hide a change."""
     try:
         result = subprocess.run(
             ["git", "-C", str(root), *args],
-            capture_output=True,
+            check=False, capture_output=True,
             timeout=GIT_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired as exc:
@@ -1710,7 +1740,7 @@ def _git(root, *args, ok=None):
     return result
 
 
-def resolve_effect_base(git_root, head_commit):
+def resolve_effect_base(git_root: Path, head_commit: str | None) -> str | None:
     """Resolve branch base at commit time so split commits and --amend align with CI."""
     if not head_commit:
         return head_commit
@@ -1742,13 +1772,13 @@ def resolve_effect_base(git_root, head_commit):
     return best_base or head_commit
 
 
-def base_tree_blobs(git_root, base_commit):
+def base_tree_blobs(git_root: Path, base_commit: str | None) -> dict[str, str]:
     if not base_commit:
         return {}
     result = _git(git_root, "ls-tree", "-r", "-z", base_commit)
     if result.returncode != 0:
         raise LintError(f"cannot list tree for baseline {base_commit}")
-    blobs = {}
+    blobs: dict[str, str] = {}
     for record in result.stdout.decode("utf-8", "surrogateescape").split("\0"):
         if not record:
             continue
@@ -1759,7 +1789,7 @@ def base_tree_blobs(git_root, base_commit):
     return blobs
 
 
-def read_base_file(git_root, base_commit, rel_path):
+def read_base_file(git_root: Path, base_commit: str | None, rel_path: str) -> str:
     if not base_commit:
         return ""
     if rel_path not in base_tree_blobs(git_root, base_commit):
@@ -1768,7 +1798,7 @@ def read_base_file(git_root, base_commit, rel_path):
     return result.stdout.decode("utf-8", "replace")
 
 
-def accepted_on_main(git_root, migrations, blobs, head="HEAD"):
+def accepted_on_main(git_root: Path, migrations: Sequence[str], blobs: Mapping[str, str], head: str | None = "HEAD") -> set[str]:
     """Return migrations whose bytes origin/main already holds; no branch may edit those.
 
     A commit that is itself on main gets no exemption, so the push run still lints what it merged.
@@ -1785,34 +1815,37 @@ def accepted_on_main(git_root, migrations, blobs, head="HEAD"):
     return {rel for rel in migrations if rel in main_blobs and main_blobs[rel] == blobs.get(rel)}
 
 
-def load_manifest_targets(root):
+def load_manifest_targets(root: Path) -> dict[str, str]:
     manifest_path = root / "migrations" / "manifest.toml"
     if not manifest_path.is_file():
         return {}
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        data: dict[str, object] = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return {}
     entries = data.get("migration", [])
     if not isinstance(entries, list):
         return {}
-    return {
-        f"migrations/{entry['file']}": entry.get("target")
-        for entry in entries
-        if isinstance(entry, dict) and isinstance(entry.get("file"), str)
-    }
+    targets: dict[str, str] = {}
+    for value in cast(list[object], entries):
+        if isinstance(value, dict):
+            entry = cast(dict[str, object], value)
+            name, target = entry.get("file"), entry.get("target")
+            if isinstance(name, str) and isinstance(target, str):
+                targets[f"migrations/{name}"] = target
+    return targets
 
 
-def _migration_order_key(rel):
+def _migration_order_key(rel: str) -> tuple[int, str]:
     m = MIGRATION_PATH.fullmatch(rel)
     return (int(m.group(1)) if m else 10**9, rel)
 
 
-def prior_objects_before_migrations(root, changed_migrations):
+def prior_objects_before_migrations(root: Path, changed_migrations: Iterable[str]) -> tuple[set[QualifiedName], set[QualifiedName]]:
     """Return (prior_tables, prior_indexes) created in migrations strictly earlier than changed_migrations."""
     cutoff = min((_migration_order_key(rel)[0] for rel in changed_migrations), default=10**9)
-    tables = set()
-    indexes = set()
+    tables: set[QualifiedName] = set()
+    indexes: set[QualifiedName] = set()
     mig_dir = root / "migrations"
     if not mig_dir.is_dir():
         return tables, indexes
@@ -1834,10 +1867,10 @@ def prior_objects_before_migrations(root, changed_migrations):
     return tables, indexes
 
 
-def tables_created_before(root, migration_rel):
+def tables_created_before(root: Path, migration_rel: str) -> set[str]:
     match = MIGRATION_PATH.fullmatch(migration_rel)
     target_num = int(match.group(1)) if match else 10**9
-    tables = set()
+    tables: set[str] = set()
     mig_dir = root / "migrations"
     if not mig_dir.is_dir():
         return tables
@@ -1852,9 +1885,9 @@ def tables_created_before(root, migration_rel):
     return tables
 
 
-def check_large_table_indexes(changed_migrations, root):
+def check_large_table_indexes(changed_migrations: Iterable[str], root: Path) -> list[Finding]:
     targets = load_manifest_targets(root)
-    problems = []
+    problems: list[Finding] = []
     for rel in changed_migrations:
         sql = (root / rel).read_text(encoding="utf-8", errors="replace")
         cleaned = strip_sql_comments(sql)
@@ -1868,11 +1901,11 @@ def check_large_table_indexes(changed_migrations, root):
                 "or DROP INDEX IF EXISTS (-- concurrent-index-predropped: <name>)",
             ))
         is_mirror = targets.get(rel) == "mirror"
-        prebuilt = {bare_name(m) for m in PREBUILT_INDEX_ACK.findall(sql)}
-        predropped = {bare_name(m) for m in PREDROPPED_INDEX_ACK.findall(sql)}
+        prebuilt = {bare_name(match.group(1)) for match in PREBUILT_INDEX_ACK.finditer(sql)}
+        predropped = {bare_name(match.group(1)) for match in PREDROPPED_INDEX_ACK.finditer(sql)}
         prior_tables = tables_created_before(root, rel)
-        created_fresh_here = set()
-        created_indexes_here = set()
+        created_fresh_here: set[str] = set()
+        created_indexes_here: set[str] = set()
         for stmt, _ in migration_statements(cleaned):
             for created in CREATE_TABLE_RE.finditer(stmt):
                 table = bare_name(created.group(2))
@@ -1933,7 +1966,7 @@ def check_large_table_indexes(changed_migrations, root):
     return problems
 
 
-def _index_exists_in_state(spec, state_indexes):
+def _index_exists_in_state(spec: IndexSpec, state_indexes: Iterable[IndexEntry]) -> bool:
     for entry in state_indexes:
         if entry.spec.signature() == spec.signature():
             if not spec.name or entry.eff_name == spec.name:
@@ -1941,8 +1974,8 @@ def _index_exists_in_state(spec, state_indexes):
     return False
 
 
-def _diff_table_specs(before_tbl, after_tbl, state_tbl, qual):
-    diffs = []
+def _diff_table_specs(before_tbl: TableSpec, after_tbl: TableSpec, state_tbl: TableSpec | None, qual: str) -> list[str]:
+    diffs: list[str] = []
     if state_tbl is None:
         return [f"table {qual} was not created"]
 
@@ -1964,7 +1997,7 @@ def _diff_table_specs(before_tbl, after_tbl, state_tbl, qual):
     return diffs + _diff_constraints(before_tbl, after_tbl, state_tbl, qual)
 
 
-def constraint_rules(table):
+def constraint_rules(table: TableSpec) -> tuple[Counter[ConstraintRule], set[tuple[ConstraintRule, str]]]:
     """Return what a table enforces and the names its definition spells out."""
     return (
         Counter(c.rule() for c in table.constraints),
@@ -1972,14 +2005,14 @@ def constraint_rules(table):
     )
 
 
-def _diff_constraints(before_tbl, after_tbl, state_tbl, qual):
+def _diff_constraints(before_tbl: TableSpec, after_tbl: TableSpec, state_tbl: TableSpec, qual: str) -> list[str]:
     """Compare every constraint once the file changes any, so none is left behind or lost."""
     if constraint_rules(before_tbl) == constraint_rules(after_tbl):
         return []
-    diffs = []
+    diffs: list[str] = []
     wanted, wanted_names = constraint_rules(after_tbl)
     actual, _ = constraint_rules(state_tbl)
-    actual_names = {}
+    actual_names: dict[ConstraintRule, list[str]] = {}
     for c in state_tbl.constraints:
         actual_names.setdefault(c.rule(), []).append(c.name)
     before = constraint_rules(before_tbl)[0]
@@ -2000,9 +2033,9 @@ def _diff_constraints(before_tbl, after_tbl, state_tbl, qual):
     return diffs
 
 
-def _missing_effects(rel, before, after, state, has_migrations):
+def _missing_effects(rel: str, before: FileSpecs, after: FileSpecs, state: SchemaState, has_migrations: bool) -> list[str]:
     """List each change to a schema file that the folded migrations do not produce."""
-    missing = []
+    missing: list[str] = []
 
     for key in sorted(set(before["views"]) | set(after["views"])):
         kind, schema, name = key
@@ -2091,8 +2124,8 @@ def _missing_effects(rel, before, after, state, has_migrations):
     return missing
 
 
-def check_unapplied_sql_files(changed_sql, effect_migrations, root, git_root, base_commit):
-    problems = []
+def check_unapplied_sql_files(changed_sql: Sequence[str], effect_migrations: Iterable[str], root: Path, git_root: Path, base_commit: str | None) -> list[Finding]:
+    problems: list[Finding] = []
     if not changed_sql:
         return problems
 
@@ -2129,8 +2162,8 @@ def check_unapplied_sql_files(changed_sql, effect_migrations, root, git_root, ba
         after = extract_file_specs(after_text)
         if not any(map(SCHEMA_STATEMENT_RE.match, before["all_normalized"] + after["all_normalized"])):
             continue
-        missing = []
-        noop_notes = []
+        missing: list[str] = []
+        noop_notes: list[str] = []
         for run_uncertain in (True, False):
             state = fold_migrations_onto_state(
                 before,
@@ -2157,7 +2190,7 @@ def check_unapplied_sql_files(changed_sql, effect_migrations, root, git_root, ba
     return problems
 
 
-def _platform_key():
+def _platform_key() -> tuple[str, str]:
     sys_name = platform.system().lower()
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
@@ -2169,15 +2202,15 @@ def _platform_key():
     return (sys_name, arch)
 
 
-def _squawk_version_matches(binary):
+def _squawk_version_matches(binary: str | Path) -> bool:
     try:
-        result = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([str(binary), "--version"], check=False, capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and result.stdout.strip().startswith(f"squawk {SQUAWK_VERSION}")
 
 
-def _sha256_file(path):
+def _sha256_file(path: Path) -> str:
     hasher = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(65536), b""):
@@ -2185,7 +2218,7 @@ def _sha256_file(path):
     return hasher.hexdigest()
 
 
-def resolve_squawk():
+def resolve_squawk() -> str:
     override = os.environ.get("SQUAWK_BIN", "").strip()
     if override:
         return override
@@ -2220,7 +2253,7 @@ def resolve_squawk():
                 "--connect-timeout", "15", "--max-time", "60",
                 "-o", str(tmp_path), url,
             ],
-            capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT_SECONDS,
+            check=False, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT_SECONDS,
         )
         if dl.returncode != 0:
             raise LintError(f"failed to download squawk {SQUAWK_VERSION}: {dl.stderr.strip()}")
@@ -2241,7 +2274,7 @@ def resolve_squawk():
     return str(cached)
 
 
-def run_squawk(changed_migrations, root):
+def run_squawk(changed_migrations: Sequence[str], root: Path) -> list[Finding]:
     if not changed_migrations:
         return []
     config = root / ".squawk.toml"
@@ -2252,7 +2285,7 @@ def run_squawk(changed_migrations, root):
 
     squawk_bin = resolve_squawk()
     with tempfile.TemporaryDirectory(prefix="nntune-squawk-") as tmp:
-        lifted_files = {}
+        lifted_files: dict[str, str] = {}
         for number, rel in enumerate(changed_migrations):
             sql = (root / rel).read_text(encoding="utf-8", errors="surrogateescape")
             lifted = Path(tmp) / f"{number}.sql"
@@ -2261,7 +2294,7 @@ def run_squawk(changed_migrations, root):
         try:
             result = subprocess.run(
                 [squawk_bin, "-c", str(config), "--reporter", "json", *lifted_files],
-                capture_output=True, text=True, timeout=SQUAWK_TIMEOUT_SECONDS,
+                check=False, capture_output=True, text=True, timeout=SQUAWK_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired as exc:
             raise LintError(f"squawk timed out after {SQUAWK_TIMEOUT_SECONDS}s") from exc
@@ -2274,27 +2307,29 @@ def run_squawk(changed_migrations, root):
             raise LintError(f"squawk failed: {result.stderr.strip()}")
         return []
 
+    problems: list[tuple[str, str, str]] = []
     try:
-        findings = json.loads(raw)
-    except ValueError as exc:
-        raise LintError(f"invalid squawk JSON output: {exc}") from exc
-
-    problems = []
-    for item in findings:
-        file_path = lifted_files.get(item.get("file", ""), "")
-        line = item.get("line", 0) + 1  # squawk counts from 0
-        rule = item.get("rule_name", "squawk")
-        msg = item.get("message", "").strip()
-        help_text = (item.get("help") or "").strip()
-        suffix = f" ({help_text})" if help_text else ""
-        problems.append((rule, file_path, f"line {line}: {msg}{suffix}"))
+        for value in expect_list(decode_json(raw), label="Squawk findings"):
+            item = expect_object(value, label="Squawk finding")
+            file_path = lifted_files[require_str(item, "file")]
+            line = require_int(item, "line", low=0) + 1  # Squawk counts from 0.
+            rule = require_str(item, "rule_name")
+            message = require_str(item, "message").strip()
+            help_text = optional_value(item, "help")
+            if help_text is not None and not isinstance(help_text, str):
+                raise ValueError("Squawk help must be a string or null")
+            help_text = help_text.strip() if help_text else ""
+            suffix = f" ({help_text})" if help_text else ""
+            problems.append((rule, file_path, f"line {line}: {message}{suffix}"))
+    except (ValueError, KeyError, RecursionError) as exc:
+        raise LintError(f"invalid Squawk JSON output: {exc}") from exc
     return problems
 
 
-def discover_changed_in_working_tree(root, base_commit):
+def discover_changed_in_working_tree(root: Path, base_commit: str) -> tuple[list[str], list[str]]:
     blobs = base_tree_blobs(root, base_commit)
-    changed_migrations = []
-    changed_sql = set()
+    changed_migrations: list[str] = []
+    changed_sql: set[str] = set()
 
     mig_dir = root / "migrations"
     if mig_dir.is_dir() and not mig_dir.is_symlink():
@@ -2330,21 +2365,21 @@ def discover_changed_in_working_tree(root, base_commit):
     return sorted(changed_migrations, key=_migration_order_key), sorted(changed_sql)
 
 
-def check_working_tree(root, base_commit):
+def check_working_tree(root: Path, base_commit: str) -> list[Finding]:
     changed_migrations, changed_sql = discover_changed_in_working_tree(root, base_commit)
     if not changed_migrations and not changed_sql:
         return []
     blobs = {rel: git_blob_sha1((root / rel).read_bytes()) for rel in changed_migrations}
     accepted = accepted_on_main(root, changed_migrations, blobs)
     unmerged = [rel for rel in changed_migrations if rel not in accepted]
-    problems = []
+    problems: list[Finding] = []
     problems.extend(run_squawk(unmerged, root))
     problems.extend(check_large_table_indexes(unmerged, root))
     problems.extend(check_unapplied_sql_files(changed_sql, changed_migrations, root, root, base_commit))
     return problems
 
 
-def _materialize_tree_files(git_root, tree, rel_paths, dest):
+def _materialize_tree_files(git_root: Path, tree: str, rel_paths: Iterable[str], dest: Path) -> None:
     present = base_tree_blobs(git_root, tree)
     for rel in rel_paths:
         if rel not in present:
@@ -2355,14 +2390,14 @@ def _materialize_tree_files(git_root, tree, rel_paths, dest):
         target.write_bytes(res.stdout)
 
 
-def _diff_tree_paths(git_root, diff_base, tree):
+def _diff_tree_paths(git_root: Path, diff_base: str, tree: str) -> list[str]:
     diff = _git(git_root, "diff-tree", "-r", "--no-renames", "--name-only", "--diff-filter=AMD", "-z", diff_base, tree)
     if diff.returncode != 0:
         raise LintError("cannot diff staged tree against base")
     return [p for p in diff.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
 
 
-def check_staged(git_root, *, tree=None):
+def check_staged(git_root: Path, *, tree: str | None = None) -> list[Finding]:
     """Check staged new/changed migrations and watched schema SQL files."""
     if not tree:
         wt = _git(git_root, "write-tree")
@@ -2404,7 +2439,7 @@ def check_staged(git_root, *, tree=None):
         ]
         existing_effect_migrations = [rel for rel in effect_migrations if (stage / rel).is_file()]
 
-        problems = []
+        problems: list[Finding] = []
         problems.extend(run_squawk(existing_migrations, stage))
         problems.extend(check_large_table_indexes(existing_migrations, stage))
         problems.extend(
@@ -2416,14 +2451,22 @@ def check_staged(git_root, *, tree=None):
         return problems
 
 
-def main(argv=None):
+class Options(argparse.Namespace):
+    root: Path
+    base_ref: str
+    staged: bool
+    tree: str
+    files: list[str]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     parser.add_argument("--base-ref", default="")
     parser.add_argument("--staged", action="store_true")
     parser.add_argument("--tree", default="")
     parser.add_argument("files", nargs="*")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=Options())
     root = args.root.resolve()
     try:
         if args.staged:
@@ -2440,7 +2483,12 @@ def main(argv=None):
             if rev.returncode != 0:
                 raise LintError(f"cannot resolve baseline ref {ref!r}")
             problems = check_working_tree(root, rev.stdout.decode("utf-8", "replace").strip())
-    except (RuntimeError, OSError) as exc:
+    except subprocess.CalledProcessError as exc:
+        stderr = cast(object, exc.stderr)
+        detail = stderr.decode(errors="replace").strip() if isinstance(stderr, bytes) else str(stderr).strip()
+        print(f"migration-sql-lint: {exc}: {detail}", file=sys.stderr)
+        return 1
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"migration-sql-lint: {exc}", file=sys.stderr)
         return 1
 

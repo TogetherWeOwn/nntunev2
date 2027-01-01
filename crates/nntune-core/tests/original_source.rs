@@ -435,7 +435,9 @@ fn uniform_candidates_require_endpoint_corroboration_and_checked_indices() {
     };
     let ranges = corroborate_hint(&s, &first, &last).unwrap();
     assert_eq!(ranges.candidate(1), Ok(3..6));
-    assert!(ranges.candidate(3).is_err() && ranges.candidate(usize::MAX).is_err());
+    assert_eq!(ranges.candidate(2), Ok(6..8));
+    assert_eq!(ranges.candidate(3), Err(SourceError::Bounds));
+    assert_eq!(ranges.candidate(usize::MAX), Err(SourceError::Bounds));
     assert!(!ranges.corroborates(
         1,
         &yenc::DecodedPart {

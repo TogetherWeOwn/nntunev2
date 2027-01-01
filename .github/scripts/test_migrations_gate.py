@@ -1,3 +1,4 @@
+from collections.abc import Callable, Iterable, Sequence
 import hashlib
 import os
 import pathlib
@@ -5,6 +6,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+
+import migration_rollback_safe
+import migration_sql_lint
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -21,12 +26,12 @@ class MigrationsGateTestCase(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def write_migration(self, name, content="-- migration\n"):
+    def write_migration(self, name: str, content: str = "-- migration\n") -> pathlib.Path:
         path = self.migrations / name
         path.write_text(content, encoding="utf-8")
         return path
 
-    def write_manifest(self, entries):
+    def write_manifest(self, entries: Iterable[tuple[str, str, str]]) -> None:
         lines = []
         for filename, target, checksum in entries:
             lines.extend(
@@ -42,11 +47,11 @@ class MigrationsGateTestCase(unittest.TestCase):
             "\n".join(lines), encoding="utf-8"
         )
 
-    def manifest_entry(self, filename, target="app"):
+    def manifest_entry(self, filename: str, target: str = "app") -> tuple[str, str, str]:
         content = (self.migrations / filename).read_bytes()
         return filename, target, hashlib.sha256(content).hexdigest()
 
-    def run_gate(self, *args):
+    def run_gate(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["python3", GATE_SCRIPT, "--root", str(self.root), *args],
             cwd=REPO_ROOT,
@@ -55,7 +60,7 @@ class MigrationsGateTestCase(unittest.TestCase):
             check=False,
         )
 
-    def assert_violation(self, result, code, filename):
+    def assert_violation(self, result: subprocess.CompletedProcess[str], code: str, filename: str) -> None:
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
         self.assertEqual(1, len(lines), result.stdout)
@@ -64,7 +69,7 @@ class MigrationsGateTestCase(unittest.TestCase):
             result.stdout,
         )
 
-    def git(self, *args):
+    def git(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", *args],
             cwd=self.root,
@@ -304,23 +309,13 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         ),
     }
 
-    def _import_linter(self):
-        import sys
-        scripts_dir = str(REPO_ROOT / ".github/scripts")
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        import migration_sql_lint as sql_lint
-        import migration_rollback_safe as rollback_safe
-        return sql_lint, rollback_safe
-
     def test_every_kept_squawk_rule_refuses_its_planted_case_under_five_seconds(self):
         import time
-        sql_lint, _ = self._import_linter()
         for rule, sql in self.PLANTED_SQUAWK_CASES.items():
             with self.subTest(rule=rule):
                 self.write_migration("0999_planted.sql", sql)
                 start = time.monotonic()
-                problems = sql_lint.run_squawk(["migrations/0999_planted.sql"], self.root)
+                problems = migration_sql_lint.run_squawk(["migrations/0999_planted.sql"], self.root)
                 elapsed = time.monotonic() - start
                 self.assertLess(elapsed, 5.0, f"{rule} took {elapsed:.2f}s")
                 self.assertTrue(
@@ -329,7 +324,6 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
                 )
 
     def test_large_table_index_without_concurrently_is_refused(self):
-        sql_lint, _ = self._import_linter()
         self.write_migration("0001_users.sql", "CREATE TABLE public.users (id TEXT PRIMARY KEY, email TEXT);\n")
         self.write_migration(
             "0002_bad_index.sql",
@@ -339,7 +333,7 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
             self.manifest_entry("0001_users.sql", "app"),
             self.manifest_entry("0002_bad_index.sql", "app"),
         ])
-        problems = sql_lint.check_large_table_indexes(["migrations/0002_bad_index.sql"], self.root)
+        problems = migration_sql_lint.check_large_table_indexes(["migrations/0002_bad_index.sql"], self.root)
         self.assertEqual(len(problems), 1, problems)
         self.assertEqual(problems[0][0], "large-table-index-not-concurrent")
 
@@ -369,11 +363,11 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
             self.manifest_entry("0034_good_prebuilt.sql", "app"),
             self.manifest_entry("0035_quoted_large.sql", "app"),
         ])
-        self.assertTrue(any(c == "ban-concurrent-index-creation-in-transaction" for c, _, _ in sql_lint.check_large_table_indexes(["migrations/0032_bad_concurrent_in_tx.sql"], self.root)))
-        self.assertTrue(any(c == "ban-concurrent-index-creation-in-transaction" for c, _, _ in sql_lint.check_large_table_indexes(["migrations/0033_bad_drop_concurrent.sql"], self.root)))
-        self.assertEqual(sql_lint.check_large_table_indexes(["migrations/0034_good_prebuilt.sql"], self.root), [])
-        self.assertEqual(sql_lint.run_squawk(["migrations/0034_good_prebuilt.sql"], self.root), [])
-        self.assertTrue(any(c == "large-table-index-not-concurrent" for c, _, _ in sql_lint.check_large_table_indexes(["migrations/0035_quoted_large.sql"], self.root)))
+        self.assertTrue(any(c == "ban-concurrent-index-creation-in-transaction" for c, _, _ in migration_sql_lint.check_large_table_indexes(["migrations/0032_bad_concurrent_in_tx.sql"], self.root)))
+        self.assertTrue(any(c == "ban-concurrent-index-creation-in-transaction" for c, _, _ in migration_sql_lint.check_large_table_indexes(["migrations/0033_bad_drop_concurrent.sql"], self.root)))
+        self.assertEqual(migration_sql_lint.check_large_table_indexes(["migrations/0034_good_prebuilt.sql"], self.root), [])
+        self.assertEqual(migration_sql_lint.run_squawk(["migrations/0034_good_prebuilt.sql"], self.root), [])
+        self.assertTrue(any(c == "large-table-index-not-concurrent" for c, _, _ in migration_sql_lint.check_large_table_indexes(["migrations/0035_quoted_large.sql"], self.root)))
 
         # Volatile default (including nested after commas) / GENERATED STORED / IDENTITY on large tables refused.
         self.write_migration(
@@ -424,30 +418,30 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
             self.manifest_entry("0039_bad_drop_idx.sql", "app"),
             self.manifest_entry("0040_good_predropped_idx.sql", "app"),
         ])
-        app_vol = sql_lint.check_large_table_indexes(["migrations/0036_volatile_app.sql"], self.root)
+        app_vol = migration_sql_lint.check_large_table_indexes(["migrations/0036_volatile_app.sql"], self.root)
         self.assertEqual(len(app_vol), 4, app_vol)
         self.assertTrue(all(c == "large-table-volatile-default" for c, _, _ in app_vol))
-        mirror_vol = sql_lint.check_large_table_indexes(["migrations/0037_volatile_mirror.sql"], self.root)
+        mirror_vol = migration_sql_lint.check_large_table_indexes(["migrations/0037_volatile_mirror.sql"], self.root)
         self.assertEqual(len(mirror_vol), 1, mirror_vol)
         self.assertEqual(mirror_vol[0][0], "large-table-volatile-default")
-        self.assertEqual(sql_lint.check_large_table_indexes(["migrations/0038_safe_defaults.sql"], self.root), [])
-        bad_drop = sql_lint.check_large_table_indexes(["migrations/0039_bad_drop_idx.sql"], self.root)
+        self.assertEqual(migration_sql_lint.check_large_table_indexes(["migrations/0038_safe_defaults.sql"], self.root), [])
+        bad_drop = migration_sql_lint.check_large_table_indexes(["migrations/0039_bad_drop_idx.sql"], self.root)
         self.assertEqual(len(bad_drop), 1, bad_drop)
         self.assertEqual(bad_drop[0][0], "drop-index-not-predropped")
-        self.assertEqual(sql_lint.check_large_table_indexes(["migrations/0040_good_predropped_idx.sql"], self.root), [])
-        self.assertEqual(sql_lint.run_squawk(["migrations/0040_good_predropped_idx.sql"], self.root), [])
+        self.assertEqual(migration_sql_lint.check_large_table_indexes(["migrations/0040_good_predropped_idx.sql"], self.root), [])
+        self.assertEqual(migration_sql_lint.run_squawk(["migrations/0040_good_predropped_idx.sql"], self.root), [])
 
         # Quote-preserving normalization keeps string literal whitespace distinct.
         self.assertNotEqual(
-            sql_lint.normalize_sql("SELECT 'a  b' AS label"),
-            sql_lint.normalize_sql("SELECT 'a b' AS label"),
+            migration_sql_lint.normalize_sql("SELECT 'a  b' AS label"),
+            migration_sql_lint.normalize_sql("SELECT 'a b' AS label"),
         )
         self.assertEqual(
-            sql_lint.normalize_sql("SELECT   'a  b'   AS   label"),
-            sql_lint.normalize_sql("SELECT 'a  b' AS label"),
+            migration_sql_lint.normalize_sql("SELECT   'a  b'   AS   label"),
+            migration_sql_lint.normalize_sql("SELECT 'a  b' AS label"),
         )
 
-        extracted = sql_lint.extract_ddl_objects(
+        extracted = migration_sql_lint.extract_ddl_objects(
             "CREATE UNLOGGED TABLE public.private_library_admissions (id BIGINT);\n"
             "CREATE UNIQUE INDEX idx_pla ON public.private_library_admissions (id);\n"
             "CREATE INDEX ON public.private_library_admissions (id);\n"
@@ -458,25 +452,25 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
 
     def test_last_20_good_migrations_pass_all_rules(self):
         import time
-        import tomllib
-        sql_lint, rollback_safe = self._import_linter()
-        manifest = tomllib.loads((REPO_ROOT / "migrations/manifest.toml").read_text(encoding="utf-8"))
+        registered = sorted(migration_sql_lint.load_manifest_targets(REPO_ROOT))
         # 0106 blocks writes to catalogue_s3_sources and reached main before this lint did.
         merged_blocker = "migrations/0106_catalogue_source_job_index.sql"
         self.assertEqual(
-            [code for code, _, _ in sql_lint.check_large_table_indexes([merged_blocker], REPO_ROOT)],
+            [code for code, _, _ in migration_sql_lint.check_large_table_indexes([merged_blocker], REPO_ROOT)],
             ["large-table-index-not-concurrent"],
         )
-        registered = [f"migrations/{entry['file']}" for entry in manifest["migration"]]
-        last_20 = [rel for rel in registered if rel != merged_blocker][-20:]
+        # Fix the sample at the last migration before the known blocker so the fixture
+        # keeps testing the same SQL as the manifest grows.
+        cutoff = registered.index(merged_blocker)
+        last_20 = registered[:cutoff][-20:]
         self.assertEqual(len(last_20), 20)
         start = time.monotonic()
-        squawk_problems = sql_lint.run_squawk(last_20, REPO_ROOT)
-        index_problems = sql_lint.check_large_table_indexes(last_20, REPO_ROOT)
+        squawk_problems = migration_sql_lint.run_squawk(last_20, REPO_ROOT)
+        index_problems = migration_sql_lint.check_large_table_indexes(last_20, REPO_ROOT)
         rollback_problems = [
-            (rel, rollback_safe.violations((REPO_ROOT / rel).read_text(encoding="utf-8")))
+            (rel, migration_rollback_safe.violations((REPO_ROOT / rel).read_text(encoding="utf-8")))
             for rel in last_20
-            if rollback_safe.violations((REPO_ROOT / rel).read_text(encoding="utf-8"))
+            if migration_rollback_safe.violations((REPO_ROOT / rel).read_text(encoding="utf-8"))
         ]
         elapsed = time.monotonic() - start
         self.assertLess(elapsed, 5.0, f"last 20 took {elapsed:.2f}s")
@@ -519,7 +513,7 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         shutil.copy2(REPO_ROOT / ".squawk.toml", self.root / ".squawk.toml")
         scripts_dst = self.root / ".github/scripts"
         scripts_dst.mkdir(parents=True)
-        for name in ("migration_sql_lint.py", "migration_rollback_safe.py"):
+        for name in ("migration_sql_lint.py", "migration_rollback_safe.py", "json_boundary.py"):
             shutil.copy2(REPO_ROOT / ".github/scripts" / name, scripts_dst / name)
         hooks_dir = self.root / ".githooks"
         hooks_dir.mkdir()
@@ -564,7 +558,7 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
         self.git("config", "core.hooksPath", ".githooks")
         self.git("checkout", "-q", "-b", "feat/schema-final-effect")
 
-        def commit(msg):
+        def commit(msg: str) -> tuple[subprocess.CompletedProcess[str], float]:
             t0 = time.monotonic()
             res = subprocess.run(
                 ["git", "commit", "-m", msg],
@@ -572,7 +566,7 @@ class TestMigrationSqlLint(MigrationsGateTestCase):
             )
             return res, time.monotonic() - t0
 
-        def ci_gate(ref):
+        def ci_gate(ref: str) -> subprocess.CompletedProcess[str]:
             return self.run_gate("--base-ref", ref)
 
         # Unstaged bad migration must not block an unrelated staged commit.
@@ -914,12 +908,15 @@ TRACK_FK_NAME = "private_library_admissions_track_id_fkey"
 PRODUCTION_ONLY = "IF current_database() <> 'nntunev2_production' THEN RETURN; END IF;\n"
 
 
-def do_block(body):
+def do_block(body: str) -> str:
     return f"DO $change$\nBEGIN\n{body}END\n$change$;\n"
 
 
 # Each verdict below was read back from PostgreSQL 18 after applying the same SQL.
-CONSTRAINT_LEFT_WRONG = {
+ConstraintCase = tuple[tuple[str, str, str], str]
+
+
+CONSTRAINT_LEFT_WRONG: dict[str, ConstraintCase] = {
     "unrelated column": (SEQ_EDIT, f"{ADMISSIONS} ADD COLUMN reviewer_x TEXT;\n"),
     "new rule beside the old one": (SEQ_EDIT, ADD_SEQ_BESIDE),
     "misspelled name": (
@@ -960,7 +957,7 @@ CONSTRAINT_LEFT_WRONG = {
         (LIBRARY, "CHECK (accepted_seq > 0)", "CONSTRAINT seq_positive CHECK (accepted_seq > 0)"),
         f"{ADMISSIONS} ADD COLUMN reviewer_x TEXT;\n"),
 }
-CONSTRAINT_REPLACED = {
+CONSTRAINT_REPLACED: dict[str, ConstraintCase] = {
     "drop and add": (SEQ_EDIT, DROP_SEQ + ADD_SEQ),
     "production-only block": (SEQ_EDIT, do_block(PRODUCTION_ONLY + DROP_SEQ + ADD_SEQ)),
     "CHECK on two columns": (
@@ -980,10 +977,6 @@ class TestConstraintEffects(MigrationsGateTestCase):
 
     def setUp(self):
         super().setUp()
-        import sys
-        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
-        import migration_sql_lint
-        self.sql_lint = migration_sql_lint
         (self.root / ".squawk.toml").write_bytes((REPO_ROOT / ".squawk.toml").read_bytes())
         for name in (LIBRARY, SESSIONS):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -993,15 +986,15 @@ class TestConstraintEffects(MigrationsGateTestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "schema files")
 
-    def findings(self, edit, migration):
+    def findings(self, edit: tuple[str, str, str], migration: str) -> list[list[str]]:
         name, old, new = edit
         text = (REPO_ROOT / name).read_text(encoding="utf-8")
         self.assertIn(old, text)
         (self.root / name).write_text(text.replace(old, new, 1), encoding="utf-8")
         self.write_migration("0002_change.sql", "SET search_path = public, pg_catalog;\n" + migration)
-        ci = self.sql_lint.check_working_tree(self.root, "HEAD")
+        ci = migration_sql_lint.check_working_tree(self.root, "HEAD")
         self.git("add", "-A")
-        hook = self.sql_lint.check_staged(self.root)
+        hook = migration_sql_lint.check_staged(self.root)
         self.git("reset", "-q", "--hard")
         return [
             [message for code, path, message in problems if (code, path) == ("unapplied-sql-file", name)]
@@ -1043,12 +1036,12 @@ HARMLESS_ACKS = "-- concurrent-index-predropped: gone\n"
 IGNORE_DROP = "-- squawk-ignore require-concurrent-index-deletion\n"
 
 
-def quoted(sql):
+def quoted(sql: str) -> str:
     return "'" + sql.replace("'", "''") + "'"
 
 
 # Ways to run a statement that PostgreSQL treats alike.
-WRAPPERS = {
+WRAPPERS: dict[str, Callable[[str], str]] = {
     "plain": lambda ddl: f"{ddl};\n",
     "block": lambda ddl: do_block(f"{ddl};\n"),
     "production-only block": lambda ddl: do_block(f"{PRODUCTION_ONLY}{ddl};\n"),
@@ -1066,23 +1059,19 @@ class TestLocksInsideDoBlocks(MigrationsGateTestCase):
 
     def setUp(self):
         super().setUp()
-        import sys
-        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
-        import migration_sql_lint
-        self.sql_lint = migration_sql_lint
         self.write_migration("0001_base.sql", "".join(
             f"CREATE TABLE public.{table} (id TEXT PRIMARY KEY);\n"
             for table in ("catalogue_s3_sources", "library", "sessions", "users")))
         self.init_git_base()
 
-    def findings(self, migrations):
+    def findings(self, migrations: Sequence[str]) -> list[list[tuple[str, str]]]:
         """Lint every migration in one run and return the (rule, message) pairs of each."""
         names = [f"{number:04}_change.sql" for number in range(2, 2 + len(migrations))]
         for name, sql in zip(names, migrations):
             self.write_migration(name, sql)
         self.git("add", "-A")
-        ci = self.sql_lint.check_working_tree(self.root, "HEAD")
-        self.assertEqual(ci, self.sql_lint.check_staged(self.root))
+        ci = migration_sql_lint.check_working_tree(self.root, "HEAD")
+        self.assertEqual(ci, migration_sql_lint.check_staged(self.root))
         return [
             [(code, message) for code, path, message in ci if path == f"migrations/{name}"] for name in names
         ]
@@ -1128,14 +1117,11 @@ class TestRuntimeQueryEdits(MigrationsGateTestCase):
     """A deploy ships query files inside the Worker, so only files that define schema need a migration."""
 
     def test_only_schema_files_need_a_migration(self):
-        import sys
-        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
-        import migration_sql_lint as sql_lint
         self.write_migration("0001_base.sql")
-        watched = {}
+        watched: dict[str, str] = {}
         for path in sorted(REPO_ROOT.glob("workers/*/src/**/*.sql")):
             name = path.relative_to(REPO_ROOT).as_posix()
-            if sql_lint.is_watched_non_migration_sql(name):
+            if migration_sql_lint.is_watched_non_migration_sql(name):
                 watched[name] = path.read_text(encoding="utf-8")
         self.assertIn("workers/api/src/library_page.sql", watched)
         for name, text in watched.items():
@@ -1147,13 +1133,10 @@ class TestRuntimeQueryEdits(MigrationsGateTestCase):
         for name, text in watched.items():
             (self.root / name).write_text(f"{text}\n;UPDATE public.users SET email = email;\n", encoding="utf-8")
         self.git("add", "-A")
-        for problems in (sql_lint.check_working_tree(self.root, "HEAD"), sql_lint.check_staged(self.root)):
-            self.assertEqual({path for _, path, _ in problems}, sql_lint.WATCHED_SCHEMA_SQL)
+        for problems in (migration_sql_lint.check_working_tree(self.root, "HEAD"), migration_sql_lint.check_staged(self.root)):
+            self.assertEqual({path for _, path, _ in problems}, migration_sql_lint.WATCHED_SCHEMA_SQL)
 
     def test_sql_that_another_tool_runs_needs_no_migration(self):
-        import sys
-        sys.path.insert(0, str(REPO_ROOT / ".github/scripts"))
-        import migration_sql_lint as sql_lint
         self.write_migration("0001_base.sql")
         self.init_git_base()
         product = "workers/api/src/new_schema.sql"
@@ -1161,7 +1144,7 @@ class TestRuntimeQueryEdits(MigrationsGateTestCase):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text("CREATE TABLE public.fresh (id TEXT PRIMARY KEY);\n", encoding="utf-8")
         self.git("add", "-A")
-        for problems in (sql_lint.check_working_tree(self.root, "HEAD"), sql_lint.check_staged(self.root)):
+        for problems in (migration_sql_lint.check_working_tree(self.root, "HEAD"), migration_sql_lint.check_staged(self.root)):
             self.assertEqual([path for _, path, _ in problems], [product])
 
     def test_changed_limit_in_a_query_passes_the_gate(self):
@@ -1203,7 +1186,7 @@ class TestGitFailureIsNotApproval(MigrationsGateTestCase):
         self.git("branch", "-m", "feature")
         self.commit()
 
-    def write(self, name, text):
+    def write(self, name: str, text: str) -> None:
         (self.root / name).parent.mkdir(parents=True, exist_ok=True)
         (self.root / name).write_text(text, encoding="utf-8")
 
@@ -1220,7 +1203,7 @@ class TestGitFailureIsNotApproval(MigrationsGateTestCase):
         self.commit()
         self.write(name, text.replace(old, new, 1))
 
-    def assert_refused(self, rule, args, *failing_calls):
+    def assert_refused(self, rule: str, args: Sequence[str], *failing_calls: str) -> None:
         for call in ("", *failing_calls):
             with self.subTest(failing_call=call):
                 result = subprocess.run(

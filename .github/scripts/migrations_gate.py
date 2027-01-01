@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Literal, overload
 
 from migration_history import HistoryError, edge_key, validate_history
 import migration_sql_lint
@@ -37,7 +38,15 @@ class GateError(Exception):
     pass
 
 
-def git(root, *args, text=True):
+@overload
+def git(root: Path, *args: str, text: Literal[True] = True) -> str: ...
+
+
+@overload
+def git(root: Path, *args: str, text: Literal[False]) -> bytes: ...
+
+
+def git(root: Path, *args: str, text: bool = True) -> str | bytes:
     try:
         result = subprocess.run(
             ["git", "-C", str(root), *args],
@@ -239,7 +248,7 @@ def check_manifest(root):
     return violations
 
 
-def check_drift(root, base_ref):
+def check_drift(root: Path, base_ref: str) -> int:
     try:
         base_commit = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
     except GateError:

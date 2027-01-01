@@ -125,6 +125,20 @@ class MirrorStatements(unittest.TestCase):
     def test_correct_statements_are_accepted(self):
         self.assertEqual(self.refusals(CORRECT), {name: [] for name in CORRECT})
 
+    def test_text_arrays_that_are_cast_after_unnest_get_ids_that_belong_together(self):
+        # #3262 reads an artist's playable albums this way. `fill` once left the second array empty, which is no uuid.
+        [albums] = [sql for *_, sql in mirror.mirror_statements().values() if "AS p(recording, source)" in sql]
+        [types] = mirror.parameter_types(self.url, [albums])
+        [(rows, error)] = mirror.answers(self.url, [f"SELECT count(*) FROM ({mirror.fill(albums, types, 2, mirror.SONG)}) q"])
+        self.assertEqual((rows, error), ("2", None))  # both albums of the performer
+        # A wrong credit is seen only in a row, and only a song and a release of one track give a row.
+        pairs = ("SELECT rec.title, a.name AS artist FROM unnest($1::text[], $2::text[]) AS p(recording, source) "
+                 "JOIN mb_track t ON t.recording_mbid = p.recording::uuid AND t.release_mbid = p.source::uuid "
+                 "JOIN mb_recording rec ON rec.mbid = t.recording_mbid JOIN mb_release r ON r.mbid = t.release_mbid "
+                 "JOIN mb_artist a ON a.mbid = r.artist_mbid LIMIT CASE WHEN $1::text[] IS NULL THEN 500 END")
+        [message] = self.refusals({"pairs": pairs})["pairs"]
+        self.assertRegex(message, "^credits a song to its album's artist")
+
     def test_an_exception_covers_one_statement_and_ends_with_its_cause(self):
         slow = {**mirror.SLOW_FILTERS, ("catalogue_search.rs", "mb_search_artist"): {5, 7}}
         with mock.patch.object(mirror, "SLOW_FILTERS", slow):

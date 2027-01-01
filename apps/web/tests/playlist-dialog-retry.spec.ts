@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { installApprovedDesignFixture } from './fixtures/approved-design.js';
-import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
+import { installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 import { visualBinding } from './fixtures/signed-in-visual.js';
 
@@ -54,6 +54,114 @@ test('creating a folder works by keyboard after the dialog fails to load twice',
 	await expect(create).toBeFocused();
 	expect(writes(api)).toEqual(['POST /v1/me/playlist-folders']);
 	expect(errors).toEqual([]);
+});
+
+test('the browser asks before a page with an unsent playlist edit is left, and staying keeps the edits', async ({ page }) => {
+	const { api, errors } = await openLibrary(page);
+	const [first, second, third] = tracks.filter((track) => track.available);
+	api.playlists.get('run')!.track_mbids = [first!.mbid, second!.mbid, third!.mbid];
+	const { promise: answer, resolve: release } = Promise.withResolvers<void>();
+	await page.route('**/v1/me/playlists/run/tracks/*', async (route) => {
+		await answer;
+		await route.fallback();
+	});
+	await page.getByTestId('library-sidebar').getByRole('link', { name: /^Morning run/ }).click();
+	const songs = page.getByRole('list', { name: 'Morning run tracks' }).getByRole('listitem');
+	await expect(songs).toHaveCount(3);
+	for (const left of [2, 1]) {
+		await songs.first().getByRole('button', { name: /^More options for/ }).click();
+		await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+		await expect(songs).toHaveCount(left);
+	}
+	expect(writes(api)).toEqual([]);
+
+	const asked = page.waitForEvent('dialog', { timeout: 5_000 });
+	await page.evaluate(() => void setTimeout(() => location.reload()));
+	const question = await asked;
+	expect(question.type()).toBe('beforeunload');
+	await question.dismiss();
+	release();
+	await expect.poll(() => writes(api)).toEqual([first, second].map((track) => `DELETE /v1/me/playlists/run/tracks/${track!.mbid}`));
+	expect(api.playlists.get('run')!.track_mbids).toEqual([third!.mbid]);
+
+	// Both are answered, so nothing asks now.
+	await page.waitForLoadState('networkidle');
+	const again: string[] = [];
+	page.on('dialog', (dialog) => {
+		again.push(dialog.type());
+		void dialog.accept();
+	});
+	await page.reload();
+	await expect(songs).toHaveCount(1);
+	expect(again).toEqual([]);
+	expect(errors).toEqual([]);
+});
+
+/** Opens a playlist and removes a song. The answer waits for `release`. */
+async function openWithUnsentEdit(page: Page) {
+	const { api, errors } = await openLibrary(page);
+	api.playlists.get('run')!.track_mbids = tracks.filter((track) => track.available).slice(0, 2).map(({ mbid }) => mbid);
+	const { promise: answer, resolve: release } = Promise.withResolvers<void>();
+	await page.route('**/v1/me/playlists/run/tracks/*', async (route) => {
+		await answer;
+		await route.fallback();
+	});
+	await page.getByTestId('library-sidebar').getByRole('link', { name: /^Morning run/ }).click();
+	const songs = page.getByRole('list', { name: 'Morning run tracks' }).getByRole('listitem');
+	await expect(songs).toHaveCount(2);
+	await songs.first().getByRole('button', { name: /^More options for/ }).click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect(songs).toHaveCount(1);
+	return { errors, release };
+}
+
+test('signing out does not ask about an edit without an answer', async ({ page }) => {
+	const { errors } = await openWithUnsentEdit(page);
+	const asked: string[] = [];
+	page.on('dialog', (dialog) => { asked.push(dialog.type()); void dialog.accept(); });
+	await page.route('**/v1/session/logout', (route) => route.fulfill({ json: { ok: true } }));
+	await page.getByRole('button', { name: 'Account menu' }).click();
+	await page.getByRole('menuitem', { name: 'Sign out' }).click();
+	await page.waitForURL('**/login');
+	expect(asked).toEqual([]);
+	expect(errors).toEqual([]);
+});
+
+test('a search that was just typed still runs when the member stays', async ({ page }) => {
+	const { errors, release } = await openWithUnsentEdit(page);
+	const asked = page.waitForEvent('dialog', { timeout: 5_000 });
+	await page.getByRole('searchbox', { name: 'Search' }).first().evaluate((box: HTMLInputElement) => {
+		box.value = 'road';
+		box.dispatchEvent(new Event('input', { bubbles: true }));
+		setTimeout(() => location.reload());
+	});
+	await (await asked).dismiss();
+	await page.waitForURL('**/search?q=road', { timeout: 5_000 });
+	release();
+	expect(errors).toEqual([]);
+});
+
+test('a playlist deleted after a stopped page load still opens the library', async ({ page }) => {
+	const { release } = await openWithUnsentEdit(page);
+	// After a release the files of this page are gone, so SvelteKit loads the whole next page instead.
+	await page.route('**/_app/version.json', (route) => route.fulfill({ json: { version: 'next' } }));
+	await page.route('**/_app/immutable/**', fail);
+	const asked = page.waitForEvent('dialog', { timeout: 5_000 });
+	await page.evaluate(() => {
+		const link = Object.assign(document.createElement('a'), { href: '/requests' });
+		document.body.append(link);
+		link.click();
+		link.remove();
+	});
+	const question = await asked;
+	expect(question.type()).toBe('beforeunload');
+	await question.dismiss();
+	await page.unroute('**/_app/immutable/**', fail);
+	release();
+	await page.getByTestId('library-sidebar').getByRole('link', { name: /^Morning run/ }).click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Delete' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+	await page.waitForURL('**/library', { timeout: 5_000 });
 });
 
 test('editing a playlist works by keyboard after the dialog fails to load', async ({ page }) => {
