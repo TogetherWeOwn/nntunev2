@@ -285,6 +285,8 @@ async function checkRelayRetry(page: Page, origin: string, {
 		await expect(status).toHaveText('Paused');
 		await expect(seek).toBeEnabled();
 		const position = await audio.evaluate((node: HTMLAudioElement) => node.currentTime);
+		// The slider steps from what it shows, which follows the audio a moment later.
+		await expect.poll(async () => Math.abs(Number(await seek.inputValue()) - position)).toBeLessThan(0.05);
 		await seek.press('ArrowRight');
 		await expect.poll(() => audio.evaluate((node: HTMLAudioElement, target) => {
 			return node.paused && !node.seeking && !node.error && Math.abs(node.currentTime - target) < 0.05;

@@ -10,6 +10,7 @@ test('a signed-out visitor gets a preview card for a shared link, and only the e
 	await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute('content', 'NNTune');
 	await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute('content', 'summary');
 	await expect(page.getByRole('link', { name: 'Open in NNTune' })).toHaveAttribute('href', `/playlist/${playlist}`);
+	await expect(page.getByRole('main').getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', `/login?next=%2Fplaylist%2F${playlist}`);
 
 	const embed = await page.goto(`/embed/playlist/${playlist}`);
 	expect(embed?.headers()['x-frame-options']).toBeUndefined();

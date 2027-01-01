@@ -42,6 +42,9 @@ fn sha256_hex(s: &str) -> String {
     out
 }
 
+const MAGIC_RETURN_PATH_MAX_BYTES: usize = 2048;
+const MAGIC_RETURN_BASE: &str = "https://nntune.com";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MagicLinkRecord {
     pub token_hash: String,
@@ -50,6 +53,48 @@ pub struct MagicLinkRecord {
     pub issued_at: u64,
     pub expires_at: u64,
     pub used: bool,
+    #[serde(default)]
+    pub return_path: Option<String>,
+}
+
+pub fn normalize_magic_return_path(raw: &str) -> Option<String> {
+    if !raw.starts_with('/')
+        || raw.starts_with("//")
+        || raw.starts_with("/\\")
+        || raw.len() > MAGIC_RETURN_PATH_MAX_BYTES
+        || raw.bytes().any(|b| b.is_ascii_control())
+    {
+        return None;
+    }
+    let base = url::Url::parse(MAGIC_RETURN_BASE).ok()?;
+    let parsed = base.join(raw).ok()?;
+    let path = parsed.path();
+    // Check route aliases as the router sees them. Keep the original encoding for navigation.
+    if parsed.origin() != base.origin()
+        || path.split('%').skip(1).any(|part| {
+            !part
+                .as_bytes()
+                .get(..2)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return None;
+    }
+    let route = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?;
+    let first = route.strip_prefix('/')?.split('/').next()?;
+    if route.starts_with("/\\")
+        || route.bytes().any(|b| b.is_ascii_control())
+        || matches!(first, "" | "login" | "signup" | "auth" | "api" | "v1")
+    {
+        return None;
+    }
+    let out = match parsed.query() {
+        Some(query) if !query.is_empty() => format!("{path}?{query}"),
+        _ => path.to_string(),
+    };
+    (out.len() <= MAGIC_RETURN_PATH_MAX_BYTES).then_some(out)
 }
 
 pub fn hash_magic_token(token: &str) -> String {
@@ -61,6 +106,15 @@ pub fn issue_magic_link(
     email: &str,
     now: u64,
 ) -> Result<(String, MagicLinkRecord), AuthError> {
+    issue_magic_link_with_return(user_id, email, None, now)
+}
+
+pub fn issue_magic_link_with_return(
+    user_id: &str,
+    email: &str,
+    return_path: Option<&str>,
+    now: u64,
+) -> Result<(String, MagicLinkRecord), AuthError> {
     let token = random_b64url_32()?;
     let record = MagicLinkRecord {
         token_hash: sha256_hex(&token),
@@ -69,6 +123,7 @@ pub fn issue_magic_link(
         issued_at: now,
         expires_at: now.saturating_add(MAGIC_LINK_TTL_SECS),
         used: false,
+        return_path: return_path.and_then(normalize_magic_return_path),
     };
     Ok((token, record))
 }
@@ -572,6 +627,88 @@ mod tests {
             new_registration_challenge("nntune.example.com", "https://", 0),
             Err(AuthError::Misconfigured)
         ));
+    }
+
+    #[test]
+    fn magic_return_path_accepts_member_pages_only() {
+        for (input, expected) in [
+            (
+                "/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7",
+                "/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7",
+            ),
+            ("/album/a1?track=2#notes", "/album/a1?track=2"),
+            (
+                "/browse/charts/songs?period=day",
+                "/browse/charts/songs?period=day",
+            ),
+            ("/pricing?", "/pricing"),
+            ("/%6cibrary", "/%6cibrary"),
+            ("/login-help", "/login-help"),
+        ] {
+            assert_eq!(
+                normalize_magic_return_path(input).as_deref(),
+                Some(expected),
+                "input={input:?}"
+            );
+        }
+
+        let cjk60 = format!("/search?q={}", "%E9%9F%B3".repeat(60));
+        let cjk100 = format!("/search?q={}&type=albums", "%E9%9F%B3".repeat(100));
+        let exact_limit = format!("/search?q={}", "a".repeat(MAGIC_RETURN_PATH_MAX_BYTES - 10));
+        let over_limit = format!("/search?q={}", "a".repeat(MAGIC_RETURN_PATH_MAX_BYTES - 9));
+        let encoded_over_limit = format!("/search?q={}", "音".repeat(300));
+        assert_eq!(
+            normalize_magic_return_path(&cjk60).as_deref(),
+            Some(cjk60.as_str())
+        );
+        assert_eq!(
+            normalize_magic_return_path(&cjk100).as_deref(),
+            Some(cjk100.as_str())
+        );
+        assert_eq!(
+            normalize_magic_return_path(&exact_limit).as_deref(),
+            Some(exact_limit.as_str())
+        );
+        assert_eq!(normalize_magic_return_path(&over_limit), None);
+        assert_eq!(normalize_magic_return_path(&encoded_over_limit), None);
+
+        let oversized = format!("/track/{}", "a".repeat(MAGIC_RETURN_PATH_MAX_BYTES));
+        for rejected in [
+            "",
+            "track/x",
+            "https://evil.example/",
+            "javascript:alert(1)",
+            "//evil.example",
+            "///evil.example",
+            "/\\evil.example",
+            "/\t/evil.example",
+            "/\n/evil.example",
+            "/.//evil.example",
+            "/x/..//evil.example",
+            "//nntune.com@evil.example/",
+            "//nntune.com/track/a",
+            "/%2Fevil.example",
+            "/%5cevil.example",
+            "/track/%00",
+            "/track/%zz",
+            "/%6cogin",
+            "/%61uth/magic",
+            "/api%2Flibrary",
+            "/",
+            "/login",
+            "/login?next=%2Flibrary",
+            "/signup",
+            "/auth/magic?token=x",
+            "/api/library",
+            "/v1/library",
+            oversized.as_str(),
+        ] {
+            assert_eq!(
+                normalize_magic_return_path(rejected),
+                None,
+                "rejected={rejected:?}"
+            );
+        }
     }
 
     #[test]
