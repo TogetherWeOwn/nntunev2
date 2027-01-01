@@ -53,11 +53,14 @@
 		if (memberPlaylists.state.kind === 'idle') untrack(() => void memberPlaylists.load());
 	});
 
+	/** Not `latest()`, because importing that here puts `/login` over its first-load limit. */
+	let turn = 0;
 	function refresh(external = false) {
+		const mine = ++turn;
 		if (external) saved.reload();
 		else saved.sync();
 		opened = readOpened();
-		void memberPlaylists.load();
+		void memberPlaylists.load().then(() => { if (mine === turn) opened = readOpened(); });
 	}
 
 	function noteVisit(pathname: string) {
@@ -127,7 +130,10 @@
 			if (event.key?.startsWith(LIBRARY_SAVED_KEY)) refresh(true);
 		};
 		window.addEventListener('storage', onStorage);
-		return () => window.removeEventListener('storage', onStorage);
+		return () => {
+			window.removeEventListener('storage', onStorage);
+			playlistDialogs.close();
+		};
 	});
 </script>
 
@@ -253,6 +259,7 @@
 					{#if item.artPath || item.kind !== 'playlist'}<Artwork src={item.artPath} alt="" />{:else}<Icon name="list-music" size={compact ? 16 : 22} />{/if}
 				</span>
 				<span class="text"><span class="name">{item.title}</span><span class="sub">{savedSubtitle(item)}</span></span>
+				{#if grid && item.kind === 'playlist' && item.pending}<span class="status" aria-hidden="true">{item.pending}</span>{/if}
 			</a>
 			{#if item.kind !== 'playlist'}
 				<button type="button" class="pin" class:on={item.pinnedAt} aria-pressed={!!item.pinnedAt} title={item.pinnedAt ? 'Unpin' : 'Pin to top'}
@@ -346,6 +353,8 @@
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr)); gap: var(--nt-space-px-4); }
 	.grid .row { justify-content: center; min-block-size: 0; padding: var(--nt-space-px-4); }
 	.grid .text { display: none; }
+	.grid .row:has(.status) { flex-direction: column; gap: var(--nt-space-px-4); }
+	.status { color: var(--nt-fg-muted); font-size: var(--nt-text-xs); text-align: center; }
 	.grid .art { inline-size: 100%; block-size: auto; aspect-ratio: 1; }
 	.compact .row { min-block-size: 2.5rem; padding-block: var(--nt-space-px-4); }
 	.compact .art { inline-size: 2rem; block-size: 2rem; }

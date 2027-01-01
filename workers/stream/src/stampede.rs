@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 pub const SINGLEFLIGHT_WAIT_TIMEOUT_MS: u64 = 5_000;
@@ -12,29 +12,40 @@ pub fn flight_key(segment_id: &str) -> String {
 }
 
 struct FlightState<T, E> {
-    done: bool,
     abandoned: bool,
     result: Option<Result<T, E>>,
     successor: Option<Arc<Flight<T, E>>>,
 }
 
+enum Generation<T, E> {
+    Original,
+    Replacement(Weak<Flight<T, E>>),
+}
+
 struct Flight<T, E> {
     state: Mutex<FlightState<T, E>>,
     ready: Condvar,
-    is_replacement: bool,
+    generation: Generation<T, E>,
 }
 
 impl<T, E> Flight<T, E> {
-    fn new(is_replacement: bool) -> Self {
+    fn finish_once(&self, result: Result<T, E>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.result.is_none() {
+            state.result = Some(result);
+            self.ready.notify_all();
+        }
+    }
+
+    fn new(generation: Generation<T, E>) -> Self {
         Self {
             state: Mutex::new(FlightState {
-                done: false,
                 abandoned: false,
                 result: None,
                 successor: None,
             }),
             ready: Condvar::new(),
-            is_replacement,
+            generation,
         }
     }
 }
@@ -83,8 +94,12 @@ where
                     if let Some(flight) = slot.current.clone() {
                         flight
                     } else {
-                        let is_replacement = re_electing || slot.outstanding > 0;
-                        let flight = Arc::new(Flight::new(is_replacement));
+                        let generation = if re_electing || slot.outstanding > 0 {
+                            Generation::Replacement(Weak::new())
+                        } else {
+                            Generation::Original
+                        };
+                        let flight = Arc::new(Flight::new(generation));
                         slot.current = Some(Arc::clone(&flight));
                         slot.outstanding += 1;
                         drop(registry);
@@ -111,8 +126,10 @@ where
             let current = registry.get(key).and_then(|slot| slot.current.clone());
             match current {
                 Some(current) if Arc::ptr_eq(&current, &flight) => {
-                    debug_assert!(!flight.is_replacement);
-                    let replacement = Arc::new(Flight::new(true));
+                    debug_assert!(matches!(flight.generation, Generation::Original));
+                    let replacement = Arc::new(Flight::new(Generation::Replacement(
+                        Arc::downgrade(&flight),
+                    )));
                     flight
                         .state
                         .lock()
@@ -148,9 +165,6 @@ where
         let result = fetch();
         let mut registry = self.registry();
         Self::publish(&flight, result.clone());
-        if let (Some(successor), Ok(_)) = (Self::successor(&flight), &result) {
-            Self::publish(&successor, result.clone());
-        }
         release(&mut registry, key, &flight);
         unsettled.armed = false;
         result
@@ -161,12 +175,14 @@ where
     }
 
     fn publish(flight: &Flight<T, E>, result: Result<T, E>) {
-        let mut state = flight.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.done {
-            state.result = Some(result);
-            state.done = true;
-            flight.ready.notify_all();
+        let peer = match &flight.generation {
+            Generation::Original => Self::successor(flight),
+            Generation::Replacement(original) => original.upgrade(),
+        };
+        if let (Ok(value), Some(peer)) = (&result, peer) {
+            peer.finish_once(Ok(value.clone()));
         }
+        flight.finish_once(result);
     }
 
     fn wait(
@@ -174,8 +190,8 @@ where
         state: MutexGuard<'_, FlightState<T, E>>,
         timeout: Duration,
     ) -> Option<Result<T, E>> {
-        let pending = |s: &mut FlightState<T, E>| !s.done && !s.abandoned;
-        let state = if flight.is_replacement {
+        let pending = |s: &mut FlightState<T, E>| s.result.is_none() && !s.abandoned;
+        let state = if matches!(flight.generation, Generation::Replacement(_)) {
             flight
                 .ready
                 .wait_while(state, pending)
@@ -187,12 +203,7 @@ where
                 .unwrap_or_else(|e| e.into_inner())
                 .0
         };
-        state.done.then(|| {
-            state
-                .result
-                .clone()
-                .expect("a finished flight always carries its result")
-        })
+        state.result.clone()
     }
 
     fn successor(flight: &Flight<T, E>) -> Option<Arc<Flight<T, E>>> {
@@ -206,12 +217,7 @@ where
 
     fn completed(flight: &Flight<T, E>) -> Option<Result<T, E>> {
         let state = flight.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.done.then(|| {
-            state
-                .result
-                .clone()
-                .expect("a finished flight always carries its result")
-        })
+        state.result.clone()
     }
 }
 
@@ -650,3 +656,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod bug_0e1b94f1;

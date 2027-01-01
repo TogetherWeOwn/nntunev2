@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use super::TRANSIENT;
+use super::{TargetKind, TRANSIENT};
 use crate::catalogue::Playable;
 use crate::catalogue_detail::Page;
 use crate::logging::{fields_from_json, Level, REDACTED};
@@ -37,25 +37,6 @@ impl Gap {
     fn explained(&self) -> bool {
         matches!(self, Self::Reason(_))
     }
-}
-
-fn title_key(title: &str) -> String {
-    title.trim().to_lowercase()
-}
-
-pub(super) fn off_page<'a>(expected: &'a [Track], page: &Value) -> Vec<&'a Track> {
-    let shown = page["tracks"].as_array().into_iter().flatten();
-    let shown: Vec<(&str, String)> = shown
-        .filter(|track| track["available"] == true)
-        .filter_map(|track| Some((track["mbid"].as_str()?, title_key(track["title"].as_str()?))))
-        .collect();
-    expected
-        .iter()
-        .filter(|track| {
-            let title = title_key(&track.title);
-            !shown.iter().any(|(m, t)| *m == track.mbid || *t == title)
-        })
-        .collect()
 }
 
 fn loggable(value: &str) -> bool {
@@ -127,13 +108,14 @@ pub(super) type Reasons = HashMap<String, Option<String>>;
 pub(super) trait Deps {
     async fn release(&self, mbid: &str) -> Result<Release, &'static str>;
     async fn playable(&self, recordings: &[&str]) -> Result<Playable, &'static str>;
-    async fn reasons(&self, recordings: &[&str]) -> Result<Reasons, &'static str>;
-    async fn queue(&self, recording: &str) -> bool;
+    async fn reasons(&self, kind: TargetKind, mbids: &[&str]) -> Result<Reasons, &'static str>;
+    async fn queue(&self, kind: TargetKind, mbid: &str) -> bool;
     fn emit(&self, level: Level, event: &str, fields: Value);
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Totals {
+    pub ready: Option<usize>,
     pub checked: usize,
     pub tracks: usize,
     pub matched: usize,
@@ -146,17 +128,23 @@ pub(super) struct Totals {
 pub(super) async fn check(
     deps: &impl Deps,
     requests: &[Request],
+    hour: u32,
     mut room: u32,
     totals: &mut Totals,
 ) {
-    let (releases, recordings): (Vec<_>, Vec<_>) =
+    let (mut releases, recordings): (Vec<_>, Vec<_>) =
         requests.iter().partition(|r| r.kind == "release");
     if !recordings.is_empty() {
         let batch: Vec<_> = recordings.iter().map(|r| (*r, recording(r))).collect();
-        if let Err(stage) = settle(deps, &batch, &mut room, totals).await {
+        // Only release requests get follow-ups.
+        if let Err(stage) = settle(deps, &batch, &mut 0, totals).await {
             skip(deps, &recordings, stage, totals);
         }
     }
+    // Reversing the hour bits spreads starts across halves, then quarters, etc.
+    // Each aligned block of 2^k hours starts once in each of 2^k equal slices.
+    let offset = (u64::from(hour.reverse_bits()) * releases.len() as u64) >> 32;
+    releases.rotate_left(offset as usize);
     for r in releases {
         let settled = match deps.release(&r.mbid).await {
             Ok(release) => settle(deps, &[(r, release)], &mut room, totals).await,
@@ -191,6 +179,34 @@ fn recording(r: &Request) -> Release {
     }
 }
 
+async fn follow_ups(
+    deps: &impl Deps,
+    kind: TargetKind,
+    targets: &[&str],
+    room: &mut u32,
+    totals: &mut Totals,
+) -> Result<Reasons, &'static str> {
+    if targets.is_empty() {
+        return Ok(Reasons::new());
+    }
+    let mut jobs = deps.reasons(kind, targets).await?;
+    for &mbid in targets {
+        if *room == 0 {
+            break;
+        }
+        let queueable = match jobs.get(mbid) {
+            None => true,
+            Some(reason) => reason.as_deref().is_some_and(|r| TRANSIENT.contains(&r)),
+        };
+        if queueable && deps.queue(kind, mbid).await {
+            jobs.insert(mbid.to_owned(), Some("fetch_pending".to_owned()));
+            *room -= 1;
+            totals.queued += 1;
+        }
+    }
+    Ok(jobs)
+}
+
 async fn settle(
     deps: &impl Deps,
     batch: &[(&Request, Release)],
@@ -206,13 +222,26 @@ async fn settle(
     let playable = deps.playable(&recordings).await?;
 
     let mut short = Vec::new();
+    let mut editions = Vec::new();
     for (r, Release { tracks, page }) in batch {
         let missing: Vec<&Track> = if r.kind == "release" {
-            let page = page.clone().map_or(Value::Null, |page| {
-                let (untitled, none) = (HashMap::new(), Default::default());
-                page.render(&playable, &untitled, false, &none, &Default::default())
-            });
-            off_page(tracks, &page)
+            let gaps = match page {
+                Some(Page::Album(page)) => page.unplayable(&r.mbid, &playable),
+                _ => None,
+            };
+            let has_page = gaps.is_some();
+            let missing: Vec<&Track> = match gaps {
+                Some(gaps) => {
+                    let gaps: HashSet<&str> = gaps.iter().map(|t| t.mbid.as_str()).collect();
+                    let gone = |t: &&Track| gaps.contains(t.mbid.as_str());
+                    tracks.iter().filter(gone).collect()
+                }
+                None => tracks.iter().collect(),
+            };
+            if has_page && missing.iter().any(|t| playable.contains(&t.mbid)) {
+                editions.push(r.mbid.as_str());
+            }
+            missing
         } else {
             let gone = |t: &&Track| !playable.contains(&t.mbid);
             tracks.iter().filter(gone).collect()
@@ -228,10 +257,8 @@ async fn settle(
         .filter(|t| !playable.contains(&t.mbid))
         .map(|t| t.mbid.as_str())
         .collect();
-    let mut jobs = match absent.is_empty() {
-        true => Reasons::new(),
-        false => deps.reasons(&absent).await?,
-    };
+    let albums = follow_ups(deps, TargetKind::Release, &editions, room, totals).await?;
+    let jobs = follow_ups(deps, TargetKind::Recording, &absent, room, totals).await?;
     let expected: usize = batch.iter().map(|(_, r)| r.tracks.len()).sum();
     let missing: usize = short.iter().map(|(_, _, missing)| missing.len()).sum();
     totals.checked += batch.len();
@@ -239,28 +266,15 @@ async fn settle(
     totals.matched += expected - missing;
     totals.short += short.len();
     for (r, total, missing) in short {
-        for track in missing.iter().filter(|_| r.kind == "release") {
-            let queueable = match jobs.get(&track.mbid) {
-                None => true,
-                Some(reason) => reason.as_deref().is_some_and(|r| TRANSIENT.contains(&r)),
-            };
-            if *room == 0 || playable.contains(&track.mbid) || !queueable {
-                continue;
-            }
-            if deps.queue(&track.mbid).await {
-                jobs.insert(track.mbid.clone(), Some("fetch_pending".to_owned()));
-                *room -= 1;
-                totals.queued += 1;
-            }
-        }
         let missing = missing.into_iter().map(|track| {
-            let gap = if playable.contains(&track.mbid) {
-                Gap::InLibrary
+            let (job, fallback) = if playable.contains(&track.mbid) {
+                (albums.get(&r.mbid), Gap::InLibrary)
             } else {
-                match jobs.get(&track.mbid) {
-                    Some(Some(reason)) => Gap::Reason(reason.clone()),
-                    _ => Gap::Unexplained,
-                }
+                (jobs.get(&track.mbid), Gap::Unexplained)
+            };
+            let gap = match job {
+                Some(Some(reason)) => Gap::Reason(reason.clone()),
+                _ => fallback,
             };
             (track, gap)
         });
@@ -294,9 +308,9 @@ mod run {
 
     use super::super::fair_share::SourceBudget;
     use super::super::runtime::fulfilment_store;
-    use super::super::PgFulfilmentStore;
+    use super::super::{PgFulfilmentStore, TargetKind};
     use super::{Deps, Reasons, Release, Request, Totals, Track};
-    use crate::catalogue::{release_tracks_statement, Playable, CATALOGUE_RELEASE_TRACKS_MAX};
+    use crate::catalogue::{release_tracks_statement, Playable};
     use crate::catalogue_detail::{self, Kind};
     use crate::ingest_session_stage_policy::worker::secret;
     use crate::logging::{Level, LogRecord, Worker};
@@ -313,14 +327,6 @@ mod run {
            WHERE m.request_id = r.id AND j.state = 'playable') \
          ORDER BY (SELECT count(*) FROM track_request_supporters s WHERE s.request_id = r.id) DESC, \
            r.created_at, r.id";
-
-    const REASONS_SQL: &str = "SELECT lower(target_mbid), \
-           CASE WHEN bool_or(state NOT IN ('needs_review', 'playable', 'failed')) THEN 'fetch_pending' \
-           ELSE (array_agg(COALESCE(job->'state'->>'reason', array_to_string(ARRAY(\
-                   SELECT jsonb_array_elements_text(job->'state'->'reasons')), ',')) \
-                 ORDER BY created_at DESC) FILTER (WHERE state IN ('failed', 'needs_review')))[1] END \
-         FROM fulfilment_jobs WHERE target_kind = 'recording' AND lower(target_mbid) = ANY($1) \
-         GROUP BY 1";
 
     pub(crate) fn on_the_hour(scheduled_millis: f64) -> bool {
         (scheduled_millis / 60_000.0).floor() % 60.0 == 0.0
@@ -342,12 +348,13 @@ mod run {
         }
     }
 
-    pub(crate) async fn run(env: &Env) {
-        let trace = crate::logging::resolve_trace_id(None);
+    pub(crate) async fn run(env: &Env, trace: &str) {
         let mut totals = Totals::default();
-        let checked = within(TIMEOUT_SECS, check(env, &trace, &mut totals)).await;
+        // Give weekly retries their own window before the scan. Both spend the same hourly room.
         let rechecked = within(RECHECK_TIMEOUT_SECS, recheck(env)).await;
+        let checked = within(TIMEOUT_SECS, check(env, trace, &mut totals)).await;
         let mut fields = json!({
+            "ready": totals.ready,
             "checked": totals.checked,
             "tracks": totals.tracks,
             "matched": totals.matched,
@@ -359,18 +366,16 @@ mod run {
         match rechecked {
             Ok(queued) => fields["weekly_rechecks_queued"] = queued.into(),
             Err(stage) => {
-                let fields = json!({ "stage": format!("recheck_{stage}") });
-                emit(Level::Error, "api.ready_check.failed", &trace, fields);
+                let mut failed = fields.clone();
+                failed["stage"] = format!("recheck_{stage}").into();
+                emit(Level::Error, "api.ready_check.failed", trace, failed);
             }
         }
         match checked {
-            Ok(ready) => {
-                fields["ready"] = ready.into();
-                emit(Level::Info, "api.ready_check.done", &trace, fields);
-            }
+            Ok(()) => emit(Level::Info, "api.ready_check.done", trace, fields),
             Err(stage) => {
                 fields["stage"] = stage.into();
-                emit(Level::Error, "api.ready_check.failed", &trace, fields);
+                emit(Level::Error, "api.ready_check.failed", trace, fields);
             }
         }
     }
@@ -426,8 +431,8 @@ mod run {
         async fn release(&self, mbid: &str) -> Result<Release, &'static str> {
             let mut mirror = self.mirror.lock().await;
             let tx = mirror.read_only_snapshot().await.map_err(|_| "mirror")?;
-            let limit = i64::from(CATALOGUE_RELEASE_TRACKS_MAX);
-            let params = [(&mbid as _, Type::TEXT), (&limit as _, Type::INT8)];
+            // Every song counts, as on the member's list.
+            let params = [(&mbid as _, Type::TEXT), (&i64::MAX as _, Type::INT8)];
             let ((), rows, page) = try_join3(
                 tx.set_local_statement_timeout(MIRROR_STATEMENT_MS),
                 tx.query_typed(release_tracks_statement(), &params),
@@ -453,15 +458,15 @@ mod run {
             found.map_err(|_| "playable")
         }
 
-        async fn reasons(&self, recordings: &[&str]) -> Result<Reasons, &'static str> {
-            let params = [(&recordings as _, Type::TEXT_ARRAY)];
-            let rows = self.app.query_typed(REASONS_SQL, &params).await;
-            let rows = rows.map_err(|_| "jobs")?;
-            Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        async fn reasons(&self, kind: TargetKind, mbids: &[&str]) -> Result<Reasons, &'static str> {
+            self.store
+                .follow_up_reasons(kind, mbids)
+                .await
+                .map_err(|_| "jobs")
         }
 
-        async fn queue(&self, recording: &str) -> bool {
-            let queued = self.store.queue_follow_up(recording, self.now).await;
+        async fn queue(&self, kind: TargetKind, mbid: &str) -> bool {
+            let queued = self.store.queue_follow_up(kind, mbid, self.now).await;
             queued.unwrap_or(false)
         }
 
@@ -470,7 +475,7 @@ mod run {
         }
     }
 
-    async fn check(env: &Env, trace: &str, totals: &mut Totals) -> Result<usize, &'static str> {
+    async fn check(env: &Env, trace: &str, totals: &mut Totals) -> Result<(), &'static str> {
         let (app, mirror) = connect_fulfilment(env).await.map_err(|_| "database")?;
         let jobs = connect_fulfilment_app(env).await.map_err(|_| "database")?;
         let store = store(env, jobs);
@@ -485,7 +490,9 @@ mod run {
                 title: row.get(3),
             })
             .collect();
+        totals.ready = Some(requests.len());
         let now = unix_now()?;
+        let hour = u32::try_from(now / 3600).map_err(|_| "clock")?;
         let room = match budget(env) {
             Some(budget) => store.follow_up_room(budget, now).await,
             None => Ok(0),
@@ -498,8 +505,8 @@ mod run {
             mirror: Mutex::new(mirror),
             store,
         };
-        super::check(&live, &requests, room.map_err(|_| "jobs")?, totals).await;
-        Ok(requests.len())
+        super::check(&live, &requests, hour, room.map_err(|_| "jobs")?, totals).await;
+        Ok(())
     }
 }
 
@@ -514,26 +521,6 @@ mod tests {
             mbid: mbid.into(),
             title: title.into(),
         }
-    }
-
-    #[test]
-    fn a_track_matches_the_page_by_recording_or_title_only_when_playable() {
-        let expected = [
-            track(1, "same", "Renamed on the page"),
-            track(2, "other-edition", " Busy Woman "),
-            track(3, "silent", "Silent"),
-            track(4, "absent", "Bad Reviews"),
-        ];
-        let page = json!({"tracks": [
-            {"mbid": "same", "title": "One", "available": true},
-            {"mbid": "sibling", "title": "BUSY WOMAN", "available": true},
-            {"mbid": "silent", "title": "Silent", "available": false},
-        ]});
-        let missing: Vec<&str> = off_page(&expected, &page)
-            .iter()
-            .map(|t| t.mbid.as_str())
-            .collect();
-        assert_eq!(missing, ["silent", "absent"]);
     }
 
     #[test]

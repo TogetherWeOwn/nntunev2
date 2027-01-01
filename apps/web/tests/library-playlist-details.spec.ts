@@ -31,6 +31,7 @@ test('renaming while the library is loading preserves the playlist description',
 });
 
 test('publishing after a library failure updates the visibility and menu', async ({ page }) => {
+	await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: 'A'.repeat(43) } }));
 	const api = await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'run', name: 'Morning run' }] }));
 	await page.route('**/v1/me/playlists', (route) =>
 		route.fulfill({ status: 500, json: { code: 'internal', message: 'failed' } }));

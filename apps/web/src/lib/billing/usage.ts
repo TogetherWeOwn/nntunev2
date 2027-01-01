@@ -34,7 +34,7 @@ function pct(fraction: number): string {
 	return `${Math.min(999, Math.round(fraction * 100))}%`;
 }
 
-export function evaluateUsage(plan: Plan, usage: UsageSnapshot): LimitStatus {
+export function evaluateUsage(plan: Plan, usage: UsageSnapshot, canUpgrade = true): LimitStatus {
 	const cap = streamCapSeconds(plan);
 	if (!hasValidUsageInputs(cap, usage.streamSecondsMonth)) {
 		return {
@@ -49,7 +49,7 @@ export function evaluateUsage(plan: Plan, usage: UsageSnapshot): LimitStatus {
 	const streamFraction = cap > 0 ? usage.streamSecondsMonth / cap : 0;
 	const streamHardCapped = usage.streamSecondsMonth >= cap;
 
-	const upgrade = nextPlan(plan.id);
+	const upgrade = canUpgrade ? nextPlan(plan.id) : undefined;
 	const upgradeTo = upgrade ? upgrade.id : null;
 
 	if (streamHardCapped) {
