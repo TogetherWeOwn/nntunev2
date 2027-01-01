@@ -51,8 +51,9 @@
 		href: hrefs[item.kind] + encodeURIComponent(item.id),
 		round: item.kind === 'artist'
 	});
-	const library = $derived<LibraryItem[]>([...saved.items, ...memberPlaylists.playlists.map(playlistItem)]);
-	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter === 'all' ? null : filter, sorts[sort].by));
+	const loaded = $derived(playlistState.kind === 'loaded' ? playlistState : { playlists: [], folders: [] });
+	const library = $derived<LibraryItem[]>([...saved.items, ...loaded.playlists.map(playlistItem)]);
+	const groups = $derived(groupLibrary(loaded.folders, library, filter === 'all' ? null : filter, sorts[sort].by));
 	const showLiked = $derived(filter === 'all' || filter === 'playlist');
 	const rootEntries = $derived([...(showLiked ? [likedSongs] : []), ...groups.items.map(entry)]);
 

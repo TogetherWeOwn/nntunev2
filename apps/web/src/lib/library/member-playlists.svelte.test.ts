@@ -4395,3 +4395,15 @@ it('does not initialize a missing generation after invalidation and recovers on 
 	await store.load();
 	expect(store.state.kind).toBe('loaded');
 });
+
+it('keeps a saved mix discoverable by name after the library fails to load', async () => {
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const mix = row('a', 'Daily Mix 1', { track_count: 1 });
+	fetchMock.mockResolvedValueOnce(Response.json({}, { status: 500 }))
+		.mockResolvedValueOnce(Response.json(mix, { status: 201 }));
+	await store.load();
+	expect(await store.create({ name: mix.name, tracks: [MBID(1)] })).toEqual(mix);
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+	expect(store.state).toMatchObject({ kind: 'failed', reason: 'error' });
+	expect(store.playlists.find((playlist) => playlist.name === mix.name)).toEqual(mix);
+});

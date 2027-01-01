@@ -988,8 +988,8 @@ function createMemberPlaylists() {
 		get state(): PlaylistLibraryState {
 			return phase.kind === 'loaded' ? { kind: 'loaded', playlists: rows, folders } : phase;
 		},
-		get playlists() { return phase.kind === 'loaded' ? rows : []; },
-		get folders() { return phase.kind === 'loaded' ? folders : []; },
+		get playlists() { return rows; },
+		get folders() { return folders; },
 		get status() { return phase.kind === 'loaded' ? 'ready' : phase.kind === 'failed' ? 'error' : phase.kind; },
 		get: (id: string) => rows.find((row) => row.id === id),
 		isListed: (id: string) => !unlisted.has(id),
