@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { afterNavigate, goto, snapshot } from '$app/navigation';
+	import { afterNavigate, snapshot } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onPaywall } from '#lib/billing/paywall-bus.js';
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
@@ -164,7 +164,7 @@
 			opener.focus();
 			if (document.activeElement === opener) return;
 		}
-		if (!focusMain()) focusNode(document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)'));
+		if (!focusMain()) document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)')?.focus();
 	}
 
 	async function dismissPaywall(retry?: () => void, navigating = false) {
@@ -229,26 +229,21 @@
 		if (accountOpen && !(event.target as HTMLElement).closest('[data-menu-root]')) closeMenus();
 	}
 
-	let playerOpener: string | undefined;
+	let playerOpener = '';
 	let expandedFromOpener = false;
 
-	function focusPlayerOpener(openerId: string | undefined): boolean {
-		const opener = [
-			openerId ? document.getElementById(openerId) : null,
-			document.getElementById('nt-player-expand'),
-			document.getElementById('nt-player-track')
-		].find((link) => link?.getClientRects().length);
-		opener?.focus({ preventScroll: true });
-		return document.activeElement === opener;
+	function focusPlayerOpener(): boolean {
+		for (const id of [playerOpener, 'nt-player-expand', 'nt-player-track']) {
+			const opener = document.getElementById(id);
+			if (!opener?.getClientRects().length) continue;
+			opener.focus({ preventScroll: true });
+			return document.activeElement === opener;
+		}
+		return false;
 	}
 
-	function openNowPlaying(event: MouseEvent): void {
-		if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-		event.preventDefault();
-		const link = event.currentTarget as HTMLElement;
-		playerOpener = link.id || undefined;
-		const lyrics = link.dataset.lyrics === undefined ? {} : { showLyrics: true as const };
-		void goto('/now-playing', { state: { nowPlayingFromMini: true, ...lyrics } });
+	function rememberPlayerOpener(id: string): void {
+		playerOpener = id;
 	}
 
 	afterNavigate((navigation) => {
@@ -258,12 +253,12 @@
 		if (restoreAfterNavigation) {
 			restoreAfterNavigation = false;
 			restoreFocus();
-		} else if (returnToOpener && !focusPlayerOpener(playerOpener)) {
+		} else if (returnToOpener && !focusPlayerOpener()) {
 			focusMain();
 		}
 	});
 
-	let toasts = $state<Toast[]>([]);
+	let toasts = $state.raw<readonly Toast[]>([]);
 	let ToastHost = $state.raw<typeof import('#lib/shell/ToastHost.svelte').default | null>(null);
 	let fallbackUpTo = $state(0);
 	let loadingToast = false;
@@ -299,7 +294,7 @@
 
 	$effect(() => {
 		const offToasts = onToasts((list) => {
-			toasts = [...list];
+			toasts = list;
 		});
 		const offPanel = onRightPanel((panel) => {
 			rightSnippet = panel;
@@ -428,7 +423,7 @@
 	{#if page.route.id === null || !AppPlayer}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
+		<AppPlayer {claimShareEntry} {rememberPlayerOpener} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
 	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">

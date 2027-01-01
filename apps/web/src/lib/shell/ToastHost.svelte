@@ -2,7 +2,7 @@
 	import { dismissToast, type Toast } from '#lib/shell/toasts.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
-	let { toasts, bare = false }: { toasts: Toast[]; bare?: boolean } = $props();
+	let { toasts, bare = false }: { toasts: readonly Toast[]; bare?: boolean } = $props();
 
 	function measureStack(stack: HTMLElement) {
 		const style = document.documentElement.style;

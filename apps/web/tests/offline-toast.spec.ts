@@ -3,6 +3,7 @@ import { installApprovedDesignFixture } from './fixtures/approved-design.js';
 import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 import { visualBinding } from './fixtures/signed-in-visual.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const ASSETS = '**/_app/immutable/**';
 const LOAD_FAILURE = 'We couldn’t open that. Try again, or reload the page.';
@@ -132,11 +133,11 @@ test('first message appears with immutable assets blocked, recovers after assets
 	await page.waitForURL('**/playlist/p1');
 	await expect(page.getByTestId('toast')).toHaveCount(0);
 
-	await page.route('**/v1/me/playlists/run/duplicate', (route) => route.fulfill({
+	await routeOnce(page, '**/v1/me/playlists/run/duplicate', (route) => route.fulfill({
 		status: 409,
 		headers: { 'x-request-id': '0123456789abcdef' },
 		json: { code: 'conflict', message: 'Busy', retryable: false }
-	}), { times: 1 });
+	}));
 	await duplicateRun();
 
 	const withReference = page.getByTestId('toast').filter({ hasText: DUPLICATE_FAILURE });
