@@ -151,7 +151,7 @@ $$;
 
 ALTER FUNCTION mb_pruned.mb_tracks_for_release(uuid) RENAME TO base_tracks_for_release;
 CREATE FUNCTION mb_pruned.mb_tracks_for_release(wanted uuid)
-RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint)
+RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint, title text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT b.* FROM mb_pruned.base_tracks_for_release(wanted) b
@@ -160,7 +160,7 @@ AS $$
         WHERE (d.release_mbid, d.medium_no, d.track_no) = (wanted, b.medium_no, b.track_no)
     )
     UNION ALL
-    SELECT d.recording_mbid, d.medium_no, d.track_no
+    SELECT d.recording_mbid, d.medium_no, d.track_no, d.title
     FROM mb_pruned.delta_track d WHERE d.release_mbid = wanted AND NOT d.deleted
 $$;
 
