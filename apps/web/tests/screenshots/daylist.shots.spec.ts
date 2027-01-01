@@ -403,8 +403,8 @@ for (const label of ['Play next', 'Add to queue', 'Add all to queue', 'Go to son
 		await page.evaluate(() => caches.open('nntune.auth.pending.v1.unlocked.other'));
 		if (late) await slowCaches(page, Infinity);
 		await item.click();
-		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 		await expect(page.getByRole('list', { name: 'Wednesday morning songs' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 		await expect(page.getByRole('menuitem')).toHaveCount(0);
 		await expect(playing(page)).toHaveCount(0);
 		await expect(toasts(page)).toHaveCount(0);
