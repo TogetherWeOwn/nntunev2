@@ -24,8 +24,7 @@ const PICK_CANDIDATES: usize = 300;
 const LINKS_SQL: &str = "SELECT l.link_name, u.url FROM mb_artist_url l \
      JOIN mb_url u ON u.mbid = l.url_mbid WHERE l.artist_mbid = $1::text::uuid \
      ORDER BY l.link_name, u.url LIMIT 100";
-const APPEARS_ON_SQL: &str =
-    "WITH credited AS (SELECT recording_mbid FROM mb_recording_credit \
+const APPEARS_ON_SQL: &str = "WITH credited AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3), \
      editions AS (SELECT DISTINCT t.release_mbid FROM credited c \
        JOIN mb_track t ON t.recording_mbid = c.recording_mbid), \
