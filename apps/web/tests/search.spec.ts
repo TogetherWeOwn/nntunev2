@@ -49,6 +49,36 @@ test('typing in the top bar updates the URL and the whole results page live, in 
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 });
 
+test('a single emoji or decomposed letter shows the typing hint without searching', async ({ page }) => {
+	await installSearchMocks(page);
+	const searches: { path: string; query: string | null }[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (url.pathname === '/v1/search' || url.pathname.startsWith('/v1/search/')) {
+			searches.push({ path: url.pathname, query: url.searchParams.get('q') });
+		}
+	});
+	await page.goto('/search');
+	const main = page.getByRole('main');
+	const hint = 'Keep typing: search needs at least 2 characters.';
+	for (const q of ['🎵', 'e\u0301', '\u1100\u1161', '\u0958']) {
+		await box(page).fill(q);
+		await expect(page).toHaveURL(`/search?${new URLSearchParams({ q })}`);
+		await expect(main.getByRole('status')).toHaveText(hint);
+		await expect(main.getByRole('paragraph').filter({ hasText: hint })).toBeVisible();
+	}
+	expect(searches).toEqual([]);
+
+	const q = 'e\u0301x';
+	await box(page).fill(q);
+	await expect(main.getByRole('status')).toHaveText(`0 results for “${q}”.`);
+	expect(searches).toEqual(expect.arrayContaining([
+		{ path: '/v1/search', query: q },
+		{ path: '/v1/search/playlists', query: q }
+	]));
+	expect(searches).toHaveLength(2);
+});
+
 test('a stale search is cancelled and its late answer never replaces the newer results', async ({ page }) => {
 	await installSearchMocks(page);
 	const cancelled: string[] = [];
