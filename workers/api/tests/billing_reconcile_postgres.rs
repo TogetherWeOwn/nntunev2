@@ -965,6 +965,35 @@ async fn target_fold_before_slot_release_does_not_borrow_live_proof() {
 }
 
 #[tokio::test]
+async fn fresh_equal_end_retry_updates_paid_evidence_without_reopening_a_terminal_target() {
+    for status in ["canceled", "incomplete_expired"] {
+        let mut fx = Fx::new().await;
+        fx.add_user("u1").await;
+        let mut expected = fx.seed_active("u1", "sub_old").await;
+        let mut listing = remote("sub_old", &[invoice("sub_old", 1), invoice("sub_old", 2)]);
+        listing.subscription.status = status.into();
+        let close = fx.fold_target("u1", &listing).await;
+        fx.put("u1", &close).await;
+        expected.status = status.into();
+        assert_eq!(fx.snap("sub_old").await, Some(expected.clone()));
+
+        listing.subscription.status = "active".into();
+        let mut tied = invoice("sub_old", 2);
+        tied.id = "inv_sub_old_z".into();
+        listing.invoices.push(tied);
+        let retry = fx.fold_target("u1", &listing).await;
+        assert_eq!(retry.read_anchor, expected.anchor);
+        assert_eq!(retry.row.status, "active");
+        fx.put("u1", &retry).await;
+        expected.anchor = Some("inv_sub_old_z".into());
+        assert_eq!(fx.snap("sub_old").await, Some(expected));
+        assert_eq!(fx.history_rows("sub_old").await, 3);
+        assert!(fx.live("u1").await.is_none());
+        fx.cleanup().await;
+    }
+}
+
+#[tokio::test]
 async fn terminal_status_survives_either_commit_order_and_allows_replacement() {
     for status in ["canceled", "incomplete_expired"] {
         for terminal_first in [true, false] {
@@ -1007,10 +1036,15 @@ async fn terminal_status_survives_either_commit_order_and_allows_replacement() {
 }
 
 #[tokio::test]
-async fn terminal_after_newer_renewal_closes_playback_and_preserves_coverage() {
+async fn terminal_and_renewal_preserve_coverage_and_close_playback_in_either_order() {
     use nntune_api::{billing, handlers, playback};
 
-    for status in ["canceled", "incomplete_expired"] {
+    for (status, terminal_first) in [
+        ("canceled", true),
+        ("canceled", false),
+        ("incomplete_expired", true),
+        ("incomplete_expired", false),
+    ] {
         let mut fx = Fx::new().await;
         fx.add_user("u1").await;
         let stored = fx.seed_active("u1", "sub_old").await;
@@ -1031,15 +1065,25 @@ async fn terminal_after_newer_renewal_closes_playback_and_preserves_coverage() {
         );
         renewal.subscription.current_period_end = Some(T + 3 * P);
         let fresh = fx.fold_target("u1", &renewal).await;
-        fx.put("u1", &fresh).await;
-        let mut expected = fx.snap("sub_old").await.unwrap();
-        assert_eq!(expected.status, "active");
-        assert_eq!(expected.paid_through, Some(T + 3 * P));
-        assert_eq!(expected.anchor.as_deref(), Some("inv_sub_old_3"));
-
-        fx.put("u1", &terminal).await;
-        expected.status = status.into();
-        assert_eq!(fx.snap("sub_old").await, Some(expected.clone()));
+        assert_eq!(fresh.row.status, "active");
+        let writes = if terminal_first {
+            [&terminal, &fresh]
+        } else {
+            [&fresh, &terminal]
+        };
+        let mut expected = stored;
+        for write in writes {
+            fx.put("u1", write).await;
+            if write.row.status == status {
+                expected.status = status.into();
+            } else {
+                expected.period_end = Some(T + 3 * P);
+                expected.paid_through = Some(T + 3 * P);
+                expected.anchor = Some("inv_sub_old_3".into());
+            }
+            assert_eq!(fx.snap("sub_old").await, Some(expected.clone()));
+        }
+        assert_eq!(fx.history_rows("sub_old").await, 3);
         let live = fx
             .db
             .query_opt(billing::subscription_live_select_statement(), &[&"u1"])
