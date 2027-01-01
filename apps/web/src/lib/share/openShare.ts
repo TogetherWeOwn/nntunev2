@@ -6,12 +6,8 @@ import { pushToast } from '../shell/toasts.js';
 let showing = false;
 let dismissFailure = () => {};
 
-async function loadFailed() {
+function loadFailed() {
 	showing = false;
-	let retried = false;
-	dismissFailure = () => { retried = true; };
-	// A queued message with no host would hide later actions like Undo.
-	if (!await import('../shell/ToastHost.svelte').catch(() => null) || retried) return;
 	dismissFailure = pushToast('We couldn’t open that. Try again, or reload the page.');
 }
 
