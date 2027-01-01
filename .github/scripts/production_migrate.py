@@ -191,7 +191,7 @@ def checked_ledger(root, env, query):
 
 
 def write_ledger(env, path, *, query=psql):
-    """Write what production applied and lacks, for checks/live-base of mausbot-tools. Reads only."""
+    """Write what production applied and lacks, for the local replay. Reads only."""
     _, _, applied, pending = checked_ledger(Path(__file__).resolve().parents[2], env, query)
     ledger = {"applied": [[file, sha] for file, sha, _ in applied], "pending": [file for file, _, _ in pending]}
     Path(path).write_text(json.dumps(ledger), encoding="utf-8")
