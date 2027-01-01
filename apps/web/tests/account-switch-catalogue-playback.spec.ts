@@ -1425,14 +1425,18 @@ test('an account setting: after the cookie alone changed, the earlier listenerâ€
 });
 
 /** Opens Search with a song's menu on Hide, while the three choices are answered as `read` says. */
-async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>, verifySession = false) {
+async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>, verifySession?: 'search' | 'library') {
 	await serve(context, origin);
 	const answers: Parameters<typeof storeChoices>[2] = {}, choices = await storeChoices(context, origin, answers);
+	const libraryHidden = verifySession === 'library'
+		? page.waitForResponse((response) => response.url() === origin + '/v1/me/hidden' && response.ok())
+		: undefined;
 	await signIn(page, origin, 'A');
+	if (libraryHidden) await Promise.all([library(page, true), libraryHidden]);
+	if (verifySession === 'search') await library(page, false);
 	answers.read = read;
-	if (verifySession) await library(page, false);
 	const [named] = await Promise.all([
-		verifySession && page.waitForResponse((response) => response.url().endsWith(SESSION) && response.ok()),
+		verifySession === 'search' && page.waitForResponse((response) => response.url().endsWith(SESSION) && response.ok()),
 		page.goto(origin + openPages.search[0])
 	]);
 	if (named) expect(await named.json()).toMatchObject({ session_binding: binding('A') });
@@ -1441,7 +1445,7 @@ async function openHide(context: BrowserContext, page: Page, origin: string, rea
 }
 
 test(`${HIDE}: a page that loaded none of its choices stores nothing for the next listener after the cookie alone changed`, async ({ context, page, origin }) => {
-	const { own, answers } = await openHide(context, page, origin, async () => 'down', true);
+	const { own, answers } = await openHide(context, page, origin, async () => 'down', 'search');
 	await rows(page).first().click({ button: 'right' });
 	await expect(menuItem(page, HIDE)).toBeVisible();
 	await onlyTheCookie(context, origin);
@@ -1489,11 +1493,12 @@ for (const checked of [true, false]) test(`${HIDE}: pressed after no read had wo
 for (const how of ['is slow', 'failed once'] as const) test(`${HIDE}: stored once for the listener who pressed when the hidden list ${how}`, async ({ context, page, origin }) => {
 	const { promise, resolve } = Promise.withResolvers<void>();
 	let lists = 0;
+	// Exercise a failed list for a listener whose session Library has verified.
 	const { own, refused } = await openHide(context, page, origin, async (path) => {
 		if (path !== '/v1/me/hidden' || lists++) return;
 		if (how === 'failed once') return 'down';
 		await promise;
-	});
+	}, how === 'failed once' ? 'library' : undefined);
 	await expect.poll(() => lists).toBe(1);
 	await pressMenu(page, 0, HIDE);
 	resolve();
