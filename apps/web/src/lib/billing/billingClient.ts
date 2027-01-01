@@ -122,13 +122,15 @@ function isValidPlansPayload(data: unknown): data is { plans: PlanDTO[] } {
 }
 
 const BILLING_REQUEST_TIMEOUT_MS = 30_000;
+type Feedback = 'interactive' | 'silent';
 
 async function requestJson<T>(
 	path: string,
 	label: string,
 	fetchFn: typeof fetch,
 	init: RequestInit = {},
-	owner?: AccountSession
+	owner?: AccountSession,
+	feedback: Feedback = 'interactive'
 ): Promise<{ data: T; status: number }> {
 	const controller = new AbortController();
 	let timedOut = false;
@@ -178,7 +180,7 @@ async function requestJson<T>(
 		assertCurrent();
 		requestId = responseReference(res.headers);
 		if (!res.ok) {
-			const limits = res.status === 402 || res.status === 429
+			const limits = feedback === 'interactive' && (res.status === 402 || res.status === 429)
 				? import('./planLimit.js').catch(() => null) : null;
 			let body: unknown = null;
 			try {
@@ -221,7 +223,7 @@ async function requestJson<T>(
 	} catch (error) {
 		if (error instanceof BillingApiError) {
 			error.requestId = requestId;
-			if (error.status >= 500) showRequestReference(requestId);
+			if (feedback === 'interactive' && error.status >= 500) showRequestReference(requestId);
 		}
 		throw error;
 	} finally {
@@ -245,8 +247,12 @@ export async function fetchUsage(
 	return data;
 }
 
-export async function fetchSubscription(fetchFn: typeof fetch = fetch, owner?: AccountSession): Promise<SubscriptionDTO> {
-	const { data } = await requestJson<unknown>('/v1/me/subscription', 'Load subscription', fetchFn, {}, owner);
+export async function fetchSubscription(
+	fetchFn: typeof fetch = fetch,
+	owner?: AccountSession,
+	feedback?: Feedback
+): Promise<SubscriptionDTO> {
+	const { data } = await requestJson<unknown>('/v1/me/subscription', 'Load subscription', fetchFn, {}, owner, feedback);
 	if (!isValidSubscriptionPayload(data)) throw new Error('Invalid subscription payload');
 	return data;
 }
