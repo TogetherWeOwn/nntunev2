@@ -32,7 +32,7 @@ const AUTH_FENCE_ALLOWED = new Set([
 // These stores coordinate in-flight writes, sign-out and recovery across tabs.
 // Only their existing fence operations belong here. Pages load through the listener.
 const SESSION_OPERATIONS = new Map<string, readonly string[]>([
-	['/src/lib/interactions/opened-by.ts', ['captureAuthFence', 'currentListener', 'signInSettled']],
+	['/src/lib/interactions/opened-by.ts', ['captureAuthFence', 'currentListener', 'heldAccountSession', 'signInSettled']],
 	['/src/lib/leave-guard.ts', ['heldAccountSession']],
 	['/src/lib/library/member-playlists.svelte.ts', ['AUTH_LOCK', 'heldAccountSession', 'observeAccountSession', 'signInSettled', 'subscribeAuthFenceInvalidation']],
 	['/src/lib/library/playlist-menu.ts', ['heldAccountSession']],

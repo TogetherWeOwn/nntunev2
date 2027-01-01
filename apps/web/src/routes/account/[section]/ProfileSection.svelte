@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { ApiError, GENDERS, type Gender } from '#lib/api/client.js';
+	import { ApiError, GENDERS, needsReload, type Gender } from '#lib/api/client.js';
 	import { listener } from '#lib/listener/index.svelte.js';
 	import { countryOptions } from '#lib/settings/countries.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
@@ -17,7 +17,7 @@
 	let saving = $state(false);
 	let saved = $state(false);
 	let edited = false;
-	let failure = $state<{ reference?: string } | null>(null);
+	let failure = $state<{ reference?: string; reload: boolean } | null>(null);
 	const today = new Date().toISOString().slice(0, 10);
 
 	onMount(() => {
@@ -55,7 +55,7 @@
 			saved = true;
 			edited = false;
 		} catch (cause) {
-			failure = { reference: cause instanceof ApiError ? cause.requestId : undefined };
+			failure = { reload: needsReload(cause), reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			saving = false;
 		}
@@ -89,15 +89,15 @@
 			<button class="nt-button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
 			<span role="status">{saved ? 'Saved.' : ''}</span>
 		</div>
-		{#if failure}
-			<p role="alert">We couldn’t save your profile. Check the details and try again.
-				{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</p>
-		{/if}
 	</form>
-{:else if settled}
+{:else if settled && !failure}
 	<p role="alert">We couldn’t load your profile. Reload the page to try again, or <a href="/login">sign in</a>.</p>
-{:else}
+{:else if !settled}
 	<p role="status">Loading your profile…</p>
+{/if}
+{#if failure}
+	<p role="alert">We couldn’t save your profile. {failure.reload ? 'Reload this page' : 'Check the details'} and try again.
+		{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</p>
 {/if}
 
 <style>

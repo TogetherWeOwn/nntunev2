@@ -1200,6 +1200,8 @@ async function openMarked(context: BrowserContext, page: Page, origin: string, i
 	const item = menuItem(page, items.at(-1)!);
 	await expect(item).toBeVisible();
 	await page.waitForTimeout(500);
+	// Leave the earlier reads pending, but let the press check the newly settled session.
+	await context.unroute('**/v1/me/likes/session');
 	return { item, all: () => [...sent, ...made] };
 }
 for (const [name, items] of Object.entries(marked)) {
@@ -1218,7 +1220,12 @@ for (const [name, items] of Object.entries(marked)) {
 
 	test(`${name}, after a sign-in that storage refused, works on the first press when nobody else signs in`, async ({ context, page, origin }) => {
 		const { item, all } = await openMarked(context, page, origin, items);
-		await item.click();
+		const [write] = await Promise.all([
+			name !== 'New playlist' && page.waitForRequest((request) =>
+				request.method() === 'PUT' && /^\/v1\/me\/(hidden\/|taste-exclusions$)/.test(new URL(request.url()).pathname)),
+			item.click()
+		]);
+		if (write) expect(await write.headerValue('x-nntune-session-binding')).toBe(binding('A'));
 		await expect.poll(all).toEqual([expect.stringMatching(/^A /)]);
 	});
 }
@@ -1339,7 +1346,7 @@ for (const marked of [false, true]) test(`an album save that waited is stored on
  * The API with what it stores of each listener's own choices. An answer names its sign-in, and a change that names another one is refused.
  * While it is `down` no read works, and one from `before` the names neither gives nor asks for any.
  */
-async function storeChoices(context: BrowserContext, origin: string) {
+async function storeChoices(context: BrowserContext, origin: string, answers: { read?: (path: string) => Promise<'down' | 'unnamed' | void> } = {}) {
 	const nothing = () => ({ hidden: [] as string[], taste: [] as string[], mono: false, country: null as string | null });
 	const own = { A: nothing(), B: nothing() }, api = { down: false, before: false, lists: 0 };
 	let refused = 0;
@@ -1347,7 +1354,9 @@ async function storeChoices(context: BrowserContext, origin: string) {
 		const request = route.request(), { pathname } = new URL(request.url()), method = request.method();
 		const who = /sid=([AB])/.exec(await request.headerValue('cookie') ?? '')?.[1] as Who | undefined;
 		if (!who) return route.fallback();
-		const mine = own[who], name = api.before ? {} : { session_binding: binding(who) };
+		const how = method === 'GET' ? await answers.read?.(pathname) : undefined;
+		if (how === 'down') return route.fulfill({ status: 503, json: { code: 'unavailable', message: 'x', retryable: true } });
+		const mine = own[who], name = api.before || how === 'unnamed' ? {} : { session_binding: binding(who) };
 		const settings = () => ({ show_unavailable: true, mono_audio: mine.mono, country: mine.country, ...name });
 		if (method === 'GET') {
 			if (api.down) return route.fulfill({ status: 503, json: { error: 'unavailable' } });
@@ -1415,6 +1424,38 @@ test('an account setting: after the cookie alone changed, the earlier listener�
 	expect(refused()).toBe(1);
 });
 
+/** Opens Search with a song's menu on Hide, while the three choices are answered as `read` says. */
+async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>, verifySession = false) {
+	await serve(context, origin);
+	const answers: Parameters<typeof storeChoices>[2] = {}, choices = await storeChoices(context, origin, answers);
+	await signIn(page, origin, 'A');
+	answers.read = read;
+	if (verifySession) await library(page, false);
+	const [named] = await Promise.all([
+		verifySession && page.waitForResponse((response) => response.url().endsWith(SESSION) && response.ok()),
+		page.goto(origin + openPages.search[0])
+	]);
+	if (named) expect(await named.json()).toMatchObject({ session_binding: binding('A') });
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	return { ...choices, answers };
+}
+
+test(`${HIDE}: a page that loaded none of its choices stores nothing for the next listener after the cookie alone changed`, async ({ context, page, origin }) => {
+	const { own, answers } = await openHide(context, page, origin, async () => 'down', true);
+	await rows(page).first().click({ button: 'right' });
+	await expect(menuItem(page, HIDE)).toBeVisible();
+	await onlyTheCookie(context, origin);
+	answers.read = undefined;
+	const [write] = await Promise.all([
+		page.waitForRequest((request) => request.method() === 'PUT' && request.url().includes('/v1/me/hidden/tracks/')),
+		menuItem(page, HIDE).click()
+	]);
+	expect(await write.headerValue('x-nntune-session-binding')).toBe(binding('A'));
+	await expect(page.getByText('We couldn’t do that. Try again.')).toBeVisible();
+	await expect(rows(page).first()).toContainText('B Search Song 1');
+	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);
+});
+
 /** Whether the browser has checked whose its library data is. Without that, as before the first check of a sign-in, a page has no name at all while no read works. */
 const library = (page: Page, checked: boolean) => checked ? page.waitForFunction(() => !!localStorage.getItem('nntune.library.owner.v1')) : page.addInitScript(() => {
 	const get = Storage.prototype.getItem;
@@ -1426,6 +1467,7 @@ for (const checked of [true, false]) test(`${HIDE}: pressed after no read had wo
 	const { own, api, refused } = await storeChoices(context, origin);
 	await signIn(page, origin, 'A');
 	await library(page, checked);
+	await context.route('**/v1/me/likes/session', (route) => api.down ? route.fulfill({ status: 503, json: {} }) : route.fallback());
 	api.down = true;
 	await page.goto(origin + openPages.search[0]);
 	await expect(rows(page).first()).toContainText('A Search Song 1');
@@ -1434,7 +1476,7 @@ for (const checked of [true, false]) test(`${HIDE}: pressed after no read had wo
 	await onlyTheCookie(context, origin);
 	await pressMenu(page, 0, HIDE);
 	await expect.poll(refused).toBe(1);
-	await expect(page.getByText(/Try again\./)).toBeVisible();
+	await expect(page.getByText(checked ? 'We couldn’t do that. Try again.' : 'We couldn’t do that. Reload this page and try again.')).toBeVisible();
 	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);
 	// Without any name before the press, the page cannot tell that somebody else is there.
 	if (!checked) return;
@@ -1442,6 +1484,37 @@ for (const checked of [true, false]) test(`${HIDE}: pressed after no read had wo
 	await pressMenu(page, 0, HIDE);
 	await expect.poll(() => own.B.hidden).toEqual([twoSongs('B', 'Search')[0]!.mbid]);
 	expect(own.A.hidden).toEqual([]);
+});
+
+for (const how of ['is slow', 'failed once'] as const) test(`${HIDE}: stored once for the listener who pressed when the hidden list ${how}`, async ({ context, page, origin }) => {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	let lists = 0;
+	const { own, refused } = await openHide(context, page, origin, async (path) => {
+		if (path !== '/v1/me/hidden' || lists++) return;
+		if (how === 'failed once') return 'down';
+		await promise;
+	});
+	await expect.poll(() => lists).toBe(1);
+	await pressMenu(page, 0, HIDE);
+	resolve();
+	await expect.poll(() => own.A.hidden).toEqual([twoSongs('A', 'Search')[0]!.mbid]);
+	await expect(page.getByText(/again\./)).toHaveCount(0);
+	expect([own.A.hidden.length, own.B.hidden, refused()]).toEqual([1, [], 0]);
+});
+
+test(`${HIDE}: a page whose answers named no sign-in tells the listener to reload it, and works after that`, async ({ context, page, origin }) => {
+	const { own, refused, answers } = await openHide(context, page, origin, async () => 'unnamed');
+	await library(page, false);
+	await context.route('**/v1/me/likes/session', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'x', retryable: true } }));
+	await page.reload();
+	await expect(rows(page).first()).toContainText('A Search Song 1');
+	await pressMenu(page, 0, HIDE);
+	await expect(page.getByText('We couldn’t do that. Reload this page and try again.')).toBeVisible();
+	expect([own.A.hidden, own.B.hidden, refused()]).toEqual([[], [], 1]);
+	answers.read = undefined;
+	await page.reload();
+	await pressMenu(page, 0, HIDE);
+	await expect.poll(() => own.A.hidden).toEqual([twoSongs('A', 'Search')[0]!.mbid]);
 });
 
 test('a song that was hidden stays shown after Hide and Show pressed quickly while the hidden list had not worked, also once it has', async ({ context, page, origin }) => {
