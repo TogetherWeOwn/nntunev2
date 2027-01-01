@@ -47,25 +47,30 @@ fn idempotency_key_binds_user_track_and_play() {
 
 #[test]
 fn idempotency_key_rejects_empty_delimiter_and_nul_fields() {
-    for (user, track, play_id) in [
-        ("", "track-9", "play-7"),
-        ("user-1", "", "play-7"),
-        ("user-1", "track-9", ""),
-        ("a:b", "c", "d"),
-        ("a", "b:c", "d"),
-        ("user-1", "track-9", "play:7"),
-        ("user\0", "track-9", "play-7"),
-        ("user-1", "track\09", "play-7"),
-        ("user-1", "track-9", "play\0"),
+    let key = derive_play_idempotency_key("user-1", "track-9", "play-7").unwrap();
+    assert_eq!(key, "play:user-1:track-9:play-7");
+    assert_eq!(play("user-1", "track-9", "play-7", 1).idempotency_key, key);
+
+    for (user, track, play_id, field) in [
+        ("", "track-9", "play-7", "user id"),
+        ("user-1", "", "play-7", "track id"),
+        ("user-1", "track-9", "", "play id"),
+        ("a:b", "c", "d", "user id"),
+        ("a", "b:c", "d", "track id"),
+        ("user-1", "track-9", "play:7", "play id"),
+        ("user\0", "track-9", "play-7", "user id"),
+        ("user-1", "track\09", "play-7", "track id"),
+        ("user-1", "track-9", "play\0", "play id"),
     ] {
-        assert!(
-            derive_play_idempotency_key(user, track, play_id).is_err(),
-            "({user:?}, {track:?}, {play_id:?}) must be rejected"
-        );
-        assert!(
-            CompletePlay::new(user, track, play_id, 1).is_err(),
-            "CompletePlay::new must reject the same inputs"
-        );
+        for error in [
+            derive_play_idempotency_key(user, track, play_id).unwrap_err(),
+            CompletePlay::new(user, track, play_id, 1).unwrap_err(),
+        ] {
+            assert!(
+                error.starts_with(field),
+                "({user:?}, {track:?}, {play_id:?}) expected {field} error, got {error:?}"
+            );
+        }
     }
 }
 

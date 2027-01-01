@@ -77,6 +77,10 @@ pub async fn complete_active(
     .await
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker completion entrypoint accepts explicit DB, auth, receipt, storage and publish callbacks"
+)]
 pub(crate) async fn complete_and_publish(
     writer: &mut Client,
     auth: Authorization<'_>,
@@ -174,6 +178,9 @@ pub(crate) async fn complete_and_publish(
             )
             .await
             .map_err(readback_error)?;
+        if ingest_session_complete::already_stored(writer, intent).await? {
+            return Err(Publish(Refused));
+        }
         let candidate = store_candidate(
             writer,
             auth,

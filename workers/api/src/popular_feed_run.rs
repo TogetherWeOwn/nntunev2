@@ -13,7 +13,10 @@ pub const CAP_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 pub const RUN_LEASE_SECS: i64 = 30 * 60;
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait RunLock {
     async fn acquire(&self, holder: &str, now: i64, until: i64) -> Result<bool, StoreError>;
     async fn release(&self, holder: &str) -> Result<(), StoreError>;

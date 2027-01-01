@@ -10,23 +10,31 @@
 	import { saved } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
-	import { requestLibraryHref } from '../trackRequests.js';
+	import { requestAlbumHref } from '../trackRequests.js';
 	import { loadSeenAt, loadSeenReleases, rememberReleases, saveSeenAt, saveSeenReleases, unreadCount, unreadReleases } from './whats-new.js';
 
 	let releases = $state.raw<CatalogueRelease[] | null>(null);
 	let ready = $state.raw<TrackRequest[] | null>(null);
-	let seenAt = $state<number | null>(null);
-	let seenReleases = $state.raw<string[] | null>(null);
-	let since = $state<{ at: number | null; releases: string[] | null } | null>(null);
+	let seenAt = $state<number | null | undefined>(null);
+	let seenReleases = $state.raw<string[] | null | undefined>(null);
+	let firstAt = $state<number | null>(null);
+	let firstReleases = $state.raw<string[] | null>(null);
+	const history = $derived({ at: seenAt ?? firstAt, releases: seenReleases ?? firstReleases });
+	let since = $state.raw<typeof history | null>(null);
 	let loaded = $state(false);
 	let open = false;
 	let requestsPending = false;
 	const id = $props.id();
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => { abort?.abort(); releases = ready = seenAt = seenReleases = since = null; loaded = false; });
+	const account = observeAccountSession(() => {
+		abort?.abort();
+		releases = ready = since = null;
+		seenAt = seenReleases = firstAt = firstReleases = null;
+		loaded = false;
+	});
 
 	const requestTime = (row: TrackRequest) => (row.resolved_at ?? 0) * 1000;
-	const unread = $derived(unreadReleases((releases ?? []).map((row) => row.mbid), seenReleases) + unreadCount((ready ?? []).map(requestTime), seenAt));
+	const unread = $derived(unreadReleases((releases ?? []).map((row) => row.mbid), history.releases) + unreadCount((ready ?? []).map(requestTime), history.at));
 	const freshRelease = (release: CatalogueRelease) => since?.releases != null && !since.releases.includes(release.mbid);
 	const freshRequest = (row: TrackRequest) => since?.at != null && requestTime(row) > since.at;
 	const following = $derived(saved.list('artist').length > 0);
@@ -36,7 +44,7 @@
 			const binding = await api.readSessionBinding(signal);
 			const summary = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner, binding } }).readTrackRequests(signal);
 			if (summary.binding !== binding) return null;
-			return summary.requests.filter((row) => row.status === 'fulfilled').sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
+			return summary.requests.filter((row) => row.status === 'fulfilled' && (!row.progress || row.progress === 'ready')).sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
 		} catch (cause) {
 			return cause instanceof ApiError && cause.status === 404 ? [] : null;
 		}
@@ -70,15 +78,22 @@
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
-		if (seenAt === null) saveSeenAt(session, (seenAt = Date.now()));
-		if (seenReleases === null && releases) saveSeenReleases(session, (seenReleases = rememberReleases(null, releases.map((row) => row.mbid))));
+		// Keep the first feed in memory until storage confirms there's no saved history.
+		if (seenAt == null) {
+			firstAt ??= Date.now();
+			if (seenAt === null) saveSeenAt(session, (seenAt = firstAt));
+		}
+		if (seenReleases == null && releases) {
+			firstReleases ??= rememberReleases(null, releases.map((row) => row.mbid));
+			if (seenReleases === null) saveSeenReleases(session, (seenReleases = firstReleases));
+		}
 		if (open) markSeen();
 	}
 
 	function markSeen() {
 		const session = browserStorage('session');
 		saveSeenAt(session, (seenAt = Date.now()));
-		if (releases) saveSeenReleases(session, (seenReleases = rememberReleases(seenReleases, releases.map((row) => row.mbid))));
+		if (releases) saveSeenReleases(session, (seenReleases = rememberReleases(history.releases, releases.map((row) => row.mbid))));
 	}
 
 	async function toggled(event: ToggleEvent) {
@@ -87,14 +102,14 @@
 		try {
 			await ensureLibraryScope();
 		} catch {
-			loaded = true;
+			if (open) loaded = true;
 			return;
 		}
 		if (!open) return;
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
-		since = { at: seenAt, releases: seenReleases };
+		since = history;
 		markSeen();
 		void refresh(true);
 	}
@@ -145,7 +160,7 @@
 			<ul>
 				{#each ready as row (row.id)}
 					<li>
-						<a href={requestLibraryHref(row) ?? '/requests'}>
+						<a href={requestAlbumHref(row) ?? '/requests'}>
 							<Artwork src={row.kind === 'release' ? artUrl('release', row.mbid, 250) : null} sizes="2.5rem" alt="" class="thumb" />
 							<span class="text"><strong>{row.title}</strong><small>{row.artist_name ?? 'Ready to play'}</small></span>
 							{#if freshRequest(row)}<span class="new">New</span>{/if}

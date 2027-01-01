@@ -9,12 +9,14 @@
 
 	async function copy() {
 		let message: string;
+		const copied = reference;
 		try {
-			await navigator.clipboard.writeText(reference);
+			await navigator.clipboard.writeText(copied);
 			message = 'Copied';
 		} catch {
 			message = 'Copy failed';
 		}
+		if (copied !== reference) return;
 		clearTimeout(timer);
 		feedback = message === lastMessage ? message + '\u00a0' : message;
 		lastMessage = feedback;

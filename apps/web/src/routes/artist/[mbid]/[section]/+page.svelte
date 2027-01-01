@@ -23,7 +23,7 @@
 		view = { kind: 'loading' };
 		const abort = new AbortController();
 		readArtistSection(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, section, abort.signal).then(
-			(loaded) => (view = { kind: 'ready', section: loaded }),
+			(loaded) => { if (!abort.signal.aborted) view = { kind: 'ready', section: loaded }; },
 			(cause) => {
 				if (abort.signal.aborted) return;
 				view = cause instanceof ApiError && cause.status === 404 ? { kind: 'missing' }
@@ -65,7 +65,7 @@
 		<p class="note" role="status">Loading…</p>
 	{:else if view.kind === 'error'}
 		<h1>Couldn’t load {heading}</h1>
-		<p class="note" role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
+		<p class="note" role="alert">Something went wrong. {#if view.reference}<ErrorReference reference={view.reference} />{/if}</p>
 		<button type="button" onclick={() => attempt++}>Try again</button>
 	{:else}
 		<h1>Artist not found</h1>

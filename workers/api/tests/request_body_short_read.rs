@@ -17,7 +17,7 @@ use nntune_api::worker_entry::{
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = std::task::Waker::noop();
     let mut context = TaskContext::from_waker(waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     for _ in 0..10_000 {
         if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
             return value;
@@ -61,4 +61,15 @@ fn declared_length_with_short_prefix_is_transport_failure() {
         CollectedBody::TransportFailure,
         "a stream ending short of the declared length drops the prefix whole"
     );
+
+    for (declared, expected) in [
+        (1, CollectedBody::TransportFailure),
+        (0, CollectedBody::Complete(Vec::new())),
+    ] {
+        assert_eq!(
+            collect(Some(declared), FakeStream::of_chunks(vec![])),
+            expected,
+            "stream ended before the first chunk with Content-Length {declared}"
+        );
+    }
 }

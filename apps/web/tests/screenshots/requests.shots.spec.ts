@@ -42,7 +42,7 @@ test('search, open a release and request a missing track', async ({ page, origin
 	const table = page.getByRole('table', { name: 'Your track requests' });
 	const rows = table.locator('tbody').getByRole('row');
 	await expect(rows).toHaveCount(6);
-	await expect(rows.filter({ hasText: 'Velvet Static' }).getByRole('link', { name: 'Velvet Static' })).toHaveAttribute('href', '/library?album=Velvet+Static');
+	await expect(rows.filter({ hasText: 'Velvet Static' }).getByRole('link', { name: 'Velvet Static' })).toHaveAttribute('href', `/album/${myRequests[2]!.mbid}`);
 	await expect(rows.filter({ hasText: 'Glass Harbor' })).toContainText('Fetching');
 	await expect(table.getByRole('button', { name: 'Retry Night Train to Bergen' })).toBeVisible();
 	const { violations } = await new AxeBuilder({ page }).analyze();

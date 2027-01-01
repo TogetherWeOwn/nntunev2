@@ -132,7 +132,7 @@ fn radio_plays_what_the_member_can_play_in_a_fixed_order() {
     // Everything the mirror gave was cached, once per request.
     assert_eq!(h.store.radio_stored.borrow()[0].len(), 4);
     // The playable check got the shortlist, never the whole set.
-    let mut checked = h.store.playable_reads.borrow()[0].clone().unwrap();
+    let mut checked = h.store.playable_reads.borrow()[0].clone();
     checked.sort();
     assert_eq!(checked, recordings);
     // The same seeds and playable set give the same answer, and a short limit cuts it.
@@ -258,7 +258,7 @@ fn radio_checks_playability_of_a_bounded_shortlist() {
     // One check of at most 300 songs, though 1000 were ranked.
     let asked = h.store.playable_reads.borrow();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].as_ref().map(Vec::len), Some(300));
+    assert_eq!(asked[0].len(), 300);
     // The mirror was asked for the first 60 songs not cached, and no more.
     let asked_ids = h.store.radio_asked.borrow()[0].1.clone();
     assert_eq!(asked_ids.len(), 60);

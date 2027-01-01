@@ -5,12 +5,13 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
-	import { readAlbum } from '#lib/catalogue/client.js';
+	import { readAlbum, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import NewReleaseCard from '#lib/catalogue/NewReleaseCard.svelte';
 	import { readNewReleases, type CatalogueRelease, type NewReleasesQuery } from '#lib/catalogue/new-releases.js';
-	import { playTracks } from '#lib/catalogue/play.js';
+	import { playAll } from '#lib/catalogue/play.js';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
+	import { claimPlay } from '#lib/latest.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
@@ -31,7 +32,6 @@
 	let attempt = $state(0);
 	let notice = $state('');
 	let abort: AbortController | undefined;
-	let playing = 0;
 	const account = observeAccountSession(() => { abort?.abort(); releases = []; cursor = null; phase = 'sign-in'; });
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
@@ -86,18 +86,20 @@
 
 	async function play(release: CatalogueRelease) {
 		notice = '';
-		const latest = ++playing;
+		const isLatest = claimPlay();
+		let tracks: CatalogueTrack[];
 		const api = await client();
 		const signal = abort?.signal;
 		try {
 			if (!api || !signal) throw new Error('No session');
-			const { tracks } = await readAlbum(api, release.mbid, signal, true);
-			if (latest !== playing) return;
+			tracks = (await readAlbum(api, release.mbid, signal, true)).tracks as CatalogueTrack[];
 			if (!tracks.length) throw new Error('Nothing to play');
-			await playTracks(player, tracks, 0);
 		} catch {
-			if (latest === playing && !signal?.aborted) notice = `Couldn’t play ${release.title}. Try again.`;
+			if (isLatest() && !signal?.aborted) notice = `Couldn’t play ${release.title}. Try again.`;
+			return;
 		}
+		// Play here does not follow Allow explicit content.
+		if (isLatest()) await playAll(player, tracks, undefined, undefined, isLatest);
 	}
 </script>
 
@@ -124,7 +126,7 @@
 		<p>Sign in to see new releases. <a href="/login">Sign in</a></p>
 	{:else if phase === 'error' && !releases.length}
 		<div role="alert" class="notice">
-			<p>New releases aren’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p>New releases aren’t available right now. {#if reference}<ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
 	{:else if phase === 'loading'}
@@ -134,7 +136,7 @@
 			{#each releases as release (release.mbid)}<NewReleaseCard {release} onplay={play} />{/each}
 		</div>
 		{#if phase === 'error'}
-			<p role="alert" class="notice">Couldn’t load more.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p role="alert" class="notice">Couldn’t load more. {#if reference}<ErrorReference {reference} />{/if}</p>
 		{/if}
 		{#if cursor}{@render showMore()}{/if}
 	{:else if cursor}

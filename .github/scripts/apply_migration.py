@@ -194,7 +194,7 @@ def sql_statements(text):
     return statements
 
 
-def transaction_body(body):
+def transaction_body(body: str) -> str:
     statements = sql_statements(body)
     if not statements:
         raise ApplyError("migration has no SQL statements")

@@ -30,7 +30,7 @@ AUTH = {
         "DELETE": "",
     },
     "magic_link_tokens": {
-        "SELECT INSERT": "token_hash user_id email issued_at expires_at used",
+        "SELECT INSERT": "token_hash user_id email issued_at expires_at used return_path",
         "UPDATE": "used",
         "DELETE": "",
     },

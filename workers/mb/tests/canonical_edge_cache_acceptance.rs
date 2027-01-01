@@ -80,7 +80,7 @@ fn serve_keys_its_put_through_the_canonical_url() {
 fn block_on<F: Future>(future: F) -> F::Output {
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     for _ in 0..100 {
         if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
             return value;

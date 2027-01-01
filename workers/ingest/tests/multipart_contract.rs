@@ -19,27 +19,31 @@ struct FakeS3(Vec<u8>);
 
 impl FakeS3 {
     fn fixture(len: usize) -> (Self, Plan<'static>, Vec<UploadPart<'static>>) {
-        let mut sealer = OriginSealer::new(len as u64).unwrap();
-        let plan = Plan::new(TARGET, sealer.header(), len as u64).unwrap();
+        let mut sealer = OriginSealer::new(len as u64).expect("test fixture");
+        let plan = Plan::new(TARGET, sealer.header(), len as u64).expect("test fixture");
         let mut wire = sealer.header().to_bytes().to_vec();
         let mut partition = plan.partition();
         let mut parts = Vec::new();
         for plain in vec![0x42; len].chunks(PLAIN_CHUNK_SIZE as usize) {
-            let mut chunk = sealer.seal_chunk(plain).unwrap();
+            let mut chunk = sealer.seal_chunk(plain).expect("test fixture");
             wire.extend_from_slice(&chunk.bytes);
             chunk.digest = [0; 32];
-            parts.extend(partition.push(&chunk).unwrap());
+            parts.extend(partition.push(&chunk).expect("test fixture"));
         }
-        parts.extend(partition.finish().unwrap());
+        parts.extend(partition.finish().expect("test fixture"));
         (Self(wire), plan, parts)
     }
 
     fn upload<'a>(&self, part: &UploadPart<'a>, number: u32) -> UploadedPart<'a> {
-        let expected = self.0.chunks(PART_BYTES).nth(number as usize - 1).unwrap();
+        let expected = self
+            .0
+            .chunks(PART_BYTES)
+            .nth(number as usize - 1)
+            .expect("test fixture");
         let digest = STANDARD.encode(Sha256::digest(expected));
         assert!(part.request() == (TARGET, number, expected, digest.as_str()));
         part.verify_reply(format!("\"opaque-{number}\""), &digest)
-            .unwrap()
+            .expect("test fixture")
     }
 
     fn complete(&self, request: &Completion<'_>, prefixed: bool) -> String {

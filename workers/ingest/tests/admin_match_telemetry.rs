@@ -64,7 +64,7 @@ fn assert_bounded(
     reason: Option<&str>,
     level: &str,
 ) {
-    let counter = serde_json::to_value(matcher_counter(res)).unwrap();
+    let counter = serde_json::to_value(matcher_counter(res)).expect("test fixture");
     let labels = reason.map_or_else(
         || json!({"outcome": outcome}),
         |r| json!({"outcome": outcome, "reason": r}),
@@ -84,12 +84,12 @@ fn assert_bounded(
         (None, None, None, BUILD_SHA_UNKNOWN),
     ] {
         let line = matcher_diagnostic(res, in_t, in_s, TS)
-            .unwrap()
+            .expect("test fixture")
             .to_json_line();
         assert!(!line.contains('\n'));
         assert_clean(&line);
-        let got: Value = serde_json::from_str(&line).unwrap();
-        let tid = got["trace_id"].as_str().unwrap().to_owned();
+        let got: Value = serde_json::from_str(&line).expect("test fixture");
+        let tid = got["trace_id"].as_str().expect("test fixture").to_owned();
         assert!(
             is_valid_trace_id(&tid)
                 && want_t.map_or_else(|| in_t != Some(tid.as_str()), |t| tid == t)
@@ -99,8 +99,8 @@ fn assert_bounded(
             got,
             json!({"ts": "2026-10-15T20:00:00.123Z", "level": level, "worker": "ingest", "trace_id": tid, "event": "ingest.admin_match.attempted", "fields": want_fields})
         );
-        for (k, v) in got["fields"].as_object().unwrap() {
-            let s = v.as_str().unwrap();
+        for (k, v) in got["fields"].as_object().expect("test fixture") {
+            let s = v.as_str().expect("test fixture");
             assert!(!is_banned_field_key(k) && !looks_like_secret_value(s));
             assert!(
                 !looks_like_email_value(s)

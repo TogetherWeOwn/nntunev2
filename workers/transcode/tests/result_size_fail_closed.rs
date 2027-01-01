@@ -14,9 +14,9 @@ fn request() -> nntune_transcode::contract::TranscodeRequest {
             "scratch_prefix": format!("ingest-scratch/{JOB}/r1/"),
             "staging_id": HEX64,
         }))
-        .unwrap(),
+        .expect("request JSON serializes"),
     )
-    .unwrap()
+    .expect("fixture request parses")
 }
 
 #[test]

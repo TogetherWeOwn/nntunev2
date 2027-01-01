@@ -1,10 +1,8 @@
-use std::sync::OnceLock;
-
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error};
 
 use crate::{
-    catalogue::{is_catalogue_mbid, with_artist_join, ART_PLACEHOLDER},
+    catalogue::{is_catalogue_mbid, recording_artist_join, ART_PLACEHOLDER},
     postgres::PgQuery,
 };
 
@@ -79,15 +77,14 @@ const ALBUM_SQL: &str = "SELECT g.name AS title, a.name AS artist, NULL::text AS
        $1::text::uuid)";
 
 fn track_sql() -> &'static str {
-    static SQL: OnceLock<String> = OnceLock::new();
-    with_artist_join(
-        &SQL,
+    concat!(
         "SELECT rec.title, a.name AS artist, r.title AS album, r.year, r.mbid::text AS art \
          FROM mb_recording rec LEFT JOIN LATERAL (SELECT r1.mbid, r1.title, r1.year, r1.artist_mbid \
          FROM mb_track t JOIN mb_release r1 ON r1.mbid = t.release_mbid \
          WHERE t.recording_mbid = rec.mbid ORDER BY r1.year ASC NULLS LAST, r1.mbid ASC LIMIT 1) r \
          ON true",
-        "WHERE rec.mbid = $1::text::uuid",
+        recording_artist_join!(),
+        "WHERE rec.mbid = $1::text::uuid"
     )
 }
 

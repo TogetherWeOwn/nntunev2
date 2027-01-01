@@ -33,7 +33,7 @@ pub(super) async fn exercise(
         include_str!("../fixtures/catalogue_source_schema.sql"),
         include_str!("../fixtures/catalogue_publication.sql")
     );
-    db.batch_execute(schema).await.unwrap();
+    db.batch_execute(schema).await.expect("test fixture");
 
     let [root, environment, library, _, _, configuration] = first.context.identities;
     let old = PublishedObject {
@@ -57,7 +57,7 @@ pub(super) async fn exercise(
             key,
             S3Binding::VersionId("new-media-pin".into()),
         )
-        .unwrap();
+        .expect("test fixture");
         let intent = CandidateIntent {
             identities: [environment, library, object, generation, configuration],
             map_id,
@@ -94,7 +94,7 @@ pub(super) async fn exercise(
     let object = new.intent.identities[2];
     let next_match = occurrence("catalogue-new", object, 1);
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     let bad_pin = PublishedObject {
         page_versions: &["stale-page-version"],
         ..old
@@ -122,10 +122,14 @@ pub(super) async fn exercise(
         "UPDATE public.users SET deleting_at = clock_timestamp() WHERE id = 'catalogue-owner'",
     )
     .await
-    .unwrap();
+    .expect("test fixture");
     refuse(&mut tx, &first_match, &old).await;
-    assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    tx.rollback().await.unwrap();
+    assert!(tx
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
+    tx.rollback().await.expect("test fixture");
 
     let stored_order = PublishedObject {
         intent: &CandidateIntent {
@@ -140,42 +144,64 @@ pub(super) async fn exercise(
         ..stored_order
     };
     let paged_match = occurrence("catalogue-new", paged.intent.identities[2], 1);
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     tx.batch_execute(include_str!("../fixtures/catalogue_two_pages.sql"))
         .await
-        .unwrap();
+        .expect("test fixture");
     refuse(&mut tx, &paged_match, &reversed_order).await;
-    assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    stage(&mut tx, &paged_match, &stored_order).await.unwrap();
-    let staged = tx.query_one(ROWS, &[&RELEASE]).await.unwrap();
+    assert!(tx
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
+    stage(&mut tx, &paged_match, &stored_order)
+        .await
+        .expect("test fixture");
+    let staged = tx.query_one(ROWS, &[&RELEASE]).await.expect("test fixture");
     assert_eq!(staged.get::<_, &str>(1), "catalogue-new");
-    tx.rollback().await.unwrap();
+    tx.rollback().await.expect("test fixture");
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     tx.batch_execute("ALTER TABLE public.catalogue_s3_sources ADD CHECK (accepted_seq < 0)")
         .await
-        .unwrap();
+        .expect("test fixture");
     assert_eq!(stage(&mut tx, &first_match, &old).await, Err(Indeterminate));
-    assert!(tx.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
-    tx.rollback().await.unwrap();
+    assert!(tx
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
+    tx.rollback().await.expect("test fixture");
 
-    let mut tx = writer.transaction().await.unwrap();
-    stage(&mut tx, &first_match, &old).await.unwrap();
-    assert!(db.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+    let mut tx = writer.transaction().await.expect("test fixture");
+    stage(&mut tx, &first_match, &old)
+        .await
+        .expect("test fixture");
+    assert!(db
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
     assert!(db.query(PLAY_FENCE, &[]).await.is_err());
-    tx.rollback().await.unwrap();
-    assert!(db.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+    tx.rollback().await.expect("test fixture");
+    assert!(db
+        .query(ROWS, &[&RELEASE])
+        .await
+        .expect("test fixture")
+        .is_empty());
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     stage_before_owner_fence(&mut tx, &first_match, &old, None)
         .await
-        .unwrap();
-    db.query(PLAY_FENCE, &[]).await.unwrap();
-    tx.rollback().await.unwrap();
+        .expect("test fixture");
+    db.query(PLAY_FENCE, &[]).await.expect("test fixture");
+    tx.rollback().await.expect("test fixture");
 
-    let mut tx = writer.transaction().await.unwrap();
-    let track_id = stage(&mut tx, &first_match, &old).await.unwrap();
-    tx.commit().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
+    let track_id = stage(&mut tx, &first_match, &old)
+        .await
+        .expect("test fixture");
+    tx.commit().await.expect("test fixture");
     operator_source::exercise(writer, contender, first, &track_id).await;
 
     const POINTER: &str = "SELECT s.source_job_id, l.s3_version_id
@@ -189,49 +215,81 @@ pub(super) async fn exercise(
     };
     assert_ne!(old_version, new_version);
     let prior = async || {
-        let row = db.query_one(POINTER, &[&track_id]).await.unwrap();
+        let row = db
+            .query_one(POINTER, &[&track_id])
+            .await
+            .expect("test fixture");
         assert_eq!(row.get::<_, &str>(0), "catalogue-old");
         assert_eq!(row.get::<_, &str>(1), old_version);
     };
-    let mut tx = writer.transaction().await.unwrap();
-    assert_eq!(stage(&mut tx, &next_match, &new).await.unwrap(), track_id);
-    let staged = tx.query_one(POINTER, &[&track_id]).await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
+    assert_eq!(
+        stage(&mut tx, &next_match, &new)
+            .await
+            .expect("test fixture"),
+        track_id
+    );
+    let staged = tx
+        .query_one(POINTER, &[&track_id])
+        .await
+        .expect("test fixture");
     assert_eq!(staged.get::<_, &str>(0), "catalogue-new");
     assert_eq!(staged.get::<_, &str>(1), new_version);
     prior().await;
-    tx.rollback().await.unwrap();
+    tx.rollback().await.expect("test fixture");
     prior().await;
 
-    let mut tx = writer.transaction().await.unwrap();
-    assert_eq!(stage(&mut tx, &first_match, &old).await.unwrap(), track_id);
+    let mut tx = writer.transaction().await.expect("test fixture");
+    assert_eq!(
+        stage(&mut tx, &first_match, &old)
+            .await
+            .expect("test fixture"),
+        track_id
+    );
     let conflicting = occurrence("catalogue-old", object, 1);
     refuse(&mut tx, &conflicting, &new).await;
     let cross_scope = occurrence("catalogue-new", foreign.intent.identities[2], 1);
     refuse(&mut tx, &cross_scope, &foreign).await;
-    assert_eq!(stage(&mut tx, &next_match, &new).await.unwrap(), track_id);
+    assert_eq!(
+        stage(&mut tx, &next_match, &new)
+            .await
+            .expect("test fixture"),
+        track_id
+    );
     refuse(&mut tx, &first_match, &old).await;
     operator_source::refresh_during_replacement(contender, tx, first, &track_id).await;
 
-    let mut tx = writer.transaction().await.unwrap();
+    let mut tx = writer.transaction().await.expect("test fixture");
     let second_match = occurrence("catalogue-new", object, 2);
-    assert_ne!(stage(&mut tx, &second_match, &new).await.unwrap(), track_id);
-    let mut competing = contender.transaction().await.unwrap();
+    assert_ne!(
+        stage(&mut tx, &second_match, &new)
+            .await
+            .expect("test fixture"),
+        track_id
+    );
+    let mut competing = contender.transaction().await.expect("test fixture");
     let pid: i32 = competing
         .query_one("SELECT pg_backend_pid()", &[])
         .await
-        .unwrap()
+        .expect("test fixture")
         .get(0);
     let late = occurrence("catalogue-old", old_object, 2);
     let (outcome, ()) = tokio::join!(stage(&mut competing, &late, &old), async {
         db.execute("SELECT pg_temp.wait_for_catalogue_lock($1)", &[&pid])
             .await
-            .unwrap();
-        assert_eq!(db.query(ROWS, &[&RELEASE]).await.unwrap().len(), 1);
-        tx.commit().await.unwrap();
+            .expect("test fixture");
+        assert_eq!(
+            db.query(ROWS, &[&RELEASE])
+                .await
+                .expect("test fixture")
+                .len(),
+            1
+        );
+        tx.commit().await.expect("test fixture");
     });
     assert_eq!(outcome, Err(Refused));
-    competing.commit().await.unwrap();
-    let rows = db.query(ROWS, &[&RELEASE]).await.unwrap();
+    competing.commit().await.expect("test fixture");
+    let rows = db.query(ROWS, &[&RELEASE]).await.expect("test fixture");
     assert_eq!(rows.len(), 2);
     let object = hex::encode(object);
     for row in rows {
@@ -245,11 +303,11 @@ pub(super) async fn exercise(
         "retain_until = '-infinity'",
         "delete_until = 'infinity'",
     ] {
-        let mut tx = writer.transaction().await.unwrap();
+        let mut tx = writer.transaction().await.expect("test fixture");
         let sql = format!("UPDATE public.storage_validated_digest_winners SET {edit} WHERE object_id = $1::text::uuid");
-        tx.execute(&sql, &[&object]).await.unwrap();
+        tx.execute(&sql, &[&object]).await.expect("test fixture");
         refuse(&mut tx, &next_match, &new).await;
-        tx.rollback().await.unwrap();
+        tx.rollback().await.expect("test fixture");
     }
 }
 

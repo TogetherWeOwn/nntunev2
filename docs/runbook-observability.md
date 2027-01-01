@@ -29,7 +29,7 @@ consumer has a credential-bearing Discord webhook path. The retired YouTube
 spike has no serving deployment.
 
 The mail relay has its own workflow, [`deploy-production-mail.yml`](../.github/workflows/deploy-production-mail.yml).
-It runs on a merge that changes `ci/production-mail/**` and on a manual dispatch. It
+It runs only when a maintainer dispatches it on `main`; a merge does not start it. It
 reads the serving Worker (bindings, telemetry, compatibility date, workers.dev state),
 renders the config from that record and refuses any change except `BUILD_SHA`. The
 secrets are never uploaded, so the bearer and the recipient stay as they are. After the
@@ -37,8 +37,9 @@ deploy it proves the same bindings and telemetry, then checks that an unauthenti
 request returns 401 with an `x-request-id` that matches the JSON `request_id`, that the
 authenticated health check returns 204 with the new build, and that a send to a stranger
 is refused with 403 and its own reference (no mail leaves). A failed deploy or proof puts the
-previous version back at 100%. A push refuses while the repository bearer is empty, malformed or
-not the relay's; only a manual dispatch with `bearerless=true` skips the authenticated 204 and 403
+previous version back at 100%. If that restore fails or the runner disappears, follow
+[Recover the mail relay](mail-relay-recovery-runbook.md). A deploy refuses while the repository bearer is empty, malformed or
+not the relay's; only a run with `bearerless=true` skips the authenticated 204 and 403
 checks, and then the 401 and its reference, the unchanged bindings and the rollback still apply. A live relay whose telemetry is not the reviewed full-rate setting is refused,
 not overwritten.
 
@@ -158,7 +159,7 @@ Until the deployed service exposes and verifies its build identity, neither a wo
 
 ## Rollback and verification boundaries
 
-There is no staging. The production rollback procedure is fix-forward or revert on `main`, which `deploy-production.yml` deploys the same way as any other merge ([Production deploys](ops.md#production-deploys)); that redeploys the api, stream and mb Workers together, but does not deploy or roll back ingest, repair or transcode, which still have no deploy lane. Establish and test each Worker's rollback separately before relying on it.
+There is no staging. The production rollback procedure is fix-forward or revert on `main`, then a new `deploy-production.yml` run ([Production deploys](ops.md#production-deploys)); that redeploys the api, stream and mb Workers together, but does not deploy or roll back ingest, repair or transcode, which still have no deploy lane. Establish and test each Worker's rollback separately before relying on it.
 
 Production monitoring is passive. No production deploy, synthetic write, data migration, secret change, or alert-suppression change is authorized by this runbook. Do not manufacture production incidents to test alert delivery.
 

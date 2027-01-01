@@ -71,7 +71,7 @@ impl ScratchStore for Scratch {
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, VerifyError> {
         let meta = self.head(key).await?.expect("unexpected scratch read");
-        Ok(Some(serde_json::to_vec(&meta).unwrap()))
+        Ok(Some(serde_json::to_vec(&meta).expect("test fixture")))
     }
 
     async fn list_keys(&self, _: &str) -> Result<Vec<String>, VerifyError> {
@@ -93,7 +93,8 @@ fn file() -> ParsedFile {
 }
 
 fn staged(key: String) -> StagedFile {
-    serde_json::from_value(serde_json::json!({"key": key, "size": 1, "sha256": "fixture"})).unwrap()
+    serde_json::from_value(serde_json::json!({"key": key, "size": 1, "sha256": "fixture"}))
+        .expect("test fixture")
 }
 
 fn segment(key: String) -> StagedSpoolSegment {

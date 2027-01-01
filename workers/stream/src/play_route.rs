@@ -176,7 +176,10 @@ impl RoutePlay {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public play route entrypoint accepts explicit runtime dependencies for deterministic tests"
+)]
 pub fn serve_play(
     pool: &mut StreamPool,
     cache: &mut ContentCache,
