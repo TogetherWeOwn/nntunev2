@@ -331,13 +331,25 @@
     {
       "id": "playback-system-next",
       "area": "playback",
-      "title": "Next on the lock screen plays the next song, and does nothing on the last one with repeat queue on",
-      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30 },
+      "title": "Next on the lock screen advances through successive songs, and does nothing on the last one with repeat queue on",
+      "given": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30 },
       "steps": [
-        { "do": "press-repeat", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 30, "repeat": "queue", "opens": [] } },
-        { "do": "system-next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "repeat": "queue", "opens": ["harbour-2"] } },
-        { "do": "listen", "seconds": 10, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 10, "repeat": "queue", "opens": [] } },
-        { "do": "system-next", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 10, "repeat": "queue", "opens": [] } }
+        { "do": "press-repeat", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-1", "playback": "playing", "position": 30, "repeat": "queue", "opens": [] } },
+        { "do": "system-next", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-2", "playback": "playing", "position": 0, "repeat": "queue", "opens": ["harbour-2"] } },
+        { "do": "system-next", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 0, "repeat": "queue", "opens": ["harbour-3"] } },
+        { "do": "listen", "seconds": 10, "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 10, "repeat": "queue", "opens": [] } },
+        { "do": "system-next", "expect": { "queue": ["harbour-1", "harbour-2", "harbour-3"], "current": "harbour-3", "playback": "playing", "position": 10, "repeat": "queue", "opens": [] } }
+      ]
+    },
+    {
+      "id": "playback-system-previous",
+      "area": "playback",
+      "title": "Previous on the lock screen restarts a song from 3 seconds on, and goes back a song before that",
+      "given": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 3 },
+      "steps": [
+        { "do": "system-previous", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 0, "opens": [] } },
+        { "do": "listen", "seconds": 2, "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-2", "playback": "playing", "position": 2, "opens": [] } },
+        { "do": "system-previous", "expect": { "queue": ["harbour-1", "harbour-2"], "current": "harbour-1", "playback": "playing", "position": 0, "opens": ["harbour-1"] } }
       ]
     },
     {
