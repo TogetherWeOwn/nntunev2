@@ -148,15 +148,15 @@
 	{#if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
 		<p class="state" role="status">Loading your playlists…</p>
 	{:else if playlistState.kind === 'failed'}
-		<div class="state" role="alert">
-			{#if playlistState.reason === 'auth'}
-				<p>Sign in to see your playlists. <a href="/login">Sign in</a></p>
-			{:else}
+		{#if playlistState.reason === 'auth'}
+			<div class="state"><p>Sign in to see your playlists. <a href="/login">Sign in</a></p></div>
+		{:else}
+			<div class="state" role="alert">
 				<p>Your playlists didn’t load.</p>
 				{#if playlistState.reference}<p><ErrorReference reference={playlistState.reference} /></p>{/if}
 				<button type="button" class="retry" onclick={() => void memberPlaylists.load()}>Try again</button>
-			{/if}
-		</div>
+			</div>
+		{/if}
 	{:else if !groups.items.length && !groups.folders.length}
 		<EmptyState icon="library" title="Save something to start your library" hint="Albums, artists and playlists you save show up here." action={{ label: 'Find music', href: '/search' }} />
 	{/if}
