@@ -25,13 +25,22 @@
 	import { autoplaySeeds } from './autoplay.js';
 </script>
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, signedOut, mode = 'inline', openNowPlaying }: {
+	let { children, signedOut, mode = 'inline', rememberPlayerOpener }: {
 		children: Snippet<[nowPlaying: Snippet | null]>;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
-		openNowPlaying?: (event: MouseEvent) => void;
+		rememberPlayerOpener?: (id: string) => void;
 	} = $props();
+	function openNowPlaying(event: MouseEvent): void {
+		if (!rememberPlayerOpener || event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		event.preventDefault();
+		const link = event.currentTarget as HTMLElement;
+		rememberPlayerOpener(link.id);
+		const lyrics = link.dataset.lyrics === undefined ? {} : { showLyrics: true as const };
+		void goto('/now-playing', { state: { nowPlayingFromMini: true, ...lyrics } });
+	}
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
 
@@ -175,7 +184,7 @@
 		fallback={() => document.getElementById('nt-player-options')} />{/if}
 {#if canPlay}
 	<div class="nt-wrap">
-		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction} {playbackMenu} {connectAction}>
+		<NativePlayer volumeControls={soundControls} {sticky} {expanded} openNowPlaying={rememberPlayerOpener ? openNowPlaying : undefined} {favoriteAction} {playbackMenu} {connectAction}>
 			{#snippet decoder()}
 				{#if streamUrl}
 					{#if protectedPlay}
@@ -192,7 +201,7 @@
 	</div>
 {:else if sticky && currentTrack}
 	<div class="nt-track-entry nt-wrap" data-testid="mini-player">
-		<a id="nt-player-track" href="/now-playing" onclick={openNowPlaying}>
+		<a id="nt-player-track" href="/now-playing" onclick={rememberPlayerOpener ? openNowPlaying : undefined}>
 			{displayTitle(currentTrack)}
 			{#if displayArtist(currentTrack)}<span>{' — ' + displayArtist(currentTrack)}</span>{/if}
 			<span class="nt-visually-hidden">Now Playing</span>

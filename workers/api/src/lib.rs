@@ -28,6 +28,7 @@ pub mod catalogue;
 pub mod catalogue_artist_extras;
 #[cfg(not(feature = "browser-playback-worker"))]
 pub mod catalogue_charts;
+mod catalogue_compact;
 pub mod catalogue_credit;
 pub mod catalogue_detail;
 pub mod catalogue_extras;

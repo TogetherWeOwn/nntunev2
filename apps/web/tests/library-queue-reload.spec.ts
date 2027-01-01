@@ -34,6 +34,17 @@ async function mockLibrary(page: Page) {
 	return { replaceAccount() { binding = sessionB; } };
 }
 
+// The player and Library can ask in either order. Hold both until the test allows verification.
+async function pauseVerification(page: Page) {
+	const started = deferred(), release = deferred();
+	await page.route('**/v1/me/likes/session', async (route) => {
+		started.resolve();
+		await release.promise;
+		await route.fallback();
+	});
+	return { verifying: started.promise, resume: release.resolve };
+}
+
 async function addTracks(page: Page) {
 	await page.goto('/library/tracks');
 	await expect(listings(page)).toHaveCount(3);
@@ -56,7 +67,7 @@ test('Library restores arranged order and selection only after authorization', a
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['third', 'second'], currentId: 'second' }]);
 
-	const verifying = deferred(), release = deferred();
+	const { verifying, resume: release } = await pauseVerification(page);
 	await page.addInitScript(() => {
 		const play = HTMLMediaElement.prototype.play;
 		HTMLMediaElement.prototype.play = function () {
@@ -64,18 +75,13 @@ test('Library restores arranged order and selection only after authorization', a
 			return play.call(this);
 		};
 	});
-	await routeOnce(page, '**/v1/me/likes/session', async (route) => {
-		verifying.resolve();
-		await release.promise;
-		await route.fulfill({ json: { session_binding: sessionA } });
-	});
 	playback.length = 0;
 	await page.reload();
-	await verifying.promise;
+	await verifying;
 	try {
 		await expect(nowPlaying(page)).toHaveCount(0);
 	} finally {
-		release.resolve();
+		release();
 	}
 	await expect(listings(page)).toHaveCount(3);
 	await openQueue(page);
@@ -111,13 +117,8 @@ for (const direction of ['Back', 'Forward'] as const) {
 
 async function checkShareReload(page: Page, timing: 'normal' | 'pending', direction: 'Back' | 'Forward' = 'Back') {
 	await mockLibrary(page);
-	const verifying = deferred(), releaseVerification = deferred();
+	const { verifying, resume: releaseVerification } = await pauseVerification(page);
 	const loadingDestination = deferred(), releaseDestination = deferred();
-	await routeOnce(page, '**/v1/me/likes/session', async (route) => {
-		verifying.resolve();
-		await releaseVerification.promise;
-		await route.fulfill({ json: { session_binding: sessionA } });
-	});
 	await page.route('**/v1/me/subscription', async (route) => {
 		loadingDestination.resolve();
 		await releaseDestination.promise;
@@ -127,7 +128,7 @@ async function checkShareReload(page: Page, timing: 'normal' | 'pending', direct
 	const link = '/library/tracks?track=first&t=0';
 	try {
 		await page.goto(link);
-		await verifying.promise;
+		await verifying;
 		await expect(nowPlaying(page)).toHaveCount(0);
 		await page.evaluate(() => {
 			const link = document.createElement('a');
@@ -138,7 +139,7 @@ async function checkShareReload(page: Page, timing: 'normal' | 'pending', direct
 		});
 		await page.getByRole('link', { name: 'Open account security', exact: true }).click();
 		await loadingDestination.promise;
-		releaseVerification.resolve();
+		releaseVerification();
 		await openQueue(page);
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
 		await expect(page).toHaveURL(link);
@@ -146,7 +147,7 @@ async function checkShareReload(page: Page, timing: 'normal' | 'pending', direct
 		await nextButton(page).click();
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	} finally {
-		releaseVerification.resolve();
+		releaseVerification();
 		releaseDestination.resolve();
 	}
 	await expect(page).toHaveURL('/account/security');
