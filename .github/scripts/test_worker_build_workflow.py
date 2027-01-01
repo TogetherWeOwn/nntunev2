@@ -298,7 +298,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertLess(run.index(guard), run.index("wrangler deploy"))
         grants = steps[-1]
         self.assertEqual(grants["name"], "Apply request-fulfilment database grants")
-        self.assertEqual(grants["if"], "env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'")
+        self.assertEqual(grants["if"], "steps.deploy-api.outputs.fulfilment-enabled == 'true'")
         self.assertIn("request_fulfilment_database.py production", grants["run"])
         redact = steps[at["Apply and verify production query redaction"]]
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py apply", redact["run"])
