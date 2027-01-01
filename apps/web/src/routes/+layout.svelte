@@ -143,6 +143,16 @@
 		};
 	});
 
+	function measureToasts(stack: HTMLElement) {
+		const style = document.documentElement.style;
+		const observer = new ResizeObserver(() => style.setProperty('--nt-toasts-h', `${stack.clientHeight}px`));
+		observer.observe(stack);
+		return () => {
+			observer.disconnect();
+			style.removeProperty('--nt-toasts-h');
+		};
+	}
+
 	function focusNode(target: HTMLElement | null): void {
 		if (!target) return;
 		if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
@@ -456,7 +466,7 @@
 {/snippet}
 
 {#if toasts.length && (ToastHost || fallback)}
-	<div class="nt-toasts" role="status" aria-live="polite">
+	<div {@attach measureToasts} class="nt-toasts" role="status" aria-live="polite">
 		{#if fallback}
 			<div class="nt-toast" data-testid="toast">{[fallback.message, fallback.requestId].filter(Boolean).join(' ')}</div>
 		{/if}

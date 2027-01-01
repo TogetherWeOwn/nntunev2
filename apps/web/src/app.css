@@ -254,7 +254,7 @@ body:has(.duration.ask .failure) .nt-toasts {
 	color: var(--nt-fg);
 }
 
-.nt-toast > button {
+.nt-toast button {
 	padding: var(--nt-space-1) var(--nt-space-2);
 	border: 1px solid var(--nt-border);
 	border-radius: var(--nt-radius);
