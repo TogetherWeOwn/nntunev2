@@ -1,4 +1,4 @@
--- NNTune v2 migration 0107: one playlist for a create or duplicate sent twice.
+-- NNTune v2 migration 0128: one playlist for a create or duplicate sent twice.
 --
 -- `request_key` is the SHA-256 of a create or duplicate request and the key its
 -- client chose for it. The API stores it with the playlist that request made,
