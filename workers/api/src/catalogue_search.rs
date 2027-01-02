@@ -22,9 +22,44 @@ const SEARCH_MAX_LIMIT: usize = 25;
 pub(crate) const PLAYABLE_WINDOW: usize = 100;
 /// Of those, the artists a `playable=1` search checks for something to play.
 pub(crate) const PLAYABLE_ARTISTS: usize = SEARCH_MAX_LIMIT;
-const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
-const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
-const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
+
+// These search queries use whole-line -- comments for documentation and inline
+// /* ... */ markers to select query variants. Only the latter ship to the Worker.
+// Keep each SQL literal on one line so a line of data cannot look like a comment.
+const fn search_sql<const N: usize>(source: &str) -> ([u8; N], usize) {
+    let mut input = source.as_bytes();
+    let mut output = [0; N];
+    let mut used = 0;
+    while !input.is_empty() {
+        let mut end = 0;
+        while end < input.len() && input[end] != b'\n' {
+            end += 1;
+        }
+        let (line, rest) = input.split_at(if end < input.len() { end + 1 } else { end });
+        input = rest;
+        if !matches!(line.trim_ascii_start(), [b'-', b'-', ..]) {
+            let (_, tail) = output.split_at_mut(used);
+            tail.split_at_mut(line.len()).0.copy_from_slice(line);
+            used += line.len();
+        }
+    }
+    (output, used)
+}
+
+macro_rules! search_statement {
+    ($source:expr) => {{
+        const SOURCE: &str = $source;
+        const SQL: ([u8; SOURCE.len()], usize) = search_sql(SOURCE);
+        match std::str::from_utf8(SQL.0.split_at(SQL.1).0) {
+            Ok(sql) => sql,
+            Err(_) => panic!("invalid SQL"),
+        }
+    }};
+}
+
+const ARTISTS_SQL: &str = search_statement!(include_str!("catalogue_search/artists.sql"));
+const ALBUMS_SQL: &str = search_statement!(include_str!("catalogue_search/albums.sql"));
+const TRACKS_SQL: &str = search_statement!(include_str!("catalogue_search/tracks.sql"));
 const RECORDINGS_SQL: &str = include_str!("catalogue_search/recordings.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,7 +455,7 @@ fn contains(value: &str) -> String {
 async fn run<T>(
     db: &impl PgQuery,
     wanted: bool,
-    (kind, editions, pairs): (Kind, Editions, Pairs),
+    statement: (Kind, Editions, Pairs),
     query: &SearchQuery,
     only: Option<&[String]>,
     hit: fn(&Row) -> Result<T, Error>,
@@ -428,6 +463,17 @@ async fn run<T>(
     if !wanted {
         return Ok(Vec::new());
     }
+    let rows = search_rows(db, statement, query, only).await?;
+    Ok(rows.iter().map(hit).collect::<Result<_, _>>()?)
+}
+
+// Share parameter construction and the overlay query across all three hit types.
+async fn search_rows(
+    db: &impl PgQuery,
+    (kind, editions, pairs): (Kind, Editions, Pairs),
+    query: &SearchQuery,
+    only: Option<&[String]>,
+) -> Result<Vec<Row>, Failure> {
     let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
     let pattern = like_pattern(&query.text);
     let filters = &query.filters;
@@ -498,10 +544,9 @@ async fn run<T>(
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
-    let rows = db
-        .query_with_overlays(kind.statement(editions, pairs), &params)
-        .await?;
-    Ok(rows.iter().map(hit).collect::<Result<_, _>>()?)
+    db.query_with_overlays(kind.statement(editions, pairs), &params)
+        .await
+        .map_err(Failure::from)
 }
 
 pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {

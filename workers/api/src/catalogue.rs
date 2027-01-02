@@ -10,7 +10,7 @@ macro_rules! display_title {
 }
 macro_rules! display_title_join {
     () => {
-        " LEFT JOIN public.mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
+        " LEFT JOIN mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
     };
 }
 /// Names the performer of `rec` as `a` and `ra`: the artist of release `r`, or, on a
