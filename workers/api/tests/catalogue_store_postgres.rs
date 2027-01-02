@@ -867,6 +867,68 @@ async fn member_target_queries_isolate_caller_and_kind() {
 }
 
 #[tokio::test]
+async fn api_key_track_membership_switches_to_active_owned_libraries() {
+    async fn seeded() -> Client {
+        let app = client(false).await;
+        app.batch_execute("BEGIN").await.unwrap();
+        app.batch_execute(include_str!("fixtures/private_playlist_tables.sql"))
+            .await
+            .unwrap();
+        app.batch_execute(
+            "INSERT INTO public.users (id, email, created_at) VALUES
+               ('u1', 'owned-play@example.invalid', 1), ('u2', 'other-play@example.invalid', 1);
+             INSERT INTO public.tracks (id, mbid, release_id, title, medium_no, track_no) VALUES
+               ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                gen_random_uuid(), 'Normalized only', 1, 1),
+               ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', NULL, gen_random_uuid(), 'Shared only', 1, 1),
+               ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', NULL, gen_random_uuid(), 'Foreign', 1, 1),
+               ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', NULL, gen_random_uuid(), 'Deleting', 1, 1),
+               ('ffffffff-ffff-4fff-8fff-ffffffffffff', NULL, gen_random_uuid(), 'Removed', 1, 1);
+             INSERT INTO public.libraries (user_id, name, deleting_at) VALUES
+               ('u1', 'Active', NULL), ('u1', 'Deleting', now()), ('u2', 'Foreign', NULL);
+             INSERT INTO public.library_tracks (library_id, track_id)
+             SELECT id, target::uuid FROM public.libraries
+             JOIN (VALUES
+               ('Active', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+               ('Active', 'ffffffff-ffff-4fff-8fff-ffffffffffff'),
+               ('Foreign', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+               ('Deleting', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
+             ) AS membership(library_name, target) ON name = library_name;
+             DELETE FROM public.library_tracks WHERE track_id = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+             INSERT INTO library (user_id, job_id, recording_mbids) VALUES
+               ('u1', 'legacy-only', ARRAY['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+                                           'ffffffff-ffff-4fff-8fff-ffffffffffff']),
+               (NULL, 'shared-only', ARRAY['cccccccc-cccc-4ccc-8ccc-cccccccccccc']);",
+        )
+        .await
+        .unwrap();
+        app
+    }
+    for (target, expected) in [
+        ("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", true),
+        ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", true),
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", false),
+        ("cccccccc-cccc-4ccc-8ccc-cccccccccccc", false),
+        ("dddddddd-dddd-4ddd-8ddd-dddddddddddd", false),
+        ("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", false),
+        ("ffffffff-ffff-4fff-8fff-ffffffffffff", false),
+        ("legacy-only", false),
+    ] {
+        let store = catalogue_store_for_postgres_test(
+            seeded().await,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        );
+        assert_eq!(
+            store.owned_track_target("u1", target).await.unwrap(),
+            expected,
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn taste_collection_is_bounded_scoped_and_fails_closed() {
     async fn seeded() -> Client {
         let app = client(false).await;

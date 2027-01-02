@@ -4767,11 +4767,23 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
+                // Either relation signals cutover. A partial schema fails closed,
+                // and the legacy statement rechecks absence at its own snapshot.
+                let normalized: bool = client
+                    .query_typed_one(crate::catalogue::NORMALIZED_LIBRARY_PRESENT, &[])
+                    .await
+                    .and_then(|row| row.try_get(0))
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.library_layout"))?;
+                let statement = if normalized {
+                    if !crate::catalogue::is_catalogue_mbid(target) {
+                        return Ok(false);
+                    }
+                    crate::catalogue::owned_track_target_statement()
+                } else {
+                    crate::catalogue::legacy_owned_track_target_statement()
+                };
                 let rows = client
-                    .query_typed(
-                        crate::catalogue::owned_track_target_statement(),
-                        &[(&user_id, Type::TEXT), (&target, Type::TEXT)],
-                    )
+                    .query_typed(statement, &[(&user_id, Type::TEXT), (&target, Type::TEXT)])
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.owned_track"))?;
                 Ok(!rows.is_empty())

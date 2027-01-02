@@ -292,10 +292,44 @@ COMMIT;
 """)
     try:
         out = acceptance.run(base, token, rec_b, 2, page_limit=1)
+        check(out == {"tracks": 3, "stream": "unavailable", "max_streams": 2}, f"headless acceptance: {out}")
+        print(f"ok: HEADLESS_PLAYBACK on, ntk_ key acceptance (N1/N2/N3/N6; no local stream origin): {out}", flush=True)
+        normalized_play_membership(base, s, db, token)
     except (acceptance.Failure, OSError, KeyError, TypeError, ValueError) as err:
         raise Failure(f"headless acceptance: {type(err).__name__}: {err}") from None
-    check(out == {"tracks": 3, "stream": "unavailable", "max_streams": 2}, f"headless acceptance: {out}")
-    print(f"ok: HEADLESS_PLAYBACK on, ntk_ key acceptance (N1/N2/N3/N6; no local stream origin): {out}", flush=True)
+
+
+def normalized_play_membership(base, s, db, token):
+    owned = "d2000000-0000-4000-8000-000000000001"
+    shared = "d2000000-0000-4000-8000-000000000002"
+    inactive = HEADLESS_RECORDINGS[1]  # Still present in the caller's legacy library.
+    schema = ROOT / "workers/api/tests/fixtures/private_playlist_tables.sql"
+    psql(s, db, stdin="BEGIN;\n" + schema.read_text() + f"""
+INSERT INTO tracks (id, release_id, title, medium_no, track_no) VALUES
+  ('{owned}', '{REL}', 'Normalized only', 1, 1),
+  ('{shared}', '{REL}', 'Shared only', 1, 2),
+  ('{inactive}', '{REL}', 'Deleting Library', 1, 3);
+INSERT INTO library (idempotency_key, job_id, release_mbid, recording_mbids) VALUES
+  ('ci-headless-shared', 'ci-job-shared', '{REL}', ARRAY['{shared}']);
+INSERT INTO libraries (user_id, name, deleting_at) VALUES
+  ('ci-headless', 'Active', NULL), ('ci-headless', 'Deleting', now());
+INSERT INTO library_tracks (library_id, track_id)
+SELECT id, CASE name WHEN 'Active' THEN '{owned}'::uuid ELSE '{inactive}'::uuid END
+FROM libraries WHERE user_id = 'ci-headless';
+COMMIT;
+""")
+    c = acceptance.Client(base, token)
+    sid = "normalized-library-smoke"
+    play = acceptance.started(c, owned, sid)
+    check(acceptance.end(c, sid, play) == "released", "normalized-only play did not release its lease")
+    psql(s, db, stdin="DELETE FROM library_tracks WHERE track_id = :'track'", track=owned)
+    for reason, track in (("shared only", shared), ("deleting Library", inactive), ("removed", owned),
+                          ("legacy only", HEADLESS_RECORDINGS[0])):
+        status, _, doc = acceptance.start(c, track, sid)
+        check(status == 404 and isinstance(doc, dict) and doc.get("code") == "not_found",
+              f"{reason} playback answered {status}, want 404 not_found")
+    print("ok: normalized-only API-key play starts, shared, deleting, removed and legacy-only tracks return 404",
+          flush=True)
 
 
 def main(argv=None):
