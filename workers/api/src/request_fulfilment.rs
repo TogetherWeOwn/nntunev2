@@ -135,7 +135,9 @@ pub use live::{match_live, start_live, Admission, LiveMatch, LiveStart, LIVE_PRI
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
-pub(crate) use postgres::{follow_up_jobs, owner_progress, retry_owner_request, OwnerProgress};
+pub(crate) use postgres::{
+    follow_up_jobs, owner_progress, published, retry_owner_request, OwnerProgress,
+};
 pub use pull::{
     download_request, held_to, verify_stream, VerifiedFile, DIGEST_RESERVED, MAX_FILE_BYTES,
 };
