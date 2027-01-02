@@ -15,7 +15,7 @@
 	import { clearToasts, onToasts, type Toast } from '#lib/shell/toasts.js';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
-	import Icon from '#lib/design/Icon.svelte';
+	import ShellIcon from '#lib/design/ShellIcon.svelte';
 	import { isPublicPath, matchesBoundary } from '#lib/shell/public-routes.js';
 	import '../app.css';
 	import '#lib/shell/public.css';
@@ -345,17 +345,17 @@
 			{@render brand('/home')}
 			<button type="button" class="nt-round nt-history" aria-label="Go back" title="Go back"
 				disabled={!canGoBack} onclick={() => history.back()}>
-				<Icon name="chevron-left" size={20} />
+				<ShellIcon name="chevron-left" size={20} />
 			</button>
 			<button type="button" class="nt-round nt-history" aria-label="Go forward" title="Go forward"
 				disabled={!canGoForward} onclick={() => history.forward()}>
-				<Icon name="chevron-right" size={20} />
+				<ShellIcon name="chevron-right" size={20} />
 			</button>
 		</div>
 		<div class="nt-topbar-center">
 			<nav aria-label="Primary" class="nt-topbar-nav">
 				<a class="nt-round nt-home" href="/home" aria-label="Home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-					<Icon name={primaryDestination === 'home' ? 'house-filled' : 'house'} size={24} />
+					<ShellIcon name={primaryDestination === 'home' ? 'house-filled' : 'house'} size={24} />
 				</a>
 			</nav>
 			{#if data?.shellSearch}<data.shellSearch browseCurrent={primaryDestination === 'search'} />{/if}
@@ -373,7 +373,7 @@
 				onclick={toggleMenu}
 				onkeydown={onMenuKeydown}
 			>
-				<Icon name="user" size={18} />
+				<ShellIcon name="user" size={18} />
 			</button>
 			{#if accountOpen}
 				<div class="nt-menu" role="menu" tabindex="-1" id="nt-account-menu" onkeydown={onMenuKeydown}>
@@ -395,7 +395,7 @@
 		<div class="nt-rail" data-testid="shell-rail">
 			<a class="nt-rail-library" href="/library" aria-label="Your Library" title="Your Library"
 				aria-current={primaryDestination === 'library' ? 'page' : undefined}>
-				<Icon name="library" size={22} />
+				<ShellIcon name="library" size={22} />
 			</a>
 			{#if data?.shellSidebar}<data.shellSidebar />{/if}
 		</div>
@@ -416,13 +416,13 @@
 	{/if}
 	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">
 		<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-			<Icon name="house" size={18} /><span>Home</span>
+			<ShellIcon name="house" size={18} /><span>Home</span>
 		</a>
 		<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
-			<Icon name="search" size={18} /><span>Search</span>
+			<ShellIcon name="search" size={18} /><span>Search</span>
 		</a>
 		<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
-			<Icon name="library" size={18} /><span>Your Library</span>
+			<ShellIcon name="library" size={18} /><span>Your Library</span>
 		</a>
 	</nav>{/if}
 {/if}
@@ -437,15 +437,15 @@
 
 {#snippet appearanceControl()}
 	<div class="nt-appearance nt-appearance-control">
-		<Icon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={18} />
+		<ShellIcon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={18} />
 		<label for="nt-appearance-select">Appearance</label>
-		<span class="nt-appearance-chevron"><Icon name="chevron-down" size={14} /></span>
+		<span class="nt-appearance-chevron"><ShellIcon name="chevron-down" size={14} /></span>
 		{@render appearanceSelect()}
 	</div>
 {/snippet}
 
 {#snippet brand(href: string)}
-	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
+	<a class="nt-brand" {href}><span class="nt-mark"><ShellIcon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
 {/snippet}
 
 {#if toasts.length && (ToastHost || fallback)}
