@@ -385,7 +385,7 @@ def statements(kept: Callable[[str], object] = STATEMENT.match) -> Iterator[tupl
                 yield path.relative_to(SRC).as_posix(), line, sql.replace("{{}}", "{}")
 
 
-def psql(url, *args, script=None):
+def psql(url: str, *args: str, script: str | None = None) -> str:
     return subprocess.run(
         ["psql", url, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", *args], input=script, text=True,
         check=True, stdout=subprocess.PIPE, env=os.environ | {"PGOPTIONS": "-c client_min_messages=warning"},

@@ -4,6 +4,7 @@ import { toPaywallModel } from '#lib/billing/planLimit.js';
 import contractRaw from '../../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 
 const store = vi.hoisted(() => ({ state: { kind: 'loaded', playlists: [], folders: [] }, playlists: [], folders: [], paywall: null as unknown, get: () => undefined, load: async () => {} }));
+vi.mock('$app/state', () => ({ page: { url: new URL('https://example.test/library') } }));
 vi.mock('#lib/library/member-playlists.svelte.js', () => ({ memberPlaylists: store }));
 vi.mock('#lib/library/playlist-menu.js', () => ({ createFolder() {}, createPlaylistAndOpen() {}, folderActions: () => [], playlistActions: () => [] }));
 
