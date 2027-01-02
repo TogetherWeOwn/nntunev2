@@ -431,22 +431,35 @@ BEGIN
             RAISE EXCEPTION 'substring search mismatch for % under ICU', wanted;
         END IF;
     END LOOP;
-    FOREACH wanted IN ARRAY ARRAY['%櫻庭椎%', '%櫻庭%', '%仲間%', '%LIVE%', '%100\%%', '%100\% 1_1%', '%live%5%', 'live', '%μασ''αρ%', '%οδυσσε%', '%missing%', '%! ?%', '%', '', '%' || chr(1) || '%', '%alpha_live%', '%alpha' || chr(1) || 'live%', '%solo' || chr(1) || 'act%', '%quiet%', '_'] LOOP
+END $$;
+CREATE FUNCTION pg_temp.check_first_releases(state text) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['%櫻庭椎%', '%櫻庭%', '%仲間%', '%LIVE%', '%100\%%', '%100\% 1_1%', '%live%5%', 'live', '%μασ''αρ%', '%οδυσσε%', '%missing%', '%! ?%', '%', '', '%' || chr(1) || '%', '%alpha_live%', '%alpha' || chr(1) || 'live%', '%solo' || chr(1) || 'act%', '%quiet%', '_', '%新星%'] LOOP
         IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
            IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
                SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
                FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
                WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
            ) r) THEN
-            RAISE EXCEPTION 'the first releases for % differ from a full ranking', wanted;
+            RAISE EXCEPTION 'the first releases for % differ from a full ranking, %', wanted, state;
         END IF;
     END LOOP;
-    IF NOT EXISTS (SELECT FROM mb_pruned.mb_release_rank_pages WHERE exact_titles IS NULL AND exact_artist_names IS NULL) THEN
+    IF state = 'packed' AND NOT EXISTS (SELECT FROM mb_pruned.mb_release_rank_pages WHERE exact_titles IS NULL AND exact_artist_names IS NULL) THEN
         RAISE EXCEPTION 'clean rank pages unexpectedly stored exact label arrays';
     END IF;
-END $$;
--- Exercise the packed rank fallback with changed titles, membership and artist names.
+END
+$$;
+SELECT pg_temp.check_first_releases('packed');
+
 \ir ../compact-delta.sql
+SELECT pg_temp.check_first_releases('with an empty overlay');
+
+BEGIN;
+-- Exercise the packed rank fallback with changed titles, membership and artist names.
 UPDATE public.mb_artist SET name = 'Live' WHERE mbid = '20000000-0000-0000-0000-000000000005';
 INSERT INTO mb_pruned.delta_artist (mbid, name)
 SELECT mbid, name FROM public.mb_artist WHERE name = 'Live';
@@ -468,6 +481,54 @@ DO $$ BEGIN
         RAISE EXCEPTION 'broad search did not rank current releases and artists';
     END IF;
 END $$;
+ROLLBACK;
+
+-- Write every difference between the rows and the packed answers to the overlay, as replay does.
+CREATE FUNCTION pg_temp.replay() RETURNS void
+LANGUAGE sql
+AS $$
+    INSERT INTO mb_pruned.delta_artist (mbid, name, deleted)
+    SELECT coalesce(r.mbid, p.mbid), coalesce(r.name, p.name), r.mbid IS NULL
+    FROM public.mb_artist r
+    FULL JOIN mb_pruned.mb_artist_lookup(ARRAY(SELECT mbid FROM mb_pruned.mb_artist UNION SELECT mbid FROM public.mb_artist)) p USING (mbid)
+    WHERE r.name IS DISTINCT FROM p.name
+    ON CONFLICT (mbid) DO UPDATE SET name = EXCLUDED.name, deleted = EXCLUDED.deleted;
+    INSERT INTO mb_pruned.delta_release (mbid, artist_mbid, title, year, deleted)
+    SELECT coalesce(r.mbid, p.mbid), r.artist_mbid, coalesce(r.title, p.title), r.year, r.mbid IS NULL
+    FROM public.mb_release r
+    FULL JOIN mb_pruned.mb_release_lookup(ARRAY(SELECT mbid FROM mb_pruned.mb_release UNION SELECT mbid FROM public.mb_release)) p USING (mbid)
+    WHERE (r.mbid, r.artist_mbid, r.title, r.year) IS DISTINCT FROM (p.mbid, p.artist_mbid, p.title, p.year)
+    ON CONFLICT (mbid) DO UPDATE SET artist_mbid = EXCLUDED.artist_mbid, title = EXCLUDED.title, year = EXCLUDED.year, deleted = EXCLUDED.deleted;
+$$;
+
+-- The artist with the shortest titles loses a word that stays broad without it, and then takes it back.
+UPDATE public.mb_artist SET name = '椎' WHERE mbid = '20000000-0000-0000-0000-000000000004';
+SELECT pg_temp.replay();
+SELECT pg_temp.check_first_releases('after an artist lost a word');
+UPDATE public.mb_artist SET name = '櫻庭椎' WHERE mbid = '20000000-0000-0000-0000-000000000004';
+
+-- The artist with most releases loses one word and gains another, which changes no release row.
+UPDATE public.mb_artist SET name = '新星と仲間' WHERE mbid = '20000000-0000-0000-0000-000000000003';
+SELECT pg_temp.replay();
+SELECT pg_temp.check_first_releases('after a renamed artist');
+
+-- On the first page of "live", one title grows, one release goes, one moves to an artist of its own and one arrives.
+UPDATE public.mb_release SET title = 'Live 100% again' WHERE mbid = 'f0000000-0000-0000-0000-000000000001';
+DELETE FROM public.mb_release WHERE mbid = 'f0000000-0000-0000-0000-000000000002';
+INSERT INTO public.mb_artist (mbid, name) VALUES ('20000000-0000-0000-0000-000000000006', '新星');
+UPDATE public.mb_release SET artist_mbid = '20000000-0000-0000-0000-000000000006' WHERE mbid = 'f0000000-0000-0000-0000-000000000003';
+INSERT INTO public.mb_release (mbid, artist_mbid, title, year) VALUES
+    ('00000000-0000-0000-0000-000000000003', '20000000-0000-0000-0000-000000000003', 'Live', 2026),
+    ('00000000-0000-0000-0000-000000000004', '20000000-0000-0000-0000-000000000004', 'B', 2026);
+SELECT pg_temp.replay();
+SELECT pg_temp.check_first_releases('after changed releases');
+
+-- Pending releases change again: one moves to an artist only the packed copy holds, and one loses its artist.
+UPDATE public.mb_release SET artist_mbid = '20000000-0000-0000-0000-000000000004' WHERE mbid = '00000000-0000-0000-0000-000000000003';
+UPDATE public.mb_release SET artist_mbid = '20000000-0000-0000-0000-000000000002' WHERE mbid = '00000000-0000-0000-0000-000000000004';
+DELETE FROM public.mb_artist WHERE mbid = '20000000-0000-0000-0000-000000000006';
+SELECT pg_temp.replay();
+SELECT pg_temp.check_first_releases('after pending releases changed again');
 \connect :"home"
 DROP DATABASE "ts-nntunev2-folding-db";
 

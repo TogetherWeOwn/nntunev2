@@ -1496,22 +1496,13 @@ const SEARCH_SQL: &str = "WITH hits AS (\
      FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
+// Ranks every match, so it needs no $3.
 const COMPACT_SEARCH_SQL: &str = "
-    WITH hits AS (
-        SELECT mbid FROM mb_pruned.mb_release_like($1) AS hit(mbid)
-        UNION
-        SELECT r.mbid FROM mb_pruned.mb_artist_like($1) a
-        CROSS JOIN LATERAL mb_pruned.mb_linked_releases(a.mbid, 'artist') AS r(mbid)
-    ), ranked AS (
-        SELECT r.mbid, r.title, r.artist_mbid, r.year,
-               to_jsonb(r) ->> 'disambiguation' AS disambiguation
-        FROM hits h CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[h.mbid]) r
-        ORDER BY length(r.title), r.title, r.mbid LIMIT $3
-    )
-    SELECT r.mbid::text, r.title, r.disambiguation, a.name AS artist_name, r.year
-    FROM ranked r
-    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
-    ORDER BY length(r.title), r.title, r.mbid LIMIT $2";
+    SELECT r.mbid::text, r.title, to_jsonb(details) ->> 'disambiguation' AS disambiguation,
+           r.artist_name, r.year
+    FROM mb_pruned.mb_release_first($1, $2) r
+    LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[r.mbid]) details ON true
+    ORDER BY length(r.title), r.title, r.mbid";
 
 fn release_hit(row: &Row) -> Result<ReleaseHit, StoreError> {
     Ok(ReleaseHit {
@@ -1535,20 +1526,16 @@ pub async fn search_releases_on(
         tx.set_local_statement_timeout(SEARCH_TIMEOUT_MS)
             .await
             .map_err(|_| StoreError)?;
-        let result = tx
-            .query_typed(
-                if packed {
-                    COMPACT_SEARCH_SQL
-                } else {
-                    SEARCH_SQL
-                },
-                &[
-                    (&pattern, Type::TEXT),
-                    (&SEARCH_MAX, Type::INT8),
-                    (&SEARCH_BRANCH_MAX, Type::INT8),
-                ],
-            )
-            .await;
+        let params = [
+            (&pattern as _, Type::TEXT),
+            (&SEARCH_MAX as _, Type::INT8),
+            (&SEARCH_BRANCH_MAX as _, Type::INT8),
+        ];
+        let result = if packed {
+            tx.query_typed(COMPACT_SEARCH_SQL, &params[..2]).await
+        } else {
+            tx.query_typed(SEARCH_SQL, &params).await
+        };
         tx.rollback().await.map_err(|_| StoreError)?;
         match result {
             Err(ref error) if packed && mirror.rolled_back(error).await => packed = false,
