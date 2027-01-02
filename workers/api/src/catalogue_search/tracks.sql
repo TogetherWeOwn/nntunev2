@@ -203,7 +203,11 @@ cand AS (
                            AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array($3, ' ')) q(word)
                                            WHERE lower(w.title || ' ' || coalesce(s.artist_name, '')) NOT LIKE '%' || word || '%'))
                        OR (w.title ILIKE $11 AND ($14::text IS NULL OR w.title ~* $14))) e
-              JOIN public.mb_release r ON r.mbid = e.release_mbid
+              -- Look up each matching edition's release. A plain join can put releases first
+              -- when their statistics are stale and rerun the edition scans for every release.
+              CROSS JOIN LATERAL (
+                  SELECT r.release_group_mbid, r.year
+                  FROM public.mb_release r WHERE r.mbid = e.release_mbid OFFSET 0) r
               WHERE ($4::text[] IS NULL OR e.mbid = ANY($4::text[]::uuid[]))
                 -- `search_text` holds the artist's name too, and has the index.
                 AND ($5::text IS NULL OR (e.search_text ILIKE $5 AND e.artist_name ILIKE $5))
