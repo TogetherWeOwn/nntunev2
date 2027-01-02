@@ -8827,13 +8827,17 @@ impl Store for PgStore {
         use crate::{mixes, mixes_store};
         Self::bounded(
             async {
+                let Some(settings) = self.browser_settings() else {
+                    return Ok(Default::default());
+                };
+                let scope = settings.scope().publication;
                 let app = self.connect().await?;
-                let newest = mixes_store::newest(&app)
+                let recordings = mixes_store::starters(&app, scope.environment, scope.library)
                     .await
-                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_newest"))?;
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.mix_starters"))?;
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
-                let songs = mixes_store::songs(&mirror, &newest)
+                let songs = mixes_store::songs(&mirror, &recordings)
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.mix_songs"))?;
                 let mut starters = mixes::Candidates::default();

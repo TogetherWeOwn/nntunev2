@@ -20,18 +20,28 @@ FROM m LEFT JOIN public.tracks t ON t.id = CASE WHEN m.kind = 'track' AND m.targ
     '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN m.target_id::uuid END \
 ORDER BY m.part, m.at DESC, m.target_id";
 
-// Published is not playable for every caller: the mix still asks which of these are.
-const NEWEST_SQL: &str = "\
-SELECT t.mbid::text AS mbid FROM public.catalogue_s3_sources s \
-JOIN public.tracks t ON t.id = s.track_id \
-JOIN public.storage_validated_digest_winners w USING (object_id) \
-JOIN public.storage_validated_digest_references ref \
-  ON (ref.environment_id, ref.library_id, ref.reference_id, ref.object_id) = \
-     (w.environment_id, w.library_id, s.track_id, w.object_id) \
-JOIN public.storage_library_namespaces n \
-  ON (n.id, n.environment_id) = (w.library_id, w.environment_id) \
-WHERE n.owner_id IS NULL AND s.accepted_seq > 0 AND t.mbid IS NOT NULL \
-ORDER BY s.accepted_seq DESC, s.track_id LIMIT 300";
+// Walk the scoped references primary key in stable order. OFFSET 0 keeps each
+// publication check local to one reference. Rejected rows do not consume the
+// limit, so a sparse scope can still require walking all its references.
+// Match private_catalogue_published_rule.sql before the caller's playback check.
+const STARTERS_SQL: &str = "
+SELECT published.mbid
+FROM public.storage_validated_digest_references r
+CROSS JOIN LATERAL (
+    SELECT t.mbid::text AS mbid
+    FROM public.catalogue_s3_sources s
+    JOIN public.tracks t ON t.id = s.track_id
+    JOIN public.storage_validated_digest_winners w USING (object_id)
+    JOIN public.storage_library_namespaces n
+      ON (n.id, n.environment_id) = (w.library_id, w.environment_id)
+    WHERE (s.track_id, s.object_id) = (r.reference_id, r.object_id)
+      AND (w.environment_id, w.library_id) = (r.environment_id, r.library_id)
+      AND n.owner_id IS NULL AND s.accepted_seq > 0 AND t.mbid IS NOT NULL
+      AND NOT w.quarantined AND w.deleting_at IS NULL AND w.delete_until <= clock_timestamp()
+    OFFSET 0
+) published
+WHERE r.environment_id = $1::text::uuid AND r.library_id = $2::text::uuid
+ORDER BY r.reference_id LIMIT 300";
 
 const SONGS_SQL: &str = "\
 SELECT DISTINCT ON (rec.mbid) rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
@@ -152,8 +162,21 @@ fn song(row: &Row) -> Result<Song, Error> {
     })
 }
 
-pub async fn newest(db: &impl PgQuery) -> Result<Vec<String>, Error> {
-    let rows = db.query_typed(NEWEST_SQL, &[]).await?;
+pub async fn starters(
+    db: &impl PgQuery,
+    environment: [u8; 16],
+    library: [u8; 16],
+) -> Result<Vec<String>, Error> {
+    use crate::storage_digest_read::uuid_text;
+    let rows = db
+        .query_typed(
+            STARTERS_SQL,
+            &[
+                (&uuid_text(environment), Type::TEXT),
+                (&uuid_text(library), Type::TEXT),
+            ],
+        )
+        .await?;
     rows.iter().map(|row| row.try_get("mbid")).collect()
 }
 

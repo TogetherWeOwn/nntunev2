@@ -16,41 +16,63 @@ async fn database() -> Client {
 }
 
 #[tokio::test]
-async fn private_publications_neither_appear_nor_displace_the_newest_shared_songs() {
+async fn private_publications_and_ineligible_winners_never_displace_shared_starters() {
     let db = database().await;
-    // Keep the production query's joins and limit, with connection-local relations only.
+    // Each excluded group alone could fill the limit, ahead of the eligible IDs.
     db.batch_execute(
         "
-        CREATE TEMP VIEW tracks AS SELECT n AS id, n AS mbid FROM generate_series(1,602) n;
+        CREATE TEMP TABLE tracks AS SELECT n AS id, n AS mbid FROM generate_series(1,2401) n;
         CREATE TEMP TABLE catalogue_s3_sources AS
-            SELECT id AS track_id, id AS object_id, id AS accepted_seq FROM tracks WHERE id<=301;
-        CREATE TEMP VIEW storage_validated_digest_winners AS
-            SELECT id AS object_id, 1 AS environment_id, (id>301)::int AS library_id FROM tracks;
-        CREATE TEMP VIEW storage_validated_digest_references AS
-            SELECT *, object_id AS reference_id FROM storage_validated_digest_winners;
+            SELECT id AS track_id, id AS object_id,
+                CASE WHEN id BETWEEN 1801 AND 2100 THEN 0 ELSE 2402-id END AS accepted_seq
+            FROM tracks;
+        CREATE TEMP TABLE storage_validated_digest_winners AS
+            SELECT id AS object_id,
+                md5(CASE WHEN id <= 300 THEN 'other' ELSE 'env' END)::uuid AS environment_id,
+                md5(CASE WHEN id BETWEEN 301 AND 600 THEN 'other'
+                         WHEN id BETWEEN 601 AND 900 THEN 'private' ELSE 'library' END)::uuid AS library_id,
+                id BETWEEN 901 AND 1200 AS quarantined,
+                CASE WHEN id BETWEEN 1201 AND 1500 THEN now() END AS deleting_at,
+                CASE WHEN id BETWEEN 1501 AND 1800 THEN 'infinity'::timestamptz
+                     ELSE '-infinity'::timestamptz END AS delete_until
+            FROM tracks;
+        CREATE TEMP TABLE storage_validated_digest_references AS
+            SELECT environment_id, library_id, object_id, object_id AS reference_id
+            FROM storage_validated_digest_winners;
         CREATE TEMP VIEW storage_library_namespaces(id, environment_id, owner_id) AS
-            VALUES (0,1,NULL::text),(1,1,'member'),(1,2,NULL);
-    ",
+            VALUES (md5('library')::uuid,md5('env')::uuid,NULL::text),
+                   (md5('library')::uuid,md5('other')::uuid,NULL),
+                   (md5('other')::uuid,md5('env')::uuid,NULL),
+                   (md5('private')::uuid,md5('env')::uuid,'member');
+        ",
     )
     .await
     .unwrap();
-    let query = NEWEST_SQL.replace("public.", "pg_temp.");
-    let newest = || async {
-        db.query(&query, &[])
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| r.get::<_, String>("mbid"))
-            .collect::<Vec<_>>()
-    };
-    let expected: Vec<_> = (2..=301).rev().map(|n| n.to_string()).collect();
-    assert_eq!(newest().await, expected);
-    db.batch_execute("INSERT INTO catalogue_s3_sources SELECT id,id,id FROM tracks WHERE id>301")
+    let query = STARTERS_SQL.replace("public.", "pg_temp.");
+    let scope = db
+        .query_one("SELECT md5('env'), md5('library'), md5('private')", &[])
         .await
         .unwrap();
-    assert_eq!(newest().await, expected);
-    db.batch_execute("DELETE FROM catalogue_s3_sources WHERE track_id<=301")
+    let environment: String = scope.get(0);
+    let library: String = scope.get(1);
+    let private: String = scope.get(2);
+    let rows = db.query(&query, &[&environment, &library]).await.unwrap();
+    let actual: Vec<_> = rows.iter().map(|r| r.get::<_, String>("mbid")).collect();
+    assert_eq!(
+        actual,
+        (2101..=2400).map(|n| n.to_string()).collect::<Vec<_>>()
+    );
+    assert!(db
+        .query(&query, &[&environment, &private])
+        .await
+        .unwrap()
+        .is_empty());
+    db.batch_execute("DELETE FROM catalogue_s3_sources WHERE track_id > 2100")
         .await
         .unwrap();
-    assert!(newest().await.is_empty());
+    assert!(db
+        .query(&query, &[&environment, &library])
+        .await
+        .unwrap()
+        .is_empty());
 }
