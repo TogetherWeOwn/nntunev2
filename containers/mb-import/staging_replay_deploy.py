@@ -1358,7 +1358,8 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
         receipt = compact_receipt(ref, active, original, candidate, migrator, epoch)
         size = sql(migrator, """SELECT coalesce(sum(pg_total_relation_size(c.oid)),0)
             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='mb_pruned' AND c.relkind='r';""")
+            WHERE c.relkind='r' AND (n.nspname='mb_pruned'
+                OR (n.nspname='public' AND c.relname='mb_release_barcode'));""")
         payload = json.dumps({"active": active, "row_sequence": original.split("|")[0] if original else None,
                               "compact_sequence": candidate.split("|")[0] if candidate else None,
                               "compact_bytes": int(size), "plan": receipt, "ref": ref})

@@ -1118,8 +1118,9 @@ python3 release_barcode_load.py load barcodes.tsv
 directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
 upserts it through `psql` in 500-row chunks, one transaction each, skipping
 releases the mirror lacks, so rerunning is safe. Credentials come from
-the `PG*` environment, as for the other loaders; run it with write access to the barcode table. A barcode
-MusicBrainz later removes stays until the table is rebuilt. To refresh, rerun
+the `PG*` environment, as for the other loaders. Run it with write access to the
+barcode table. A barcode MusicBrainz later removes from a surviving release
+requires the reload from empty described below. For routine refreshes, rerun
 both steps with a newer dump. Rollback is to stop running the loader and ship a
 forward migration dropping the table.
 
@@ -1133,13 +1134,25 @@ packed release cannot be the target of a foreign key, so triggers refuse a barco
 without its release and remove it with its release. Releases that replay adds or
 brings back have no barcode until the next `load`. After an undo, the rows take back
 the barcodes they lack when replay brings them to the compact layout's checkpoint,
-so keep `mb_pruned` until then. A `load` run before the rows catch up misses newer
-releases, so run it again afterwards.
+so keep `mb_pruned` and the builder login's barcode privileges until row replay
+reaches that checkpoint. The hand-back trigger runs as the builder and needs
+`SELECT` and `INSERT` on `public.mb_release_barcode`. A `load` run before the
+rows catch up misses newer releases, so run it again afterwards.
 
 Before cutover or after undo, a login without packed write access can reload the
 public table alone. While compact is live, a failure to write the overlay rolls
 back the whole chunk. A loader that can write both layouts needs `UPDATE` on the
 checkpoints it locks.
+
+To clear a barcode that disappeared from a surviving release, extract a fresh
+TSV from the newer dump. After an undo, wait for row replay to finish catching up
+before clearing anything. Pause replay and other barcode loads. In one transaction,
+run `DELETE FROM public.mb_release_barcode;` and, if the compact overlay exists,
+`DELETE FROM mb_pruned.delta_release_barcode WHERE barcode IS NOT NULL;`.
+Keep the overlay's NULL entries, which mask removed releases. Commit, then run
+`python3 release_barcode_load.py load barcodes.tsv` with write access to both
+layouts if the overlay exists. Verify the removed barcode is absent in each
+available layout before resuming replay and routine loads.
 
 The login that builds the compact layout owns that view and hands the barcodes
 back. Beside the rights in [0086](#credited-artists-0086), it needs `SELECT`,
@@ -1148,6 +1161,9 @@ back. Beside the rights in [0086](#credited-artists-0086), it needs `SELECT`,
 with `compact_barcode_rights_missing`, before it changes anything.
 The row barcodes must outlive the other row tables, so `compact-retire` does not
 drop them. Their foreign key to `mb_release` refuses it until that key is dropped.
+The `compact_bytes` reported by `compact-status` includes the retained
+`public.mb_release_barcode` table and its indexes in the activation and retirement
+storage cap.
 
 ## Release disambiguations (0114)
 
