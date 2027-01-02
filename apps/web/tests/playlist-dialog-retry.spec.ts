@@ -535,3 +535,71 @@ test('returning to the library after a failed delete load does not replay it and
 	expect(writes(api)).toEqual(['POST /v1/me/playlist-folders']);
 	expect(errors).toEqual([]);
 });
+
+test('a Search round trip dismisses only the playlist dialog load error', async ({ page }) => {
+	const { errors } = await openLibrary(page);
+	const sidebar = page.getByTestId('library-sidebar');
+	const run = sidebar.getByRole('link', { name: /^Morning run/ });
+
+	await page.route(dialogStyles, fail);
+	await chooseRowAction(page, run, 'Edit details');
+	await expect(failure(page)).toBeInViewport();
+
+	await chooseRowAction(page, run, 'Duplicate');
+	const duplicate = page.getByTestId('toast').filter({ hasText: 'Made Morning run (copy)' });
+	await expect(duplicate).toBeVisible();
+	await expect(failure(page)).toBeVisible();
+
+	await page.locator('a[href="/search"]').first().click();
+	await expect(page).toHaveURL(/\/search$/);
+	await expect(sidebar).toBeVisible();
+	await expect(failure(page)).toHaveCount(0);
+	await expect(duplicate).toBeVisible();
+
+	await sidebar.getByRole('link', { name: 'Your Library overview' }).click();
+	await expect(page).toHaveURL(/\/library$/);
+	await expect(failure(page)).toHaveCount(0);
+	await expect(duplicate).toBeVisible();
+	expect(errors).toEqual([]);
+});
+
+for (const rejectOn of ['Search', 'the second Library visit']) {
+	test(`a held dialog load can fail on ${rejectOn} without showing a stale error`, async ({ page }) => {
+		const { api, errors } = await openLibrary(page);
+		const sidebar = page.getByTestId('library-sidebar');
+		const run = sidebar.getByRole('link', { name: /^Morning run/ });
+		const gate = await holdDialogStyles(page, fail);
+		const preload = await page.evaluateHandle(() => {
+			const result = { failed: false };
+			window.addEventListener('vite:preloadError', () => { result.failed = true; }, { once: true });
+			return result;
+		});
+		const returnToLibrary = async () => {
+			await sidebar.getByRole('link', { name: 'Your Library overview' }).click();
+			await expect(page).toHaveURL(/\/library$/);
+		};
+
+		await chooseRowAction(page, run, 'Edit details');
+		await gate.inflight;
+		await page.locator('a[href="/search"]').first().click();
+		await expect(page).toHaveURL(/\/search$/);
+		await expect(sidebar).toBeVisible();
+
+		if (rejectOn !== 'Search') await returnToLibrary();
+		await gate.release();
+		await expect.poll(async () => (await preload.jsonValue()).failed).toBe(true);
+		await expect(failure(page)).toHaveCount(0);
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		if (rejectOn === 'Search') await returnToLibrary();
+		await expect(failure(page)).toHaveCount(0);
+
+		await chooseCreateFolder(page);
+		const dialog = page.getByRole('dialog', { name: 'Create folder' });
+		await expect(dialog.getByLabel('Name')).toBeFocused();
+		await page.keyboard.press('Escape');
+		await expect(dialog).toHaveCount(0);
+		await expect(failure(page)).toHaveCount(0);
+		expect(writes(api)).toEqual([]);
+		expect(errors).toEqual([]);
+	});
+}
