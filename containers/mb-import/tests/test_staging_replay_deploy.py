@@ -1742,6 +1742,34 @@ json.dump(state, open({str(db)!r}, "w"))
                 self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
             deploy.mirror_layout({})
 
+    def test_compact_storage_budget_counts_retained_barcodes(self):
+        h = self._compact_harness()
+        deploy.run(f"compact-build {h.ref}")
+        original_sql = cast(Mock, deploy.sql)
+
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""ATTACH DATABASE ':memory:' AS pg_catalog;
+                CREATE TABLE pg_catalog.pg_namespace (oid, nspname);
+                CREATE TABLE pg_catalog.pg_class (oid, relnamespace, relname, relkind);
+                INSERT INTO pg_namespace VALUES (1, 'mb_pruned'), (2, 'public');
+                INSERT INTO pg_class VALUES (1, 1, 'delta_release_barcode', 'r'),
+                    (2, 1, 'mb_release_barcode', 'v'), (3, 2, 'mb_release_barcode', 'r'),
+                    (4, 2, 'mb_release', 'r');""")
+            sizes = {1: deploy.COMPACT_RELATION_CAP - 1, 3: 1}
+            db.create_function("pg_total_relation_size", 1, sizes.__getitem__)
+
+            def sql(env: dict[str, str], statement: str, **kwargs: object):
+                if "pg_total_relation_size" in statement:
+                    return str(cast(int, db.execute(statement).fetchall()[0][0]))
+                return cast(str, original_sql(env, statement, **kwargs))
+
+            with patch.object(deploy, "sql", side_effect=sql):
+                deploy.run(f"compact-status {h.ref}")
+                size = cast(int, json.loads(h.output[-1])["compact_bytes"])
+                self.assertEqual(size, deploy.COMPACT_RELATION_CAP)
+                with self.assertRaisesRegex(deploy.Refused, "compact_candidate_not_ready"):
+                    deploy.run(f"compact-activate {h.ref} {printed_plan(h.output)}")
+
     def test_rollback_withdraws_every_compact_plan_and_fresh_status_recovers(self):
         h = self._compact_harness()
         ref, state = h.ref, h.state
