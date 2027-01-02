@@ -1695,7 +1695,7 @@ seed and enables the timer. If it lists them again, retry as above.
 
 ## Recording corrections
 
-When MusicBrainz merges or replaces a recording, the mirror drops its old id. A published track keeps that id, so its audio stops playing from the album, playlists and Liked Songs. [metadata_correction.py](../scripts/metadata_correction.py) moves such tracks to the recording that the mirror now lists for the same release and position. It moves playlist entries, likes and other track preferences, hidden songs and library membership with them. Files, track ids and listening history stay as they are.
+When MusicBrainz merges or replaces a recording, the mirror drops its old id. A published track keeps that id, so its audio stops playing from the album, playlists and Liked Songs. [metadata_correction.py](../scripts/metadata_correction.py) moves such tracks to the recording that the mirror now lists for the same release and position. It moves playlist entries, likes and other track preferences, hidden songs, library membership and legacy saved playlists with them. Files, track ids and listening history stay as they are.
 
 `NNTUNE_APP_DATABASE_URL` and `NNTUNE_MIRROR_DATABASE_URL` name the two databases. Without arguments the script is a dry run. It prints the corrections, the digest of that plan, and under `review` every track that it will not decide on. Nothing changes those tracks or what members saved from them:
 
@@ -1709,9 +1709,18 @@ When MusicBrainz merges or replaces a recording, the mirror drops its old id. A 
 | `different_song` | The title or length differs, or a length is unknown. |
 | `copies_disagree` | Copies of one recording would move to different places. |
 
-`--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It waits up to five seconds for each table lock, then reads the mirror again. It refuses if the plan has changed. Playlist and preference writes can wait during the mirror read and until the transaction ends.
+`legacy_playlist_saves` lists the old and new recording IDs and the identifying keys of legacy playlists
+in `member_library_items.track_ids` affected by the plan. Treat this report like a receipt because
+it can contain account IDs. The digest covers the track corrections. Apply reads the current
+playlists under lock so it also catches saves made after the dry run.
 
-Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Reordering a playlist counts as an edit. Rollback preserves the order and can leave entries pointing to the new recording while the audio is back on the old one. To line them up again, take a fresh dry run and apply its plan with a new receipt. Receipts hold account ids, so delete them when they are no longer needed.
+`--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It waits up to five seconds for each table lock, then reads the mirror again. It refuses if the plan has changed. Playlist and preference writes can wait during the mirror read and until the transaction ends.
+A legacy playlist keeps the first position of a corrected recording when the old and new IDs
+both appear, including case variants. Other entries keep their order and multiplicity.
+
+Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Reordering a playlist counts as an edit. For a legacy playlist, any write to the saved row counts as
+an edit. An untouched row gets back its exact original array, including order, case and duplicates.
+In a chained rollback, edits between corrections are preserved as well. Rollback preserves the order and can leave entries pointing to the new recording while the audio is back on the old one. To line them up again, take a fresh dry run and apply its plan with a new receipt. Receipts hold account ids, so delete them when they are no longer needed.
 
 To undo successive corrections, pass all their receipts to one command in newest-first order,
 for example `--rollback NEWEST OLDEST`. The command commits the entire rollback together and
@@ -1723,7 +1732,7 @@ The receipt is written just before the commit, so an apply that was stopped can 
 
 After an apply, run a dry run with `--receipt FILE` using that apply's receipt on the same app database. `late_saves` lists saved entries that still reference the receipt's old IDs for tracks still on their new recordings, including saves made from a page that was open during the apply. Each result names the table, both recording IDs and the entry's identifying keys. Treat this report like the receipt because it can contain account IDs. These entries are for operator review. The report does not change saves or add them to the apply plan.
 
-The report includes playlists saved in the old format that the web has yet to import (`member_library_items.track_ids`). Those playlists keep the old ID until reviewed. Requests are outside the correction and this report.
+The report includes late saves to legacy playlists. Requests are outside the correction and this report.
 
 A production run needs the owner's approval and a database role that can lock and write those tables.
 
