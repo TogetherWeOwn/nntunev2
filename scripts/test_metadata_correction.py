@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Which tracks a correction moves and which it leaves for a person."""
 
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from metadata_correction import Mirror, make_plan
+from metadata_correction import CorrectionError, read_receipt
 
 
 def track(name, recording, track_no=1, release="album", title="Harbour", duration_ms=180_000):
@@ -81,6 +87,38 @@ class PlanTests(unittest.TestCase):
         rows = [listing("one", release="full"), listing("two", 2, release="full"), listing("one", release="part")]
         found = plan(album, *rows, gone=["album"], alive=["one", "two"])
         self.assertEqual([row["editions"] for row in found["review"]], [["full"], ["full"]])
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_rejects_malformed_track_entries(self):
+        uid = "00000000-0000-0000-0000-000000000001"
+        valid = dict.fromkeys(("track_id", "recording", "new_recording"), uid)
+        cases: tuple[tuple[list[object], str], ...] = (
+            ([{}], "invalid track_id UUID"),
+            ([valid, None], "must be an object"),
+            ([{**valid, "track_id": 1}], "invalid track_id UUID"),
+            ([{**valid, "recording": " "}], "invalid recording UUID"),
+            ([{**valid, "new_recording": "invalid"}], "invalid new_recording UUID"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            for tracks, message in cases:
+                with self.subTest(tracks=tracks):
+                    path.write_text(json.dumps({"plan": "x", "tracks": tracks, "saved": []}))
+                    with self.assertRaisesRegex(CorrectionError, message):
+                        read_receipt(str(path))
+
+    def test_rejects_blank_receipt_argument(self):
+        script = Path(__file__).with_name("metadata_correction.py")
+        for path in ("", "  "):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    [sys.executable, str(script), "--receipt", path],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--receipt requires a non-blank file path", result.stderr)
+                self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

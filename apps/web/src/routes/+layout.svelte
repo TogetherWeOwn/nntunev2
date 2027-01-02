@@ -8,7 +8,7 @@
 	import type { Snippet } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onPaywall } from '#lib/billing/paywall-bus.js';
+	import { canReplacePaywall, matchesPaywallScope, onPaywall } from '#lib/billing/paywall-bus.js';
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from '#lib/library/storage-keys.js';
@@ -103,6 +103,7 @@
 		document.addEventListener('focusin', rememberFocus);
 		const lifetime = new AbortController();
 		const unsubscribe = onPaywall((model) => {
+			if (!canReplacePaywall(model, pendingPaywall ?? untrack(() => paywall))) return;
 			pendingPaywall = model;
 			void Promise.all([import('#lib/billing/PaywallModal.svelte'), import('#lib/auth-fence.js')]).then(([modal, fence]) => {
 				if (lifetime.signal.aborted || pendingPaywall !== model) return;
@@ -112,8 +113,6 @@
 					fence.subscribeAuthFenceInvalidation(closePaywall, lifetime.signal);
 				}
 				const open = untrack(() => paywall);
-				// A piece notice never replaces another action's prompt.
-				if (model.nonModal && open && open.dimension !== model.dimension) return;
 				if (!open || (open.nonModal && !model.nonModal)) {
 					const active = document.activeElement;
 					opener = active instanceof HTMLElement && active !== document.body
@@ -121,10 +120,10 @@
 				}
 				PaywallModal = modal.default;
 				paywall = model;
-			}, () => { pendingPaywall = null; });
-		}, (dimension) => {
-			if (!dimension || pendingPaywall?.dimension === dimension) pendingPaywall = null;
-			if (!dimension || untrack(() => paywall)?.dimension === dimension) closePaywall();
+			}, () => { if (pendingPaywall === model) pendingPaywall = null; });
+		}, (scope) => {
+			if (matchesPaywallScope(pendingPaywall, scope)) pendingPaywall = null;
+			if (matchesPaywallScope(untrack(() => paywall), scope)) closePaywall();
 		});
 		return () => {
 			document.removeEventListener('focusin', rememberFocus);

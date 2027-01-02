@@ -463,6 +463,54 @@ mod metadata_correction {
         assert_eq!(playlist(LIST).await, songs(&[12, 14, 11, 13, 15, 40]));
         assert_eq!(playlist(BOTH).await, songs(&[12, 40]));
         assert_eq!(opens(40).await, (200, Some(uid(TRACK, 7))));
+        let undo = receipt("reorder");
+        script(&["--apply", digest, "--receipt", &undo]).unwrap();
+        let body = serde_json::json!({"track_mbids": [song(10)]}).to_string();
+        let add = request(
+            "POST",
+            &format!("/v1/me/playlists/{BOTH}/tracks"),
+            body.into_bytes(),
+        );
+        assert_eq!(handle(&ctx, &add).await.status, 200);
+        let before_report = rows(&db, &STATE).await;
+        let report = script(&["--receipt", &undo]).unwrap();
+        assert_eq!(report["corrections"], serde_json::json!([]));
+        assert_eq!(
+            report["late_saves"],
+            serde_json::json!([{
+                "table": "member_playlist_tracks",
+                "old_recording": song(10),
+                "new_recording": song(40),
+                "entry": {"playlist_id": BOTH},
+            }])
+        );
+        assert_eq!(rows(&db, &STATE).await, before_report);
+
+        let reordered = songs(&[40, 15, 13, 41, 14, 12]);
+        let body = serde_json::json!({"track_mbids": reordered}).to_string();
+        let reorder = request(
+            "PUT",
+            &format!("/v1/me/playlists/{LIST}/tracks/order"),
+            body.into_bytes(),
+        );
+        assert_eq!(handle(&ctx, &reorder).await.status, 204);
+        assert_eq!(playlist(LIST).await, reordered);
+        script(&["--rollback", &undo]).unwrap();
+        assert_eq!(playlist(LIST).await, reordered);
+        assert_eq!(playlist(BOTH).await, songs(&[12, 40, 10]));
+        assert_eq!(opens(41).await, (200, None));
+
+        let plan = script(&[]).unwrap();
+        script(&[
+            "--apply",
+            plan["plan"].as_str().unwrap(),
+            "--receipt",
+            &receipt("realign"),
+        ])
+        .unwrap();
+        assert_eq!(playlist(LIST).await, reordered);
+        assert_eq!(playlist(BOTH).await, songs(&[12, 40]));
+        assert_eq!(opens(41).await, (200, Some(uid(TRACK, 2))));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
