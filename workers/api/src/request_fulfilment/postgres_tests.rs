@@ -216,6 +216,63 @@ async fn a_playable_save_fulfils_the_join_it_waited_for() {
 }
 
 #[tokio::test]
+async fn a_weekly_restart_leaves_one_live_job_for_its_target() {
+    const MBID: &str = "c0c00000-0000-4000-8000-000000000022";
+    let (pg, store) = (connect().await, PgFulfilmentStore::new(connect().await));
+    let old = job("weekly-parked", "recording", MBID, Origin::AutoPopular);
+    assert!(store.insert(&old).await.unwrap());
+    let old = super::transitions::not_on_source(old, NOW);
+    assert!(store.save(&old, old.version).await.unwrap());
+    let weekly = old.due_at;
+    let due = async || {
+        store
+            .due(weekly, 1000)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.request_id == old.request_id)
+    };
+    let parked = due().await.unwrap();
+
+    // Admission may commit after the tick reads its due batch.
+    let upper = MBID.to_ascii_uppercase();
+    let mut other = job("weekly-new", "recording", &upper, Origin::Human);
+    let admission = PgFulfilmentStore::new(connect().await);
+    assert!(admission.insert(&other).await.unwrap());
+    let mut next = parked.clone();
+    next.created_at = weekly;
+    let next = super::transitions::transition(next, State::Queued, weekly, weekly);
+    let saved = store.save(&next, parked.version).await.unwrap();
+    let live = "SELECT request_id FROM fulfilment_jobs WHERE target_kind = 'recording'
+                AND lower(target_mbid) = $1 AND state NOT IN ('playable', 'failed')
+                ORDER BY request_id";
+    let rows = pg.query(live, &[&MBID]).await.unwrap();
+    let ids: Vec<&str> = rows.iter().map(|row| row.get(0)).collect();
+    assert_eq!(ids, [other.request_id.as_str()]);
+    assert!(!saved);
+    assert_eq!(
+        store.get(&old.request_id).await.unwrap(),
+        Some(parked.clone())
+    );
+    assert!(due().await.is_none());
+
+    other.state = State::Failed {
+        reason: "cancelled".into(),
+    };
+    assert!(admission.save(&other, other.version).await.unwrap());
+    assert_eq!(due().await, Some(parked.clone()));
+    assert!(store.save(&next, parked.version).await.unwrap());
+    assert_eq!(
+        text(
+            &pg,
+            "SELECT state FROM fulfilment_jobs WHERE request_id = 'weekly-parked'"
+        )
+        .await,
+        "queued"
+    );
+}
+
+#[tokio::test]
 async fn an_owner_retry_leaves_one_live_job_for_its_target() {
     const MBID: &str = "c0c00000-0000-4000-8000-000000000003";
     const WEEK: i64 = 7 * 86_400;

@@ -454,11 +454,7 @@ pub(crate) async fn retry_owner_request(
     db(tx
         .execute_typed(TARGET_LOCK_SQL, &[(&target, Type::TEXT)])
         .await)?;
-    let taken = format!(
-        "SELECT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} \
-           AND state NOT IN ('playable', 'failed') AND request_id <> $2)"
-    );
-    if one::<bool>(&tx, &taken, &[(&target, Type::TEXT), (&job_id, Type::TEXT)]).await? {
+    if has_live_peer(&tx, &target, &job_id).await? {
         return Ok(false);
     }
     let sql = format!(
@@ -609,6 +605,14 @@ async fn map_request(pg: &impl PgQuery, request_id: &str, job: &str) -> Result<b
 const TARGET_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:' || ($1::jsonb->>'kind') || ':' \
        || lower($1::jsonb->>'mbid')))";
+
+async fn has_live_peer(pg: &impl PgQuery, target: &str, id: &str) -> Res<bool> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} \
+           AND state NOT IN ('playable', 'failed') AND request_id <> $2)"
+    );
+    one(pg, &sql, &[(&target, Type::TEXT), (&id, Type::TEXT)]).await
+}
 
 const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
      || jsonb_build_object('origin', 'human', 'priority', GREATEST(priority, $2)) \
@@ -812,13 +816,16 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     }
 
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
-        // The rows State::is_workable picks, less held jobs nobody waits for.
+        // Leave blocked restarts out of the batch. Save checks again under the target lock.
         let rechecked = RECHECKED.map(|reason| format!("'{reason}'")).join(", ");
         let sql = format!(
             "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
                    AND (state NOT IN ('needs_review', 'playable', 'failed') \
                      OR (state = 'failed' AND job->'state'->>'reason' IN ({rechecked}) \
-                       AND {STILL_WANTED})) \
+                       AND {STILL_WANTED} AND NOT EXISTS (SELECT FROM fulfilment_jobs live \
+                         WHERE live.target_kind = fulfilment_jobs.target_kind \
+                           AND lower(live.target_mbid) = lower(fulfilment_jobs.target_mbid) \
+                           AND live.state NOT IN ('playable', 'failed')))) \
                    AND {} \
                    ORDER BY (holds_slot OR state IN ('pulling', 'ingesting')) DESC, priority DESC, due_at, \
                      created_at, request_id LIMIT $3",
@@ -912,6 +919,15 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError> {
         let mut client = self.client.lock().await;
         let tx = db(client.read_committed().await)?;
+        // A save into a live state can restart a parked job. Match admission's
+        // lock order and read peers in a separate statement after taking the lock.
+        let live = !matches!(job.state, State::Playable | State::Failed { .. });
+        let target = db(serde_json::to_string(&job.target))?;
+        if live {
+            db(tx
+                .execute_typed(TARGET_LOCK_SQL, &[(&target, Type::TEXT)])
+                .await)?;
+        }
         let sql = "SELECT job::text FROM fulfilment_jobs WHERE request_id = $1 FOR UPDATE";
         let found = jobs(&tx, sql, &[(&job.request_id, Type::TEXT)]).await?;
         let Some(current) = found.into_iter().next() else {
@@ -919,6 +935,12 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         };
         let replan = current.state == State::Matching && current.origin != job.origin;
         if current.version != expected_version || replan {
+            return Ok(false);
+        }
+        if live
+            && matches!(current.state, State::Playable | State::Failed { .. })
+            && has_live_peer(&tx, &target, &job.request_id).await?
+        {
             return Ok(false);
         }
         let human = current.origin == Origin::Human;
