@@ -742,6 +742,30 @@ describe('choices a page has not sent when it is left or another tab chooses', (
 		vi.restoreAllMocks();
 	});
 
+	it('retries a pending removal after another album exceeds storage quota', async () => {
+		const account = memberAccount(1), tab = newTab('tab');
+		const page = await load(tab);
+		await page.settled();
+		account.meet = never;
+		expect(pressHeart(page)).toBe(false);
+		await settle();
+
+		const full = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+		const choices = vi.spyOn(local, 'setItem').mockImplementation(full);
+		const owed = vi.spyOn(tab.session, 'setItem').mockImplementation(full);
+		expect(page.toggle(album(uuid(2)))).toBe(true);
+		await settle();
+		choices.mockRestore();
+		owed.mockRestore();
+
+		account.meet = undefined;
+		const next = await load(tab);
+		await quiet(next);
+		expect(account.sent).toEqual(['DELETE']);
+		expect(account.rows.has(one.id)).toBe(false);
+		expect(next.has('album', one.id)).toBe(false);
+	});
+
 	it.each([
 		{ name: 'a save', held: [], change: (page: Page) => void pressHeart(page), pinned: [null] },
 		{ name: 'a removal', held: [1], change: (page: Page) => void pressHeart(page), pinned: [] },

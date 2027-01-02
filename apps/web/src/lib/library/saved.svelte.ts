@@ -103,9 +103,13 @@ function keep(kind: 'session' | 'local', key: string, by: string | null, name: s
 	const { [name]: _, ...kept } = readKept(kind, key, by);
 	const storage = browserStorage(kind);
 	try {
-		storage?.setItem(key, JSON.stringify([by, Object.fromEntries([...Object.entries(kept), ...(value === undefined ? [] : [[name, value]])].slice(-MAX_SAVED_ITEMS))]));
+		if (value === undefined && !Object.keys(kept).length) storage?.removeItem(key);
+		else {
+			if (value !== undefined) kept[name] = value;
+			storage?.setItem(key, JSON.stringify([by, Object.fromEntries(Object.entries(kept).slice(-MAX_SAVED_ITEMS))]));
+		}
 	} catch {
-		try { storage?.removeItem(key); } catch {}
+		// A failed write must leave previously queued changes available for the next page.
 	}
 }
 
