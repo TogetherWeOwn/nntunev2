@@ -21,10 +21,10 @@ pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 // edition per otherwise missing recording, preferring its own release.
 const PREFIX_SQL: &str = "\
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
-   NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid, similarity(name, $1) + 0.3 * ln(1 + releases) AS score \
+   NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid, similarity(name, $1) + 0.3 * ln(1 + releases) AS score, name AS sort_name \
  FROM mb_search_artist WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
  ORDER BY score DESC, name, mbid LIMIT $5) \
-UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL, similarity(name, $1) + 0.3 * ln(1 + releases) AS score \
+UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL, similarity(name, $1) + 0.3 * ln(1 + releases) AS score, name AS sort_name \
  FROM (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
   UNION ALL SELECT g.mbid, g.name, a.name, g.type, r.releases \
   FROM (SELECT mbid, name, \"type\", artist_mbid FROM mb_release_group \
@@ -37,7 +37,7 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL, simi
  ORDER BY score DESC, name, mbid LIMIT $6) \
 UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */t.title), \
    t.artist_name, NULL, \
-   t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text, t.score FROM ( \
+   t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text, t.score, t.title FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
     s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition \
   FROM mb_search_track s LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = s.mbid \
@@ -228,10 +228,12 @@ pub(crate) async fn suggest_mirror(
     let statement = editions.statement(&PREFIX, PREFIX_SQL);
     use unicode_normalization::UnicodeNormalization;
     let other: String = q.nfd().collect();
+    let mut reads = 0;
     let mut rows = Vec::new();
     for text in std::iter::once(q).chain((&other != q).then_some(&other)) {
         let exact = crate::catalogue_search::exact_pattern(text);
         for prefix in crate::catalogue_search::prefixes(text) {
+            reads += 1;
             let pattern = format!("{prefix}%");
             rows.extend(
                 db.query_with_overlays(
@@ -251,8 +253,12 @@ pub(crate) async fn suggest_mirror(
             );
         }
     }
-    let mut found = crate::catalogue_search::ranked(rows, suggestion, |s| s.kind as u8)
-        .map_err(|_| StoreError)?;
+    let mut found = if reads == 1 {
+        rows.iter().map(suggestion).collect::<Result<Vec<_>, _>>()
+    } else {
+        crate::catalogue_search::ranked(db, rows, suggestion, |s| s.kind as u8).await
+    }
+    .map_err(|_| StoreError)?;
     limit_kinds(&mut found, [artists, albums, tracks]);
     if q.contains(' ')
         && q.chars().count() >= 4

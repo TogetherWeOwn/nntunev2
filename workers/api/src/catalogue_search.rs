@@ -354,33 +354,35 @@ pub(crate) fn exact_pattern(q: &str) -> Option<String> {
     let needs_exact = q
         .chars()
         .any(|c| c == 'İ' || spellings(c).is_some() || lower_variant(c).is_some());
-    needs_exact.then(|| {
-        let mut pattern = String::new();
-        for c in q.chars() {
-            if let Some(other) = lower_variant(c) {
-                pattern.push_str(&format!("(?:{c}|{other})"));
-                continue;
-            }
-            let Some(all) = spellings(c) else {
-                match c {
-                    'İ' => pattern.push_str("(?:İ|i\u{307})"),
-                    'i' => pattern.push_str("[iİ]"),
-                    _ => pattern.push(c),
-                }
-                continue;
-            };
-            pattern.push('[');
-            for spelling in all.chars() {
-                // Inside brackets a backslash keeps ASCII punctuation literal.
-                if spelling.is_ascii_punctuation() {
-                    pattern.push('\\');
-                }
-                pattern.push(spelling);
-            }
-            pattern.push(']');
+    needs_exact.then(|| literal_pattern(&q))
+}
+
+fn literal_pattern(q: &str) -> String {
+    let mut pattern = String::new();
+    for c in q.chars() {
+        if let Some(other) = lower_variant(c) {
+            pattern.push_str(&format!("(?:{c}|{other})"));
+            continue;
         }
-        pattern
-    })
+        let Some(all) = spellings(c) else {
+            match c {
+                'İ' => pattern.push_str("(?:İ|i\u{307})"),
+                'i' => pattern.push_str("[iİ]"),
+                _ => pattern.push(c),
+            }
+            continue;
+        };
+        pattern.push('[');
+        for spelling in all.chars() {
+            // Inside brackets a backslash keeps ASCII punctuation literal.
+            if spelling.is_ascii_punctuation() {
+                pattern.push('\\');
+            }
+            pattern.push(spelling);
+        }
+        pattern.push(']');
+    }
+    pattern
 }
 
 #[derive(Clone, Copy)]
@@ -512,7 +514,8 @@ async fn run<T>(
     if reads == 1 {
         return Ok(rows.iter().map(hit).collect::<Result<_, _>>()?);
     }
-    Ok(ranked(rows, hit, |_| 0)?
+    Ok(ranked(db, rows, hit, |_| 0)
+        .await?
         .into_iter()
         .take(query.limit)
         .collect())
@@ -521,17 +524,14 @@ async fn run<T>(
 impl SearchQuery {
     // Bind a second spelling only when necessary. Keep indexed columns untouched.
     fn decomposed(&self) -> Option<Self> {
-        if self.q.is_ascii() {
+        if self.text.is_ascii() {
             return None;
         }
-        let q: String = self.q.nfd().collect();
-        if q == self.q {
+        let text: String = self.text.nfd().collect();
+        if text == self.text {
             return None;
         }
-        let (filters, text) = Filters::split(&q);
         Some(Self {
-            q,
-            filters,
             text,
             ..self.clone()
         })
@@ -548,9 +548,10 @@ pub(crate) fn prefixes(text: &str) -> impl Iterator<Item = String> {
     std::iter::once(pattern).chain(alternate)
 }
 
-// Stable sorting keeps SQL tie-breaks within each spelling. Keep the highest
+// Merge in SQL order, including the title before printed-title substitution. Keep the highest
 // scoring edition of each recording before applying the caller's limits.
-pub(crate) fn ranked<T>(
+pub(crate) async fn ranked<T>(
+    db: &impl PgQuery,
     rows: Vec<Row>,
     hit: fn(&Row) -> Result<T, Error>,
     kind: fn(&T) -> u8,
@@ -561,16 +562,74 @@ pub(crate) fn ranked<T>(
         ranked.push((
             kind(&item),
             row.try_get::<_, f64>("score")?,
+            row.try_get::<_, String>("sort_name")?,
             row.try_get::<_, String>("mbid")?,
             item,
         ));
     }
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+    // Rust byte order can disagree with the mirror's collation. Only ask for
+    // collation ranks if equal scores actually need distinct names compared.
+    let mut order = std::collections::HashMap::new();
+    if ranked
+        .windows(2)
+        .any(|w| w[0].0 == w[1].0 && w[0].1.total_cmp(&w[1].1).is_eq() && w[0].2 != w[1].2)
+    {
+        let names: Vec<_> = ranked.iter().map(|r| r.2.as_str()).collect();
+        let sql =
+            "SELECT name, dense_rank() OVER (ORDER BY name) FROM unnest($1::text[]) AS names(name)";
+        for row in db.query_typed(sql, &[(&names, Type::TEXT_ARRAY)]).await? {
+            order.insert(row.try_get::<_, String>(0)?, row.try_get::<_, i64>(1)?);
+        }
+    }
+    for tied in ranked.chunk_by_mut(|a, b| a.0 == b.0 && a.1.total_cmp(&b.1).is_eq()) {
+        tied.sort_by(|a, b| {
+            order
+                .get(&a.2)
+                .cmp(&order.get(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+    }
     let mut seen = std::collections::HashSet::new();
     Ok(ranked
         .into_iter()
-        .filter_map(|(kind, _, id, item)| seen.insert((kind, id)).then_some(item))
+        .filter_map(|(kind, _, _, id, item)| seen.insert((kind, id)).then_some(item))
         .collect())
+}
+
+// A tag can have a different normalization from every other field in the row.
+// Keep both patterns on the parameter side so the planner can use the indexes.
+#[derive(Default)]
+struct Tag {
+    pattern: Option<String>,
+    alternate: Option<String>,
+    exact: Option<String>,
+}
+
+impl Tag {
+    fn new(value: Option<&str>, pattern: fn(&str) -> String) -> Self {
+        let Some(value) = value else {
+            return Self::default();
+        };
+        let other: String = value.nfd().collect();
+        let alternate = (other != value).then(|| pattern(&other));
+        let exact = if alternate.is_some()
+            && (exact_pattern(value).is_some() || exact_pattern(&other).is_some())
+        {
+            Some(format!(
+                "(?:{}|{})",
+                literal_pattern(&searched(value)),
+                literal_pattern(&searched(&other))
+            ))
+        } else {
+            exact_pattern(value)
+        };
+        Self {
+            pattern: Some(pattern(value)),
+            alternate,
+            exact,
+        }
+    }
 }
 
 // Share parameter construction and the overlay query across all three hit types.
@@ -583,24 +642,17 @@ async fn search_rows(
 ) -> Result<Vec<Row>, Failure> {
     let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
     let filters = &query.filters;
-    let [artist, album, track] = [&filters.artist, &filters.album, &filters.track]
-        .map(|value| value.as_deref().map(contains));
+    let artist = Tag::new(filters.artist.as_deref(), contains);
+    let album = Tag::new(filters.album.as_deref(), contains);
+    let track = Tag::new(filters.track.as_deref(), contains);
+    let genre = Tag::new(filters.genre.as_deref(), |q| like(q, false));
+    let label = Tag::new(filters.label.as_deref(), |q| like(q, false));
     let (from, to) = filters.years.map_or((None, None), |(from, to)| {
         (Some(i32::from(from)), Some(i32::from(to)))
     });
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
-    let [genre, label] =
-        [&filters.genre, &filters.label].map(|value| value.as_deref().map(|q| like(q, false)));
     let text_exact = exact_pattern(&query.text);
-    let [artist_exact, album_exact, track_exact, genre_exact, label_exact] = [
-        &filters.artist,
-        &filters.album,
-        &filters.track,
-        &filters.genre,
-        &filters.label,
-    ]
-    .map(|value| value.as_deref().and_then(exact_pattern));
     let base = [
         (&query.text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
@@ -612,46 +664,57 @@ async fn search_rows(
         Kind::Artists => {
             artist_text = searched(&query.text);
             vec![
-                (&artist, Type::TEXT),
+                (&artist.pattern, Type::TEXT),
                 (&wide, Type::TEXT),
-                (&genre, Type::TEXT),
+                (&genre.pattern, Type::TEXT),
                 (&text_exact, Type::TEXT),
-                (&artist_exact, Type::TEXT),
-                (&genre_exact, Type::TEXT),
+                (&artist.exact, Type::TEXT),
+                (&genre.exact, Type::TEXT),
                 (&artist_text, Type::TEXT),
+                (&artist.alternate, Type::TEXT),
+                (&genre.alternate, Type::TEXT),
             ]
         }
         Kind::Albums => vec![
-            (&artist, Type::TEXT),
-            (&album, Type::TEXT),
+            (&artist.pattern, Type::TEXT),
+            (&album.pattern, Type::TEXT),
             (&from, Type::INT4),
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
-            (&genre, Type::TEXT),
-            (&label, Type::TEXT),
+            (&genre.pattern, Type::TEXT),
+            (&label.pattern, Type::TEXT),
             (&text_exact, Type::TEXT),
-            (&artist_exact, Type::TEXT),
-            (&album_exact, Type::TEXT),
-            (&genre_exact, Type::TEXT),
-            (&label_exact, Type::TEXT),
+            (&artist.exact, Type::TEXT),
+            (&album.exact, Type::TEXT),
+            (&genre.exact, Type::TEXT),
+            (&label.exact, Type::TEXT),
+            (&artist.alternate, Type::TEXT),
+            (&album.alternate, Type::TEXT),
+            (&genre.alternate, Type::TEXT),
+            (&label.alternate, Type::TEXT),
         ],
         Kind::Tracks => vec![
-            (&artist, Type::TEXT),
-            (&album, Type::TEXT),
-            (&track, Type::TEXT),
+            (&artist.pattern, Type::TEXT),
+            (&album.pattern, Type::TEXT),
+            (&track.pattern, Type::TEXT),
             (&from, Type::INT4),
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
-            (&genre, Type::TEXT),
-            (&label, Type::TEXT),
+            (&genre.pattern, Type::TEXT),
+            (&label.pattern, Type::TEXT),
             (&text_exact, Type::TEXT),
-            (&artist_exact, Type::TEXT),
-            (&album_exact, Type::TEXT),
-            (&track_exact, Type::TEXT),
-            (&genre_exact, Type::TEXT),
-            (&label_exact, Type::TEXT),
+            (&artist.exact, Type::TEXT),
+            (&album.exact, Type::TEXT),
+            (&track.exact, Type::TEXT),
+            (&genre.exact, Type::TEXT),
+            (&label.exact, Type::TEXT),
+            (&artist.alternate, Type::TEXT),
+            (&album.alternate, Type::TEXT),
+            (&track.alternate, Type::TEXT),
+            (&genre.alternate, Type::TEXT),
+            (&label.alternate, Type::TEXT),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();

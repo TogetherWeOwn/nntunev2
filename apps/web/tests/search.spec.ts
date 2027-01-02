@@ -165,20 +165,25 @@ test('an empty library gets a plain empty state', async ({ page }) => {
 
 test('Playlists links and requests preserve both spellings of Café', async ({ page }) => {
 	await installSearchMocks(page);
-	const titles = ['Café', 'Cafe\u0301', 'Café Noir'];
-	await page.route('**/v1/search/playlists?*', (route) => route.fulfill({
-		json: { items: titles.map((name, i) => ({ ...publicPlaylists[0], id: 'p'.repeat(21) + i, name })) }
-	}));
+	const long = 'a'.repeat(96) + 'Cafe\u0301';
+	const titles = ['Café', 'Cafe\u0301', 'Café Noir', long];
+	await page.route('**/v1/search/playlists?*', (route) => {
+		const q = new URL(route.request().url()).searchParams.get('q')?.normalize('NFC');
+		const items = titles.filter(name => q && name.normalize('NFC').includes(q))
+			.map((name, i) => ({ ...publicPlaylists[0], id: 'p'.repeat(21) + i, name }));
+		return route.fulfill({ json: { items } });
+	});
 	const main = page.getByRole('main');
-	for (const q of titles.slice(0, 2)) {
+	for (const q of ['Café', 'Cafe\u0301', long]) {
+		const expected = q === long ? [long] : titles;
 		await page.goto('/search?' + new URLSearchParams({ q }));
 		const link = main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: 'Playlists' });
 		await expect(link).toHaveAttribute('href', '/search?' + new URLSearchParams({ q, type: 'playlists' }));
-		await expect(main.getByRole('status')).toHaveText(`3 results for “${q}”.`);
+		await expect(main.getByRole('status')).toHaveText(`${expected.length} ${expected.length === 1 ? 'result' : 'results'} for “${q}”.`);
 		const request = page.waitForRequest((req) => new URL(req.url()).pathname === '/v1/search/playlists');
 		await link.click();
 		expect(new URL((await request).url()).searchParams.get('q')).toBe(q);
-		for (const title of titles) await expect(main.getByText(title, { exact: true })).toBeVisible();
+		for (const title of expected) await expect(main.getByText(title, { exact: true })).toBeVisible();
 	}
 });
 

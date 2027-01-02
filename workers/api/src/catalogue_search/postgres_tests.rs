@@ -1267,3 +1267,39 @@ async fn ordinary_album_search_ranks_every_match_before_the_top_twenty() {
         );
     }
 }
+
+#[tokio::test]
+async fn unicode_tags_match_independently() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let title = "De\u{301}ja\u{300}zz";
+    seed(&tx, &[(title, 0)]).await;
+    tx.batch_execute(
+        "UPDATE public.mb_artist SET name = 'Café' WHERE mbid IN (SELECT artist FROM album);
+        SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for q in [
+        "artist:Café track:Déjàzz",
+        "artist:Cafe\u{301} track:De\u{301}ja\u{300}zz",
+        "artist:Café track:De\u{301}ja\u{300}zz",
+    ] {
+        let found = search(&tx, q).await;
+        assert_eq!(found.tracks.len(), 1, "{q}");
+        assert_eq!(found.tracks[0].title, title);
+    }
+}
+
+#[tokio::test]
+async fn unicode_ties_use_sql_order_before_limit() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let first = "Cafe\u{301}zz";
+    seed(&tx, &[("Cafézz", 0), (first, 0)]).await;
+    let query = parse_search_query("q=Cafézz&limit=1").unwrap();
+    let found = search_mirror(&tx, &query, None).await.unwrap();
+    assert_eq!(found.artists[0].name, first);
+    assert_eq!(found.albums[0].title, first);
+    assert_eq!(found.tracks[0].title, first);
+}

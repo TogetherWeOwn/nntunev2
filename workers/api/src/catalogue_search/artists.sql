@@ -1,3 +1,4 @@
+-- $12 to $13 are optional NFD alternatives for $5, $7.
 -- $1 free text, $2 limit, $3 `like_pattern(text)`, $4 the artists to keep or NULL
 -- for all, $5 the `artist:` ILIKE pattern or NULL, $6 as albums.sql's $10, $7 the `genre:` LIKE pattern, a
 -- whole genre name, or NULL (the artists with that genre; it also narrows the 300), $8 to $10 as
@@ -21,11 +22,11 @@ WITH starts AS MATERIALIZED (
      WHERE lower(s.name) LIKE $3 || '%'
        AND ($8::text IS NULL OR s.name ~* ('^' || $8))
        AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-       AND ($5::text IS NULL OR s.name ILIKE $5)
+       AND ($5::text IS NULL OR (s.name ILIKE $5 OR s.name ILIKE $12))
        AND ($9::text IS NULL OR s.name ~* $9)
        AND ($7::text IS NULL OR s.mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $7
+                                        WHERE (lower(g.name) LIKE $7 OR lower(g.name) LIKE $13)
                                           AND ($10::text IS NULL OR g.name ~* ('^' || $10 || '$'))))
      ORDER BY lower(s.name) LIKE $3 DESC, s.releases DESC, s.mbid ASC LIMIT 300)
     UNION ALL
@@ -34,11 +35,11 @@ WITH starts AS MATERIALIZED (
      WHERE lower(s.name) LIKE 'the ' || $3 || '%'
        AND ($8::text IS NULL OR s.name ~* ('^the ' || $8))
        AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-       AND ($5::text IS NULL OR s.name ILIKE $5)
+       AND ($5::text IS NULL OR (s.name ILIKE $5 OR s.name ILIKE $12))
        AND ($9::text IS NULL OR s.name ~* $9)
        AND ($7::text IS NULL OR s.mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $7
+                                        WHERE (lower(g.name) LIKE $7 OR lower(g.name) LIKE $13)
                                           AND ($10::text IS NULL OR g.name ~* ('^' || $10 || '$'))))
      ORDER BY s.releases DESC, s.mbid ASC LIMIT 300)),
 cand AS (
@@ -50,7 +51,7 @@ cand AS (
     WHERE char_length($11) >= 4 AND ($11 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
       AND s.name % $1
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR s.name ILIKE $5)
+      AND ($5::text IS NULL OR (s.name ILIKE $5 OR s.name ILIKE $12))
       AND ($9::text IS NULL OR s.name ~* $9)
     UNION
     SELECT s.mbid, s.name, s.releases
@@ -59,7 +60,7 @@ cand AS (
       AND s.name ILIKE '% ' || $3 || '%'
       AND ($8::text IS NULL OR s.name ~* (' ' || $8))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR s.name ILIKE $5)
+      AND ($5::text IS NULL OR (s.name ILIKE $5 OR s.name ILIKE $12))
       AND ($9::text IS NULL OR s.name ~* $9)
     UNION
     SELECT s.mbid, s.name, s.releases
@@ -67,9 +68,9 @@ cand AS (
     WHERE s.name ILIKE $6
       AND ($8::text IS NULL OR s.name ~* $8)
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR s.name ILIKE $5)
+      AND ($5::text IS NULL OR (s.name ILIKE $5 OR s.name ILIKE $12))
       AND ($9::text IS NULL OR s.name ~* $9))
-SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country, h.score::float8 AS score
+SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country, h.name AS sort_name, h.score::float8 AS score
 FROM (SELECT c.mbid, c.name,
              similarity(c.name, $1)
              + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($8::text IS NULL OR c.name ~* ('^' || $8)) THEN 0.35 ELSE 0 END
@@ -79,7 +80,7 @@ FROM (SELECT c.mbid, c.name,
       -- `genre:` is applied to every arm here, and to the two prefix arms before their 300 cut.
       WHERE ($7::text IS NULL OR c.mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                            JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                           WHERE lower(g.name) LIKE $7
+                                           WHERE (lower(g.name) LIKE $7 OR lower(g.name) LIKE $13)
                                              AND ($10::text IS NULL OR g.name ~* ('^' || $10 || '$'))))
       ORDER BY score DESC, c.name ASC, c.mbid ASC LIMIT $2) h
 JOIN public.mb_artist a ON a.mbid = h.mbid

@@ -1,3 +1,4 @@
+-- $18 to $21 are optional NFD alternatives for $5, $6, $11, $12.
 -- $1 free text, $2 limit, $3 `like_pattern(text)`, $4 the release groups to keep or
 -- NULL for all, $5 and $6 the `artist:` and `album:` ILIKE patterns, $7 and $8 the `year:`
 -- range, $9 `tag:new` (each NULL or false when absent), $10 the free text as an ILIKE
@@ -23,7 +24,7 @@ labelled AS MATERIALIZED (
     SELECT DISTINCT r.release_group_mbid AS mbid
     FROM (SELECT rl.release_mbid FROM public.mb_release_label rl
           JOIN public.mb_label l ON l.mbid = rl.label_mbid
-          WHERE $12::text IS NOT NULL AND lower(l.name) LIKE $12
+          WHERE $12::text IS NOT NULL AND (lower(l.name) LIKE $12 OR lower(l.name) LIKE $21)
             AND ($17::text IS NULL OR l.name ~* ('^' || $17 || '$'))
           ORDER BY rl.release_mbid LIMIT 2000) held
     JOIN public.mb_release r ON r.mbid = held.release_mbid),
@@ -56,9 +57,13 @@ named AS MATERIALIZED (
      WHERE $5::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($5, 2, length($5) - 2) || '%'
      ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 20)
     UNION ALL
+    (SELECT mbid, lower(btrim($1)), substr($18, 2, length($18) - 2), false FROM public.mb_artist
+     WHERE $18::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($18, 2, length($18) - 2) || '%'
+     ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 20)
+    UNION ALL
     (SELECT ag.artist_mbid, lower(btrim($1)), NULL, false FROM public.mb_genre g
      JOIN public.mb_artist_genre ag ON ag.genre_mbid = g.mbid
-     WHERE $11::text IS NOT NULL AND lower(g.name) LIKE $11
+     WHERE $11::text IS NOT NULL AND (lower(g.name) LIKE $11 OR lower(g.name) LIKE $20)
        AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))
      LIMIT 20)),
 crowded AS MATERIALIZED (
@@ -85,6 +90,10 @@ live_groups AS MATERIALIZED (
           UNION
           (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
            WHERE $6::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($6, 2, length($6) - 2) || '%'
+           ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
+          UNION
+          (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+           WHERE $19::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($19, 2, length($19) - 2) || '%'
            ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
           UNION
           (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM (SELECT DISTINCT mbid, title FROM named) n CROSS JOIN tagged t
@@ -143,15 +152,15 @@ starts AS MATERIALIZED (
     WHERE t.value AND lower(s.name) LIKE $3 || '%'
       AND ($13::text IS NULL OR s.name ~* ('^' || $13))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
+      AND ($5::text IS NULL OR ((s.search_text ILIKE $5 OR s.search_text ILIKE $18) AND (s.artist_name ILIKE $5 OR s.artist_name ILIKE $18)))
       AND ($14::text IS NULL OR s.artist_name ~* $14)
-      AND ($6::text IS NULL OR (s.search_text ILIKE $6 AND s.name ILIKE $6))
+      AND ($6::text IS NULL OR ((s.search_text ILIKE $6 OR s.search_text ILIKE $19) AND (s.name ILIKE $6 OR s.name ILIKE $19)))
       AND ($15::text IS NULL OR s.name ~* $15)
       AND ($7::int IS NULL OR s.year BETWEEN $7 AND $8)
       AND (NOT $9::bool OR s.year = extract(year FROM now() AT TIME ZONE 'UTC'))
       AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $11
+                                        WHERE (lower(g.name) LIKE $11 OR lower(g.name) LIKE $20)
                                           AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
       AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled)))
     ORDER BY lower(s.name) LIKE $3 DESC, s.releases DESC, s.mbid ASC
@@ -167,15 +176,15 @@ tagged_cand AS (
             AND $1 <% s.search_text)
            OR (s.search_text ILIKE $10 AND ($13::text IS NULL OR s.search_text ~* $13)))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
+      AND ($5::text IS NULL OR ((s.search_text ILIKE $5 OR s.search_text ILIKE $18) AND (s.artist_name ILIKE $5 OR s.artist_name ILIKE $18)))
       AND ($14::text IS NULL OR s.artist_name ~* $14)
-      AND ($6::text IS NULL OR (s.search_text ILIKE $6 AND s.name ILIKE $6))
+      AND ($6::text IS NULL OR ((s.search_text ILIKE $6 OR s.search_text ILIKE $19) AND (s.name ILIKE $6 OR s.name ILIKE $19)))
       AND ($15::text IS NULL OR s.name ~* $15)
       AND ($7::int IS NULL OR s.year BETWEEN $7 AND $8)
       AND (NOT $9::bool OR s.year = extract(year FROM now() AT TIME ZONE 'UTC'))
       AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $11
+                                        WHERE (lower(g.name) LIKE $11 OR lower(g.name) LIKE $20)
                                           AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
       AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled)))),
 cand AS (
@@ -191,7 +200,7 @@ cand AS (
            OR (position(' ' in $1) > 0 AND $1 <% s.search_text))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[])))
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
-       a.artist_mbid::text AS artist_mbid, h.artist_name AS artist, h.score::float8 AS score
+       a.artist_mbid::text AS artist_mbid, h.artist_name AS artist, h.name AS sort_name, h.score::float8 AS score
 FROM (SELECT c.mbid, c.name, c.artist_name,
              -- An unfinished ASCII word of k = 2 or 3 characters shares its first k
              -- padded trigrams with the title. If the last pair never occurs again,

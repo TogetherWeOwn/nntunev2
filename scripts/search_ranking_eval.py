@@ -10,11 +10,13 @@ does. It only reads. Exits 1 when any query misses its expected rank (position 1
 """
 
 import argparse
+import json
 import re
 import statistics
 import subprocess
 import sys
 import unicodedata
+from collections.abc import Sequence
 from pathlib import Path
 
 SQL = Path(__file__).resolve().parents[1] / "workers/api/src/catalogue_search"
@@ -45,14 +47,14 @@ CASES = [
     ("the w", "artists", "The Who", None),
 ]
 TYPES = {
-    "artists": "text[], text, text, text, text, text, text, text",
-    "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text",
-    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text",
+    "artists": "text[], text, text, text, text, text, text, text, text, text",
+    "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text, text, text",
+    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text, text, text, text, text",
 }
 FILTERS = {
-    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, :'searched'",
-    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL",
-    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL",
+    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, :'searched', NULL, NULL",
+    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
 }
 COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
 
@@ -82,7 +84,7 @@ def searched(query):
     return "İ".join(part.lower() for part in query.split("İ"))
 
 
-def lower_variant(c):
+def lower_variant(c: str) -> str | None:
     """The spelling PostgreSQL gets by lowercasing an NFC capital."""
     if len(c.upper()) > 1:
         parts = unicodedata.normalize("NFD", c)
@@ -93,10 +95,14 @@ def lower_variant(c):
     return None
 
 
-def pattern(query):
+def raw_pattern(query):
     """The first indexed prefix in workers/api/src/catalogue_search.rs."""
-    return "".join("_" if spellings(c) else "_%" if i and lower_variant(c) else c
-                   for i, c in enumerate(searched(query))).replace("İ", "i%")
+    return "".join("_" if spellings(c) else c for c in searched(query))
+
+
+def pattern(query: str) -> str:
+    prefix = raw_pattern(query)
+    return "".join("_%" if i and lower_variant(c) else c for i, c in enumerate(prefix)).replace("İ", "i%")
 
 
 def exact_pattern(query):
@@ -112,36 +118,64 @@ def exact_pattern(query):
     for c in query:
         if other := lower_variant(c):
             letters[c] = f"(?:{c}|{other})"
-    return "".join(bracket(spellings(c)) if spellings(c) else letters.get(c, c) for c in query)
+    return "".join(bracket(group) if (group := spellings(c)) else letters.get(c, c) for c in query)
 
 
-def run(dsn, kind, query, limit, runs, floor="0.6"):
+def run(dsn: str, kind: str, query: str, limit: int, runs: int, floor: str = "0.6") -> tuple[list[list[str]], float]:
     query = unicodedata.normalize("NFC", " ".join(query.split()))
-    rows, ms = [], 0.0
+    reads = 0
+    rows: list[list[str]] = []
+    ms = 0.0
     for spelling in dict.fromkeys((query, unicodedata.normalize("NFD", query))):
         prefix = pattern(spelling)
-        prefixes = [prefix]
+        prefixes: list[str | None] = [None]
         if prefix and (other := lower_variant(prefix[0])):
             prefixes.append(other + prefix[1:])
         for candidate in prefixes:
-            extra, elapsed = run_prefix(dsn, kind, spelling, limit, runs, floor, candidate)
+            reads += 1
+            extra, elapsed = run_prefix(dsn, kind, spelling, limit, runs, floor, candidate, searched(spelling))
             rows.extend(extra)
             ms += elapsed
-    best = {}
-    for row in sorted(rows, key=lambda row: float(row[-1]), reverse=True):
-        best.setdefault(row[0], row[:-1])
+    rows.sort(key=lambda row: -float(row[-1]))
+    order: dict[str, int] = {}
+    if reads > 1:
+        if any(a[-1] == b[-1] and a[-2] != b[-2] for a, b in zip(rows, rows[1:])):
+            order = collation_ranks(dsn, [row[-2] for row in rows])
+        rows.sort(key=lambda row: (-float(row[-1]), order.get(row[-2], 0), row[0]))
+    best: dict[str, list[str]] = {}
+    for row in rows:
+        best.setdefault(row[0], row[:-2])
     return list(best.values())[:limit], ms
 
 
-def run_prefix(dsn, kind, query, limit, runs, floor, prefix):
+def collation_ranks(dsn: str, names: list[str]) -> dict[str, int]:
+    """Use the mirror's collation when merging equal scores from separate reads."""
+    sql = """SELECT dense_rank() OVER (ORDER BY name)
+             FROM json_array_elements_text(:'names'::json) WITH ORDINALITY AS t(name, n)
+             ORDER BY n;"""
+    result = subprocess.run(
+        ["psql", dsn, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-v", f"names={json.dumps(names)}"],
+        input=sql, capture_output=True, text=True, check=True,
+    )
+    return dict(zip(names, map(int, result.stdout.splitlines()), strict=True))
+
+
+def execute(args: Sequence[str], *, input: str, alternate: str | None, text: str) -> list[str]:
+    args = [*args, "-v", f"searched={text}"]
+    if alternate is not None:
+        args.extend(["-v", f"p={alternate}"])
+    return subprocess.run(args, input=input, capture_output=True, text=True, check=True).stdout.splitlines()
+
+
+def run_prefix(dsn, kind, query, limit, runs, floor, prefix: str | None, text: str):
     sql = (SQL / f"{kind}.sql").read_text()
     script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]
     script += [f"EXECUTE q(:'q', {limit}, :'p', {FILTERS[kind]});"] * runs
-    out = subprocess.run(
-        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={prefix}", "-v", f"searched={searched(query)}", "-v", f"x={exact_pattern(query)}"],
-        input="\n".join(script), capture_output=True, text=True, check=True,
-    ).stdout.splitlines()
+    out = execute(
+        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}", "-v", f"x={exact_pattern(query)}"],
+        input="\n".join(script), alternate=prefix, text=text,
+    )
     times = [float(m[1]) for line in out if (m := re.match(r"Time: ([0-9.]+) ms", line))]
     rows = [line.split("\t") for line in out if "\t" in line]
     first = rows[: len(rows) // runs]

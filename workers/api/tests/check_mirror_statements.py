@@ -164,6 +164,10 @@ def fill(sql: str, types: list[str], given: int | None, text: str) -> str:
     def value(match):
         number = int(match[1])
         kind = types[number - 1]
+        # The ASCII fixture has no second spelling. A paired LIKE pattern is
+        # absent even when its primary filter is supplied.
+        if re.search(rf"\b([\w.()]+ I?LIKE )\$\d+ OR \1\${number}\b", sql):
+            return f"NULL::{kind}"
         if number != given and (kind == "boolean" or tested(sql, number)):
             return "false" if kind == "boolean" else f"NULL::{kind}"
         if kind in ("smallint", "integer", "bigint", "real", "double precision"):
