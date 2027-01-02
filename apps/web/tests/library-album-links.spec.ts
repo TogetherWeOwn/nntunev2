@@ -6,8 +6,16 @@ import { test } from './helpers/private-music-fixture.js';
 const id = (n: number) => `73000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const title = 'Echoes';
 const north = { artist: 'North', song: 'Northbound', group: id(1), release: id(2), recording: id(3), track: id(4) };
-const south = { artist: 'South', song: 'Southbound', group: id(5), release: id(6), recording: id(7), track: id(8) };
+const south = { artist: 'South', song: 'Southbound', release: id(6), recording: id(7), track: id(8) };
 const missing = id(9);
+const notFound = { status: 404, json: { code: 'not_found', message: 'not found', retryable: false } };
+const release = (album: typeof south, releaseGroup: string | null) => ({
+	mbid: album.release, release_group_mbid: releaseGroup, title, artist: album.artist, release_type: 'Album', year: 2020
+});
+const tracks = (album: typeof south) => [{
+	mbid: album.recording, title: album.song, artist: album.artist, release_mbid: album.release,
+	duration_ms: 14_000, medium_no: 1, track_no: 1, available: true, track_id: album.track
+}];
 
 test.beforeEach(async ({ page, origin }) => {
 	const [{ body: audio }] = privateStagingAudio();
@@ -21,21 +29,21 @@ test.beforeEach(async ({ page, origin }) => {
 	await page.route('**/v1/me/settings', (route) => route.fulfill({ json: { show_unavailable: true } }));
 	await page.route('**/v1/artists', (route) => route.fulfill({ json: [] }));
 	await page.route('**/v1/releases', (route) => route.fulfill({ json: [
-		{ mbid: north.release, release_group_mbid: north.group, title, artist: north.artist, release_type: 'Album' },
-		{ mbid: south.release, title, artist: south.artist, release_type: 'Album' },
-		{ mbid: missing, title: 'Missing album', artist: 'East', release_type: 'Album' }
+		release(north, north.group),
+		release(south, null),
+		{ mbid: missing, release_group_mbid: null, title: 'Missing album', artist: 'East', release_type: 'Album' }
 	] }));
+	await page.route((url) => /^\/v1\/releases\/[^/]+$/.test(url.pathname), (route) =>
+		route.fulfill(new URL(route.request().url()).pathname === `/v1/releases/${south.release}`
+			? { json: { release: release(south, null), tracks: tracks(south) } }
+			: notFound));
 	await page.route((url) => url.pathname.startsWith('/v1/release-groups/'), (route) => {
 		const requested = new URL(route.request().url()).pathname.split('/').at(-1);
-		const album = albums.find(({ group, release }) => requested === group || requested === release);
-		if (!album) return route.fulfill({ status: 404, json: { error: 'Album not found' } });
+		if (requested !== north.group && requested !== north.release) return route.fulfill(notFound);
 		return route.fulfill({ json: {
-			album: { mbid: album.group, title, type: 'Album', artist: album.artist, release_mbid: album.release, art_url: null },
-			versions: [{ release_mbid: album.release, title, year: 2020, countries: [], track_count: 1, playable_count: 1 }],
-			tracks: [{
-				mbid: album.recording, title: album.song, artist: album.artist, release_mbid: album.release,
-				duration_ms: 14_000, medium_no: 1, track_no: 1, available: true, track_id: album.track
-			}]
+			album: { mbid: north.group, title, type: 'Album', artist: north.artist, release_mbid: north.release, art_url: null },
+			versions: [{ release_mbid: north.release, title, year: 2020, countries: [], track_count: 1, playable_count: 1 }],
+			tracks: tracks(north)
 		} });
 	});
 });
@@ -55,6 +63,7 @@ for (const source of [
 			await expect(page).toHaveURL(`${origin}/album/${destination}`);
 			await expect(main.getByRole('heading', { level: 1, name: title })).toBeVisible();
 			await expect(main.getByText(album.artist, { exact: true }).first()).toBeVisible();
+			await expect(main.getByText(album.song, { exact: true })).toBeVisible();
 			await main.getByRole('button', { name: `Play ${title}`, exact: true }).click();
 			await expect(page.getByTestId('library-now-playing').first()).toContainText(album.song);
 			await expect.poll(() => page.evaluate(() => Array.from(document.querySelectorAll('audio'))
