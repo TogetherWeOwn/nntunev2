@@ -68,7 +68,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private readonly setVolumeNode: (v: number) => void;
 	private readonly idle: (resting: boolean) => void;
 	private readonly cache = new PieceCache();
-	private canShorten: boolean;
+	private readonly allowShort: boolean;
+	private canShorten = false;
 	private shortPieces = false;
 	private map: PieceMap;
 	private lastIndex: number;
@@ -108,7 +109,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.fetchPiece = args.fetchPiece;
 		this.setVolumeNode = args.setVolume;
 		this.idle = args.idle;
-		this.canShorten = args.shortPieces === true && args.durationMs < SHORT_BASE * SHORT_MS;
+		this.allowShort = args.shortPieces === true && args.durationMs < SHORT_BASE * SHORT_MS;
 		this.map = new PieceMap(args.durationMs, PIECE_MS);
 		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
 		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
@@ -342,16 +343,16 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.budgetWait = false;
 	}
 
-	private changeLayout(job: SeekJob | null, short: boolean): void {
+	private useShortPieces(job: SeekJob): void {
 		this.dropFlight();
 		this.cache.clear();
 		this.canShorten = false;
-		this.shortPieces = short;
-		const ms = short ? SHORT_MS : PIECE_MS;
+		this.shortPieces = true;
+		const ms = SHORT_MS;
 		this.map = new PieceMap(this.durationMs, ms);
 		this.lastIndex = Math.ceil(this.durationMs / ms) - 1;
 		this.maxIndex = this.lastIndex + (this.durationMs % ms === 0 ? 1 : 0);
-		if (job) job.piece = this.map.pieceAt(job.ms);
+		job.piece = this.map.pieceAt(job.ms);
 	}
 
 	private async restartSeek(job: SeekJob): Promise<void> {
@@ -360,7 +361,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.leave(job.piece);
 		// Keep the normal request cadence until a jump would buy a new piece.
 		if (this.canShorten && !this.cache.has(job.piece) && this.flight?.n !== job.piece) {
-			this.changeLayout(job, true);
+			this.useShortPieces(job);
 		}
 		job.seq = ++this.seekCalls;
 		const reply = await this.link.call({ type: 'seek', session: this.session, seq: job.seq, ms: job.ms, allowLate: job.piece === 0 });
@@ -384,14 +385,6 @@ export class Playback extends EventTarget implements EnginePlayback {
 			const fetched = await this.obtain(n, signal);
 			if (signal.aborted || this.closed) return;
 			if (fetched.kind === 'missing') {
-				if (this.shortPieces && n <= this.lastIndex) {
-					// Older workers only serve ten-second pieces.
-					this.changeLayout(this.seekJob, false);
-					if (this.seekJob) return this.restartSeek(this.seekJob);
-					// Let the pump process the new seek reports after this feed returns.
-					void this.seek(this.positionMs());
-					return;
-				}
 				if (n <= this.lastIndex) return this.fail('unavailable');
 				return this.finishInput();
 			}
@@ -466,6 +459,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 			const abort = new AbortController();
 			const parts: Uint8Array<ArrayBuffer>[] = [];
 			const read: PieceReader = async (response) => {
+				// Old workers and access denials send identical 404s. Negotiate before seeking.
+				if (n === 0 && !abort.signal.aborted && !this.shortPieces) {
+					this.canShorten = this.allowShort && response.headers.get('x-nntune-short-pieces') === '1';
+				}
 				if (!this.link.pieceParts) return response.arrayBuffer();
 				const body = response.body!.getReader();
 				for (;;) {

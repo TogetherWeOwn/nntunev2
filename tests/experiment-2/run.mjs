@@ -75,7 +75,7 @@ function connect(host, server, log) {
 			const wait = FIRST_BYTE_MS / 2 + EXTRA_STORAGE_READ_MS * ((answer.reads ?? 1) - 1);
 			firstAt = entry.firstAt = host.now + wait;
 			const lastAt = firstAt + size / BYTES_PER_MS;
-			const received = answer.sealed && receive(new Response(new ReadableStream({ start: (stream) => void (body = stream) })));
+			const received = answer.sealed && receive(new Response(new ReadableStream({ start: (stream) => void (body = stream) }), { headers: { 'x-nntune-short-pieces': '1' } }));
 			received?.catch(() => {});
 			let sent = 0;
 			const arrive = async () => {

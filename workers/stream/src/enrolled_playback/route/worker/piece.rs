@@ -91,6 +91,11 @@ pub(crate) async fn serve(
                         .ok_or_else(ApiError::internal_error)?;
                     let len = sealer.sealed_len() as u64;
                     let headers = [
+                        ("x-nntune-short-pieces".into(), "1".into()),
+                        (
+                            "access-control-expose-headers".into(),
+                            "x-nntune-short-pieces".into(),
+                        ),
                         ("content-type".into(), "application/octet-stream".into()),
                         ("cache-control".into(), "private, no-store".into()),
                         (
