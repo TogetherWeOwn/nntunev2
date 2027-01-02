@@ -2254,6 +2254,13 @@ async fn creek_releases(db: &str, automatic: bool) {
             job("album", "release", release, Origin::Human).target,
             job("song", "recording", CREEK, Origin::Human).target,
         ];
+        if automatic {
+            let mut j = store.get(key).await.unwrap().unwrap();
+            j.state = State::Failed {
+                reason: "source_start_unconfirmed".into(),
+            };
+            assert!(store.save(&j, 0).await.unwrap());
+        }
         let publish = "UPDATE catalogue_s3_sources src SET accepted_seq = 1 FROM tracks t
                        WHERE t.id = src.track_id AND t.release_id = $1::text::uuid";
         assert_eq!(pg.execute(publish, &[&release]).await.unwrap(), 1);
@@ -2263,16 +2270,20 @@ async fn creek_releases(db: &str, automatic: bool) {
             "published, not yet told"
         );
         if automatic {
-            let mut j = store.get(key).await.unwrap().unwrap();
+            // The upload published this edition but was cut off before it settled the job.
+            let mut held = store.held(100).await.unwrap();
+            held.retain(|j| j.request_id.starts_with("creek"));
+            let mut j = held.pop().expect("the cron still finds the edition's job");
+            assert_eq!((j.request_id.as_str(), held.len()), (key, 0));
             j.state = State::Playable;
             j.updated_at = at;
             let race = PgFulfilmentStore::new(connect_to(db).await);
-            let (a, b) = tokio::join!(store.save(&j, 0), race.save(&j, 0));
+            let (a, b) = tokio::join!(store.save(&j, 1), race.save(&j, 1));
             assert_ne!(a.unwrap(), b.unwrap());
             j.state = State::Failed {
                 reason: "source_job_failed".into(),
             };
-            assert!(!store.save(&j, 0).await.unwrap());
+            assert!(!store.save(&j, 1).await.unwrap());
         } else {
             super::manual_album::settle(&store, &album, at)
                 .await
