@@ -99,7 +99,7 @@ UNPLANNED = (
      catalogue_charts.rs:60f7770d handlers.rs:c8b98ad2 handlers.rs:086d9c6e magic_redemption.rs:3b01c039
      private_browser_receipt.rs:12cd8ad7 request_fulfilment/mirror.rs:abd36f24
      request_fulfilment/mirror.rs:3e2ac80f request_fulfilment/mirror.rs:0f77b136
-     request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:2811c3d0
+     request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:a50943f0
      request_fulfilment/postgres.rs:12ba4ce8 request_fulfilment/postgres.rs:23669f63
      request_fulfilment/postgres.rs:5b59c8b0 session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec
      worker_entry.rs:b362e119 worker_entry.rs:0598b604 worker_entry.rs:f81d6b84

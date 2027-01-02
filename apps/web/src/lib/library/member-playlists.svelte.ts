@@ -351,6 +351,7 @@ function createMemberPlaylists() {
 	let pendingWrites = 0;
 	let activeWrites: PendingWriteEntry[] = [];
 	let writeFailureEpoch = 0;
+	let writeRejections = 0;
 	/** The edits of this member without an answer. Those that still wait to be sent exist only in this page, so the browser asks before it leaves. */
 	let unanswered = 0;
 	const setUnanswered = (count: number) => guardPage((unanswered = count) > 0);
@@ -908,6 +909,7 @@ function createMemberPlaylists() {
 				if (at === epoch) {
 					if (pendingWrites > 0) pendingWrites -= 1;
 					activeWrites = activeWrites.filter((item) => item !== entry);
+					writeRejections += 1;
 					if (isTransportFailure(cause)) writeFailureEpoch += 1;
 				}
 			}
@@ -1052,6 +1054,7 @@ function createMemberPlaylists() {
 		/** Settles once every outstanding edit has an answer, also one made meanwhile. Undefined if no edit is in flight. */
 		answered: () => pendingWrites > 0 && edits ? (async () => { for (let last; last !== edits;) await (last = edits); })() : undefined,
 		writeFailures: () => writeFailureEpoch,
+		writeRejections: () => writeRejections,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
 		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
@@ -1433,15 +1436,6 @@ function createMemberPlaylists() {
 
 export const memberPlaylists = createMemberPlaylists();
 
-/** Whether this browser's storage takes writes. If not, it cannot say at once that someone else has signed in. */
-function storageWrites() {
-	try {
-		window.localStorage.setItem('nntune.probe', '');
-		window.localStorage.removeItem('nntune.probe');
-		return true;
-	} catch { return false; }
-}
-
 /** Whether storage marks an in-flight sign-in transition. */
 function authPending() {
 	try {
@@ -1544,12 +1538,29 @@ export async function afterEdits(
 	let currentSignIn = signIn;
 	if (currentSignIn && generation() !== currentSignIn) return false;
 	const pending = memberPlaylists.answered();
+	if (pending && activeSignOut) return false;
+	const locks = globalThis.navigator?.locks;
 	const swBlocked = !globalThis.navigator?.serviceWorker?.register || signOutSwUnavailable;
-	const canTell = Boolean(pending) && storageWrites() && Boolean(globalThis.navigator?.locks) && !swBlocked;
-	const answered = canTell ? pending : undefined;
-	if (answered && activeSignOut) return false;
+	const canTell = Boolean(locks) && !swBlocked;
+	let watchId = crypto.randomUUID();
+	let next = crypto.randomUUID();
+	let originalBinding = pending && currentSignIn ? cachedSessionBinding(currentSignIn) : null;
+	const bindingField = () => (originalBinding ? { binding: originalBinding } : {});
+	let markerWriteFailed = false;
+	if (pending && locks && !canTell && currentSignIn) {
+		const from = currentSignIn;
+		markerWriteFailed = await locks.request(`${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`, () => {
+			if (generation() !== from || authPending() || readPendingSignOut()) return false;
+			// Keep recovery in other tabs from acting on this record while
+			// checking whether the actual write fits without a worker.
+			if (!writePendingSignOut({ id: watchId, path, from, gen: next, ...bindingField() })) return true;
+			clearPendingSignOut(watchId);
+			return false;
+		}).catch(() => true);
+		if (generation() !== from || activeSignOut) return false;
+	}
+	const answered = canTell || markerWriteFailed ? pending : undefined;
 	const ownsActive = Boolean(answered);
-	let originalBinding = answered && currentSignIn ? cachedSessionBinding(currentSignIn) : null;
 	const myHold: SignOutHold | null = ownsActive
 		? { epoch: getPlaylistEpoch(), binding: () => originalBinding, interrupted: [], wires: [], holding: true, resumingEpochs: new Map() }
 		: null;
@@ -1560,6 +1571,7 @@ export async function afterEdits(
 	}
 	const forPresser = answered && openedBy();
 	const failuresBefore = answered ? memberPlaylists.writeFailures() : 0;
+	const rejectionsBefore = answered ? memberPlaylists.writeRejections() : 0;
 	const held = heldAccountSession();
 	const deadline = Date.now() + SIGN_OUT_MS;
 	let sent = false, sendRejected = false, left = false, stale = false, finishing = false;
@@ -1573,13 +1585,10 @@ export async function afterEdits(
 	const cameBack = new Promise<boolean>((resolve) => (back = resolve));
 	const checkSigningIn = answered ? signingIn().then((during) => (known = !during)) : undefined;
 	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
-	const bindingField = () => (originalBinding ? { binding: originalBinding } : {});
-	let next = crypto.randomUUID();
-	let watchId = crypto.randomUUID();
 	let watchLock = `nntune.signout.watch.${watchId}`;
 	let liveLock = `${LIVE_SIGN_OUT_LOCK_PREFIX}${watchId}`;
 	const guard = new AbortController();
-	let sw: ServiceWorker | null = answered ? currentSignOutWorker() : null;
+	let sw: ServiceWorker | null = answered && canTell ? currentSignOutWorker() : null;
 	let armPosted = false, disarmed = false;
 	let releaseWatch: (() => void) | undefined;
 	let releaseLive: (() => void) | undefined;
@@ -1588,26 +1597,6 @@ export async function afterEdits(
 		releaseLive = undefined;
 		release?.();
 	};
-	const writeInitialMarker = () => {
-		if (answered && currentSignIn && known && !stale && !disarmed && !left && !sent && generation() === currentSignIn && !authPending()) {
-			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: next, ...bindingField() });
-			wroteMarker = true;
-		}
-	};
-	if (answered && currentSignIn && !originalBinding) {
-		const initialGen = currentSignIn;
-		void captureSessionBinding(initialGen).then((binding) => {
-			if (binding && !originalBinding && !stale && !left && !sent && generation() === initialGen) {
-				originalBinding = binding;
-				if (known && !disarmed && !authPending()) {
-					writeInitialMarker();
-					if (sw && armPosted) {
-						try { sw.postMessage({ type: 'bind', id: watchId, base, binding }); } catch {}
-					}
-				}
-			}
-		});
-	}
 	const postCancel = (): boolean => {
 		disarmed = true;
 		let cancelFailed = false;
@@ -1619,17 +1608,40 @@ export async function afterEdits(
 		release?.();
 		return cancelFailed;
 	};
+	const writeInitialMarker = () => {
+		if (!canTell || markerWriteFailed || !answered || !currentSignIn || !known || stale || disarmed || left || sent ||
+			generation() !== currentSignIn || authPending()) return false;
+		wroteMarker = writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: next, ...bindingField() });
+		if (!wroteMarker) {
+			markerWriteFailed = true;
+			postCancel();
+			clearPendingSignOut(watchId);
+		}
+		return wroteMarker;
+	};
+	if (answered && canTell && currentSignIn && !originalBinding) {
+		const initialGen = currentSignIn;
+		void captureSessionBinding(initialGen).then((binding) => {
+			if (binding && !originalBinding && !stale && !left && !sent && generation() === initialGen) {
+				originalBinding = binding;
+				if (known && !disarmed && !authPending()) {
+					if (writeInitialMarker() && sw && armPosted) {
+						try { sw.postMessage({ type: 'bind', id: watchId, base, binding }); } catch {}
+					}
+				}
+			}
+		});
+	}
 	const armWatch = async () => {
 		const armId = watchId, armLock = watchLock, armFrom = currentSignIn, armNext = next;
 		if (!answered || !armFrom || stale || disarmed || left || sent || authPending()) return;
 		if (!known && checkSigningIn) await checkSigningIn;
 		if (!known || watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) return;
-		writePendingSignOut({ id: armId, path, from: armFrom, gen: armNext, ...bindingField() });
-		wroteMarker = true;
+		if (!writeInitialMarker()) return;
 		if (!sw) {
 			const worker = await registerSignOutWorker(SIGN_OUT_MS);
 			if (watchId !== armId || stale || disarmed || left || sent || generation() !== armFrom || authPending()) {
-				if (watchId === armId && (stale || signOutSwUnavailable)) wakeWait?.();
+				if (watchId === armId && (stale || (signOutSwUnavailable && !markerWriteFailed))) wakeWait?.();
 				return;
 			}
 			if (!worker) {
@@ -1840,7 +1852,7 @@ export async function afterEdits(
 			if (!finishing) void verifySessionStillMine();
 		}, guard.signal);
 	}
-	if (answered && currentSignIn) {
+	if (answered && canTell && currentSignIn) {
 		const locks = globalThis.navigator?.locks;
 		if (locks) {
 			const initialWatchId = watchId;
@@ -1892,6 +1904,12 @@ export async function afterEdits(
 	const leave = () => {
 		if (sent) {
 			releaseLiveLock();
+			return;
+		}
+		if (markerWriteFailed) {
+			left = true;
+			wakeWait?.();
+			back(false);
 			return;
 		}
 		if (!canTell || !known || stale || !currentSignIn) return;
@@ -1979,7 +1997,7 @@ export async function afterEdits(
 		sent = true;
 		postCancel();
 		const genNow = generation();
-		if (answered && canTell && currentSignIn && genNow) {
+		if (answered && canTell && !markerWriteFailed && currentSignIn && genNow) {
 			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: genNow, leftAt: Date.now(), ...bindingField() });
 		}
 		return fetch(url, init).then((response) => {
@@ -2011,9 +2029,19 @@ export async function afterEdits(
 			return true;
 		};
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		await Promise.race([answered, new Promise((resolve) => (timer = setTimeout(resolve, SIGN_OUT_MS))), earlyWake]);
+		let editsConfirmed = false;
+		await Promise.race([
+			answered.then(() => { editsConfirmed = true; }),
+			new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, deadline - Date.now())))),
+			earlyWake
+		]);
 		clearTimeout(timer);
 		if (!await ensureStillMine()) return false;
+		const canSendWithoutMarker = () => {
+			if (!markerWriteFailed || (editsConfirmed && memberPlaylists.writeRejections() === rejectionsBefore)) return true;
+			pushToast('Some playlist changes couldn’t be confirmed. Try signing out again.');
+			return false;
+		};
 		while (!left && !stale && !signOutSwUnavailable && myHold && myHold.interrupted.length > 0) {
 			const rem = deadline - Date.now();
 			if (rem <= 0) break;
@@ -2040,7 +2068,7 @@ export async function afterEdits(
 				void earlyWake.then(wake);
 			});
 		}
-		if (!await ensureStillMine()) return false;
+		if (!await ensureStillMine() || !canSendWithoutMarker()) return false;
 		if (verifiedSameSession) {
 			const isVerifiedCurrent = () =>
 				verifiedSameSession && !left && !stale && (!currentSignIn || generation() === currentSignIn);
@@ -2050,7 +2078,7 @@ export async function afterEdits(
 		}
 		const sending: Promise<boolean>[] = [];
 		if (!left) await forPresser(() => {
-			if (left || stale || (currentSignIn && generation() !== currentSignIn)) return;
+			if (left || stale || (currentSignIn && generation() !== currentSignIn) || !canSendWithoutMarker()) return;
 			finishing = true;
 			sending.push(signOut(send));
 		});
@@ -2064,7 +2092,7 @@ export async function afterEdits(
 		})]);
 	} finally {
 		if (myHold) {
-			if (stale || !left) abortSignOutHold(myHold);
+			if (stale || !left || markerWriteFailed) abortSignOutHold(myHold);
 			else myHold.holding = false;
 			if (signOutHold === myHold) signOutHold = null;
 		}
@@ -2075,9 +2103,9 @@ export async function afterEdits(
 		if (!left && !keepMarker) {
 			postCancel();
 			const rotated = sendRejected && !stale && !authPending() ? generation() : null;
-			if (answered && canTell && currentSignIn && rotated) {
+			if (answered && canTell && !markerWriteFailed && currentSignIn && rotated &&
+				writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: rotated, leftAt: Date.now(), ...bindingField() })) {
 				holdLive = true;
-				writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: rotated, leftAt: Date.now(), ...bindingField() });
 				const cleanup = () => {
 					clearTimeout(graceTimer);
 					window.removeEventListener?.('pagehide', onAbortLeave, true);

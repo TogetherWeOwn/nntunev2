@@ -63,8 +63,11 @@ function parsePendingSignOut(raw: string | null): PendingSignOut | null {
 }
 export const readPendingSignOut = (): PendingSignOut | null =>
 	withStorage((storage) => parsePendingSignOut(storage.getItem(PENDING_SIGN_OUT_KEY)), null);
-export function writePendingSignOut(entry: PendingSignOut): void {
-	withStorage((storage) => storage.setItem(PENDING_SIGN_OUT_KEY, JSON.stringify(entry)), undefined);
+export function writePendingSignOut(entry: PendingSignOut): boolean {
+	return withStorage((storage) => {
+		storage.setItem(PENDING_SIGN_OUT_KEY, JSON.stringify(entry));
+		return true;
+	}, false);
 }
 export function clearPendingSignOut(id?: string): void {
 	withStorage((storage) => {
