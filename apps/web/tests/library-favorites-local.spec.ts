@@ -220,6 +220,18 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		expect(opened).not.toContain('/library/__data.json');
 	});
 
+	test('Delete returns to the library after a link cancels its click', async ({ page }) => {
+		const confirm = await deleteFrom(page, 'page');
+		const link = page.locator('a[href="/search"]').first();
+		await link.evaluate((anchor) => {
+			anchor.addEventListener('click', (event) => event.preventDefault(), { once: true });
+		});
+		await link.click();
+		await expect(page).toHaveURL(/\/playlist\/p0$/);
+		confirm();
+		await expect(page).toHaveURL(/\/library$/);
+	});
+
 	test('Delete does not move the next account to the library', async ({ page, context }) => {
 		const confirm = await deleteFrom(page, 'page'), library = await holdPage(page, '/library');
 		confirm();

@@ -1,5 +1,5 @@
 import { ApiError, protectedStartReply, type ApiClient } from '../../api/client.js';
-import { PIECE_LIMIT_DIMENSION, withdrawPaywall } from '../../billing/planLimit.js';
+import { PLAYER_PAYWALL, withdrawPaywall } from '../../billing/paywall-bus.js';
 import { EngineError } from '../engine/errors.js';
 import type { PlayerEngine } from '../engine/types.js';
 import { createProtectedPlay, type ProtectedPlay } from './play.js';
@@ -131,12 +131,12 @@ export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], 
 					current = loaded;
 				}
 				playback.addEventListener('state', (event) => {
-					if (event instanceof CustomEvent && event.detail === 'playing' && refused <= order) withdrawPaywall(PIECE_LIMIT_DIMENSION);
+					if (event instanceof CustomEvent && event.detail === 'playing' && refused <= order) withdrawPaywall(PLAYER_PAYWALL);
 				});
 				playback.addEventListener('piece', () => {
 					if (!noticed || refused > order) return;
 					noticed = false;
-					withdrawPaywall(PIECE_LIMIT_DIMENSION);
+					withdrawPaywall(PLAYER_PAYWALL);
 				});
 				const settled: StartReply = { ...reply, data: withoutProtectedFields(reply.data) };
 				if (renewing) {

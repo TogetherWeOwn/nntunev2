@@ -60,6 +60,7 @@ export async function installApprovedDesignFixture(page: Page): Promise<void> {
 	}, currentTrackId);
 	await hideNoSongs(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
+	await page.route('**/v1/me/playlists', (route) => route.fulfill({ json: { folders: [], playlists: [] } }));
 	await page.route('**/v1/releases', (route) => route.fulfill({ json: [{
 		mbid: rows[0].release_mbid, title: 'Catalogue fixture album', release_type: 'Album'
 	}] }));
