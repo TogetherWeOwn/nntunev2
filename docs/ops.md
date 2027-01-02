@@ -801,8 +801,12 @@ caches by default (60s + 15s stale-while-revalidate, never invalidated by
 writes). The staging/prod app configs (`HYPERDRIVE_ID_STAGING`,
 `HYPERDRIVE_ID_PROD`) MUST be updated with
 `wrangler hyperdrive update <id> --caching-disabled` before the API serves
-traffic; query caching is intended only for a newly verified MB config, not
-for the deleted config. Deploy checklist (with
+traffic. Keep query caching disabled on the MB Hyperdrive config too. The
+API detects compact mirror cutover and rollback with a plain `SELECT` on
+the layout marker. Cached results can make some connections use the
+previous layout for up to about 75 seconds.
+`checkMusicBrainzHyperdrive` in `ci/production-feature-arm.mjs` enforces
+disabled caching on the production mirror config. Deploy checklist (with
 `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` exported):
 `workers/api/check_hyperdrive_cache.sh --config-id $HYPERDRIVE_ID_STAGING`
 (and prod) must report `caching.disabled=true`. The gate fails closed
