@@ -1227,8 +1227,11 @@ it('saves no album of A for B when B signs in just before it is sent', async () 
 	let comes: Promise<void> | undefined;
 	vi.stubGlobal('caches', { keys: async () => { await (comes ??= signsIn('B', false)); return []; } });
 	saved.toggle({ ...item('album', 'A'), subtitle: '', artPath: null });
-	await vi.waitFor(() => expect(answers).toHaveLength(1));
-	expect([answers, library]).toEqual([['B 412'], []]);
+	await idle();
+	expect(comes).toBeDefined();
+	await comes;
+	expect(signIn.of).toBe('B');
+	expect([answers, library]).toEqual([[], []]);
 });
 
 it('saves, pins and removes an album while the API is one from before', async () => {

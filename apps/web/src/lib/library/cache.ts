@@ -25,6 +25,7 @@ export const LIBRARY_AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
 export const LIBRARY_SESSION_BINDING_KEY = 'nntune.library.session-binding.v1';
 export const LIBRARY_RECENT_FINDS_KEY = 'nntune.library.recent-finds.v1';
 export const LIBRARY_SAVED_KEY = 'nntune.library.saved.v1';
+export const LIBRARY_SAVED_CHOICES_KEY = 'nntune.library.saved-choices.v1';
 export const LIBRARY_OPENED_KEY = 'nntune.library.opened.v1';
 /** Playlists that never reached the server, locked by `unsent.ts`. */
 export const UNSENT_KEY = 'nntune.unsent.v1';
@@ -320,6 +321,7 @@ function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | n
 		}
 		storage.removeItem(LIBRARY_RECENT_FINDS_KEY);
 		storage.removeItem(LIBRARY_SAVED_KEY);
+		storage.removeItem(LIBRARY_SAVED_CHOICES_KEY);
 	} catch {}
 }
 
