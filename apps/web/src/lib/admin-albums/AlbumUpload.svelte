@@ -41,7 +41,7 @@
 	let progress = $state('');
 	let result = $state('');
 	let error = $state('');
-	/** Goes up with each drop or choice, and when the page is left, so a folder that was slow to list can tell it is no longer wanted. */
+	/** Advances on file selection, publication start, and page exit so stale folder listings are ignored. */
 	let selection = 0;
 
 	const ranked = $derived(identified ? rankEditions(identified).ranked : []);
@@ -162,6 +162,7 @@
 	async function dropped(event: DragEvent) {
 		event.preventDefault();
 		over = false;
+		if (request) return;
 		const mine = ++selection;
 		// Read before waiting, which empties the drop: an entry that can't be read leaves the plain files.
 		const files = picked(event.dataTransfer?.files ?? null);
@@ -234,6 +235,7 @@
 	/** The one confirmation: holds each track's file where its exact audio is the original, then publishes the album. */
 	async function publish() {
 		if (request || !release || blockers.length) return;
+		selection++;
 		error = result = '';
 		publishing = true;
 		const target = release;

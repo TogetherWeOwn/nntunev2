@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import * as albums from '#lib/api/albums.js';
 
@@ -9,6 +9,8 @@ type Page = {
 	dropped(event: object): Promise<void>;
 	chosenFiles(event: object): void;
 	clear(message?: string): void;
+	publish(): Promise<void>;
+	publication(): { edition: string; selected?: albums.Selected; result: string };
 	read(): { names: string[]; error: string; progress: string };
 };
 
@@ -30,11 +32,16 @@ function folder(name: string, ...tracks: string[]) {
 }
 
 /** Runs the page's own script on made-up files. `asked` is each check it sent, as the names of the files checked. Each step ends after its `wait`. */
-function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () => undefined, props: object = {}) {
+function mount(
+	wait: (step: 'read' | 'match' | 'complete') => Promise<void> | undefined = () => undefined,
+	props: object = {},
+	matched?: albums.ListedRelease
+) {
 	const source = sources['./AlbumUpload.svelte'];
 	const start = source.indexOf('>', source.indexOf('<script')) + 1;
 	const parsed = ts.createSourceFile('upload.ts', source.slice(start, source.indexOf('</script', start)), ts.ScriptTarget.Latest, true);
-	const body = parsed.statements.filter((node) => !ts.isImportDeclaration(node)).map((node) => node.getText(parsed)).join('\n');
+	const body = parsed.statements.filter((node) => !ts.isImportDeclaration(node)).map((node) => node.getText(parsed)).join('\n')
+		.replace(/^const (release|blockers) = \$derived/gm, 'let $1 = $derived');
 	const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 	const asked: string[][] = [];
 	const editions: string[][] = [];
@@ -51,7 +58,17 @@ function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () 
 			editions.push(releases);
 			asked.push(audio.map(({ sha256 }) => sha256));
 			await wait('match');
-			return { files: audio.map(() => []), releases: [] };
+			return {
+				files: audio.map(({ sha256 }) => matched && sha256 === '1.flac'
+					? matched.tracks.map(({ disc, track }) => ({ release: matched.release, disc, track })) : []),
+				releases: matched ? [matched] : []
+			};
+		},
+		uploadTrack: async (_: unknown, release: string, { disc, track }: albums.AlbumPosition) =>
+			({ release, disc, track, state: 'held' }),
+		completeAlbum: async (_: unknown, release: string) => {
+			await wait('complete');
+			return { release, tracks: 1, fulfilled: [], open: [] };
 		},
 		observeAccountSession: () => ({ prepare() {}, capture: async () => disposed ? undefined : fence, dispose: () => { disposed = true; } }),
 		subscribeLocalAuthTransition: (signedOut: () => void) => { left.signOut = signedOut; return () => {}; },
@@ -64,7 +81,17 @@ function mount(wait: (step: 'read' | 'match') => Promise<void> | undefined = () 
 	};
 	const page = new Function(...Object.keys(bindings), `
 		${compiled}
-		return { dropped, chosenFiles, clear, read: () => ({ names: entries.map(({ name }) => name), error, progress }) };
+		return {
+			dropped, chosenFiles, clear,
+			publish: () => {
+				// The script harness doesn't update Svelte's derived values when identification finishes.
+				release = identified?.releases.find((option) => option.release === edition);
+				blockers = release ? blocked(release) : [];
+				return publish();
+			},
+			publication: () => ({ edition, selected, result }),
+			read: () => ({ names: entries.map(({ name }) => name), error, progress })
+		};
 	`)(...Object.values(bindings)) as Page;
 	return {
 		page, asked, editions, left,
@@ -145,6 +172,52 @@ describe('a dropped folder that is slow to list', () => {
 		drop([broken], [file('1.flac'), file('2.flac')]);
 		await broken.fail();
 		expect(page.read()).toEqual({ names: ['1.flac', '2.flac'], error: '', progress: '' });
+	});
+});
+
+describe('folder drops around publication', () => {
+	const edition: albums.ListedRelease = {
+		release: '00000000-0000-4000-8000-000000000001', title: 'Album', artist: null, year: null,
+		tracks: [{ disc: 1, track: 1, title: 'Track', recording: '00000000-0000-4000-8000-000000000002', length_ms: null, original: true }]
+	};
+	const published = {
+		edition: edition.release, selected: 'files', result: 'The album is playable: 1 track. No request is waiting for it.'
+	};
+
+	it('ignores a folder dropped while publication is active', async () => {
+		const completion = Promise.withResolvers<void>();
+		const { page, choose, drop, asked } = mount((step) => step === 'complete' ? completion.promise : undefined, {}, edition);
+		choose(file('1.flac'));
+		await flush();
+		const publishing = page.publish();
+		await flush();
+		expect(page.read().progress).toBe('Publishing…');
+
+		const late = folder('late', '1.flac');
+		const createReader = vi.spyOn(late.entry, 'createReader');
+		drop([late]);
+		completion.resolve();
+		await publishing;
+		await late.list();
+
+		expect(createReader).not.toHaveBeenCalled();
+		expect(asked).toEqual([['1.flac']]);
+		expect(page.publication()).toEqual(published);
+	});
+
+	it('keeps the result and edition when an earlier folder finishes listing after publication', async () => {
+		const { page, choose, drop, asked } = mount(undefined, {}, edition);
+		choose(file('1.flac'));
+		await flush();
+		const slow = folder('slow', '1.flac');
+		drop([slow]);
+
+		await page.publish();
+		expect(page.publication()).toEqual(published);
+		await slow.list();
+
+		expect(page.publication()).toEqual(published);
+		expect(asked).toEqual([['1.flac']]);
 	});
 });
 
