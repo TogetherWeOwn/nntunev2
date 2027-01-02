@@ -829,9 +829,10 @@ async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
     // Removing and manually re-adding a batch song creates a new insertion.
     done(&mut db, &user, Command::RemoveTrack(id, mbid(13))).await;
     done(&mut db, &user, Command::AddTracks(id, vec![mbid(13)])).await;
-    done(&mut db, &user, Command::UndoEnhance(id, key.into())).await;
+    let undone = done(&mut db, &user, Command::UndoEnhance(id, key.into())).await;
     let after = done(&mut db, &user, Command::Read(id)).await;
-    assert_eq!(tracks(&after), mbids(0..14));
+    assert_eq!(undone, after);
+    assert_eq!(tracks(&undone), mbids(0..14));
     done(&mut db, &user, Command::UndoEnhance(id, key.into())).await;
     let late = done(
         &mut db,

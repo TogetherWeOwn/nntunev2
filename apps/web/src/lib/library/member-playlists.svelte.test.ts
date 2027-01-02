@@ -686,7 +686,7 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 				batch = { key: request_key, added };
 				return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs], added_mbids: added });
 			}
-			return new Response(null, { status: 204 });
+			return Response.json(row('a', 'Mix', { track_count: songs.length }));
 		}
 		if (init.method === 'DELETE' && url.endsWith('/tracks')) {
 			expect(JSON.parse(init.body as string)).toEqual({ request_key: batch?.key });
@@ -766,6 +766,45 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 	toast?.action?.run();
 	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(3), MBID(2), MBID(1)]));
 	expect(songs).toEqual([MBID(3), MBID(2), MBID(1)]);
+});
+
+it('clears an unanswered Enhance when the sign-in ends', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
+	await store.enhanceTracks('a', async () => [MBID(2)]);
+	expect(scope.get('nntune.playlists.enhance.v1')).toContain(bodyOf(calls().length - 1).request_key);
+	(await import('../auth-fence.js')).endSessions();
+	expect(scope.has('nntune.playlists.enhance.v1')).toBe(false);
+});
+
+it.each(['reload', 'switch', 'full storage'])('scopes unanswered Enhance retries across %s', async (scenario) => {
+	const lists = [row('a', 'Mix')];
+	let store = await loaded(lists);
+	if (scenario === 'full storage') vi.spyOn(window.sessionStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
+	await store.enhanceTracks('a', async () => [MBID(2)]);
+	const original = bodyOf(calls().length - 1);
+	if (scenario === 'switch') {
+		switchAccount(false);
+		prove('other', 'first+');
+	}
+	if (scenario !== 'full storage') {
+		vi.resetModules();
+		store = await loaded(lists);
+	}
+	const suggest = vi.fn(async () => [MBID(3)]);
+	const songs = scenario === 'switch' ? [MBID(3)] : [MBID(2)];
+	fetchMock.mockResolvedValueOnce(Response.json({ ...row('a', 'Mix', { track_count: 1 }), track_mbids: songs, added_mbids: songs }));
+	expect((await store.enhanceTracks('a', suggest))?.added).toEqual(songs);
+	const retry = bodyOf(calls().length - 1);
+	if (scenario === 'switch') {
+		expect(retry.request_key).not.toEqual(original.request_key);
+		expect(retry.track_mbids).toEqual(songs);
+	} else {
+		expect(suggest).not.toHaveBeenCalled();
+		expect(retry).toEqual(original);
+	}
+	expect(scope.has('nntune.playlists.enhance.v1')).toBe(false);
 });
 
 it('retries an unanswered Enhance with the same key and suggestions', async () => {

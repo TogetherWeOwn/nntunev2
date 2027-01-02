@@ -20,6 +20,7 @@ export class PlaylistApi {
 	/** `METHOD /path` for every request, in order. */
 	calls: string[] = [];
 	imported: unknown[] = [];
+	loseNextEnhanceReply = false;
 	private enhanceBatches = new Set<string>();
 	private enhanceTrackKeys = new Map<string, Map<string, string>>();
 	private next = 1;
@@ -135,10 +136,14 @@ export class PlaylistApi {
 					this.enhanceTrackKeys.set(row.id, keys);
 				}
 				for (const mbid of added) keys.set(mbid, key);
+				if (this.loseNextEnhanceReply) {
+					this.loseNextEnhanceReply = false;
+					return route.abort('timedout');
+				}
 				return json({ ...this.detail(row), added_mbids: added });
 			}
 			row.track_mbids.push(...incoming.filter((mbid) => !row.track_mbids.includes(mbid)));
-			return json(this.detail(row));
+			return json(this.summary(row));
 		}
 		if (rest[0] === 'tracks' && method === 'DELETE' && !rest[1] && typeof body.request_key === 'string') {
 			const key = body.request_key.toLowerCase();

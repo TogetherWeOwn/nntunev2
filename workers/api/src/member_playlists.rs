@@ -591,7 +591,11 @@ async fn write(
             tx.execute_typed(UNDO_ENHANCE, &[text(&id), text(&key)])
                 .await
                 .map_err(|_| StoreError)?;
-            return playlist(tx, user, id).await;
+            Outcome::Done(
+                document(tx, READ, &[text(&user), text(&id)])
+                    .await?
+                    .ok_or(StoreError)?,
+            )
         }
         Command::RemoveTrack(id, mbid) => {
             if !touch(tx, user, id, now).await? {

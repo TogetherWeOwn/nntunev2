@@ -313,6 +313,30 @@ function createMemberPlaylists() {
 	let refreshing: Promise<void> | undefined;
 	// Retry an unanswered Enhance with the key and songs that may already have reached the server.
 	const enhancements = new Map<string, { key: string; songs?: readonly string[]; busy: boolean }>();
+	const pendingKey = 'nntune.playlists.enhance.v1';
+	// The auth generation changes on sign-out and on every new sign-in.
+	function restoreEnhancements() {
+		try {
+			const raw = window.sessionStorage.getItem(pendingKey);
+			if (!raw) return;
+			const { owner, batches } = JSON.parse(raw);
+			if (!owner || owner !== generation()) return window.sessionStorage.removeItem(pendingKey);
+			for (const [id, key, songs] of batches) {
+				if (typeof id === 'string' && typeof key === 'string' && isMbid(key) &&
+					Array.isArray(songs) && songs.length && songs.length <= 10 && songs.every((song) => typeof song === 'string' && isMbid(song))) {
+					enhancements.set(id, { key, songs, busy: false });
+				}
+			}
+		} catch {} // Invalid or unavailable storage leaves in-page retries intact.
+	}
+	function saveEnhancements() {
+		try {
+			const owner = heldAccountSession()?.generation;
+			const batches = [...enhancements].flatMap(([id, { key, songs }]) => songs?.length ? [[id, key, songs]] : []);
+			if (owner && batches.length) window.sessionStorage.setItem(pendingKey, JSON.stringify({ owner, batches }));
+			else window.sessionStorage.removeItem(pendingKey);
+		} catch {} // Storage can be full or denied.
+	}
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
 	let pendingWrites = 0;
@@ -391,6 +415,7 @@ function createMemberPlaylists() {
 		tracks = new Map();
 		confirmed.clear();
 		enhancements.clear();
+		saveEnhancements();
 		playlistDialogs.close();
 		clearToasts();
 	}
@@ -730,6 +755,7 @@ function createMemberPlaylists() {
 			try {
 				await readLibrary(at);
 				if (at !== epoch) return;
+				restoreEnhancements();
 				status = 'ready';
 				void registerSignOutWorker();
 				watch();
@@ -1241,9 +1267,11 @@ function createMemberPlaylists() {
 					return;
 				}
 				const songs = batch.songs;
+				saveEnhancements();
 				const result = await writeBatch((api) => api.enhancePlaylistTracks(id, songs, batch.key), id, at);
 				if (!result || !current(at)) return;
 				enhancements.delete(id);
+				saveEnhancements();
 				return {
 					added: result.added_mbids,
 					undo: async () => {
@@ -1258,7 +1286,10 @@ function createMemberPlaylists() {
 			} catch (cause) {
 				if (!current(at)) return;
 				// A recommendation failure happened before sending anything.
-				if (!batch.songs) enhancements.delete(id);
+				if (!batch.songs || refused(cause) || missing(cause)) {
+					enhancements.delete(id);
+					saveEnhancements();
+				}
 				fail(cause, message);
 			} finally {
 				batch.busy = false;
