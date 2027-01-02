@@ -79,6 +79,10 @@ INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
 SELECT pg_temp.id('e', 10), pg_temp.id('c', n), 1, n - 100 FROM generate_series(101, 151) n
 UNION ALL SELECT pg_temp.id('e', 9), pg_temp.id('c', n), 1, n - 200 FROM generate_series(201, 401) n;
 
+UPDATE mb_track SET title = 'Printed opening'
+WHERE release_mbid = pg_temp.id('e', 7) AND medium_no = 1 AND track_no = 1;
+UPDATE mb_cc0_refresh_state SET titles_sequence = sequence;
+
 -- Recording n has ISRC n. Recordings 9 and 10 share one, and 14 has more than are read.
 INSERT INTO mb_recording_isrc (recording_mbid, isrc)
 SELECT pg_temp.id('c', n), pg_temp.isrc(n)

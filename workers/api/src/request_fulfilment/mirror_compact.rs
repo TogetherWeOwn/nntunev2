@@ -234,7 +234,9 @@ pub(super) const TRACKLIST: &str = "
         ]) r
     )
     SELECT rel.mbid::text AS release, a.name AS album_artist, t.medium_no::int8 AS disc,
-           t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms
+           t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms,
+           coalesce(/* titles:begin */(SELECT t.title FROM mb_cc0_refresh_state s
+             WHERE s.singleton AND s.titles_sequence = s.sequence), /* titles:end */NULL) AS printed
     FROM rel CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(rel.mbid) t
     CROSS JOIN LATERAL mb_pruned.mb_recording_lookup(ARRAY[t.recording_mbid]) rec
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[rel.artist_mbid]) a ON true
@@ -251,7 +253,7 @@ pub(super) const ALBUM_POSITIONS: &str = "
 
 pub(super) const ELSEWHERE: &str = "
     SELECT DISTINCT ON (rec.mbid) t.medium_no::int8 AS disc,
-           t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms
+           t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms, NULL AS printed
     FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid]) r
     CROSS JOIN LATERAL mb_pruned.mb_linked_releases(r.release_group_mbid, 'group') AS s(release_mbid)
     CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(s.release_mbid) t
