@@ -29,7 +29,7 @@ export interface ListingAccount {
 	storage: SnapshotStorage | null;
 }
 
-export function createLibraryListing(player: Player, options: { onLoaded?: (restoredQueue: boolean) => void; onBoundary?: () => void } = {}) {
+export function createLibraryListing(player: Player, options: { onLoaded?: () => void; onBoundary?: () => void } = {}) {
 	let items = $state.raw<LibraryItem[]>([]);
 	let loading = $state(true);
 	let staleAt = $state<string | null>(null);
@@ -103,7 +103,6 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 				player.browseCopy.invalidate();
 				player.media.clearShareSeek();
 			}
-			let restored = false;
 			if (authoritative && !authBoundary && !state.libraryUnavailable) {
 				const { queue, replaceQueue } = player;
 				if (sessionBinding && queue.setLibraryBinding(sessionBinding)) {
@@ -112,12 +111,14 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 				}
 				const reconciled = player.reconcileLibrary([...state.items, ...queue.snapshot.tracks], isCurrent);
 				if (reconciled && isCurrent() && receipt.deviceScope && receipt.storageScope) {
-					const catalogue = () => rowsFromLibrary(state.items).map(queuedRow);
-					const next = queue.restoreLibraryQueue(receipt.storageScope, catalogue);
-					if (next && isCurrent()) restored = replaceQueue(next);
+					const next = queue.restoreLibraryQueue(receipt.storageScope, () => rowsFromLibrary(state.items).map(queuedRow));
+					if (next && isCurrent()) {
+						queue.adoptCatalogueTracks(next.tracks.map((track) => track.id));
+						replaceQueue(next);
+					}
 				}
 			}
-			if (isCurrent() && authoritative && !state.loadError && !state.libraryUnavailable) options.onLoaded?.(restored);
+			if (isCurrent() && authoritative && !state.loadError && !state.libraryUnavailable) options.onLoaded?.();
 		}
 	});
 

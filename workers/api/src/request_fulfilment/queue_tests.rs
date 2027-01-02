@@ -1,9 +1,9 @@
-use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Deps, REC};
+use super::fixtures::{block_on, confirmed_match, deps, enqueue, recording, track, Deps, REC};
 use super::*;
 
 #[test]
 fn enqueue_is_dormant_and_member_enqueue_needs_the_paid_switch() {
-    let mut d = deps(isrc_match());
+    let mut d = deps(confirmed_match());
     d.settings.enabled = false;
     let admin = enqueue_request(&d, "r1", recording(), Requester::SuperAdmin, 0);
     assert_eq!(block_on(admin), Ok(EnqueueOutcome::Disabled));
@@ -29,7 +29,7 @@ fn enqueue_is_dormant_and_member_enqueue_needs_the_paid_switch() {
 
 #[test]
 fn auto_feed_enqueues_only_its_deterministic_id() {
-    let d = deps(isrc_match());
+    let d = deps(confirmed_match());
     let bad = enqueue_request(&d, "bad:id", recording(), Requester::AutoFeed, 0);
     assert_eq!(block_on(bad), Ok(EnqueueOutcome::Disabled));
     let id = auto_popular_request_id(&recording());
@@ -45,7 +45,7 @@ fn hint(d: &Deps, source_job_id: &str) -> Result<bool, StoreError> {
 
 #[test]
 fn a_callback_only_makes_its_job_due_now() {
-    let mut d = deps(isrc_match());
+    let mut d = deps(confirmed_match());
     enqueue(&d, "r1", recording());
     let mut job = d.store.job("r1").unwrap();
     let (candidate, recording_mbid) = (Candidate::from(&track("t1", 1)), Some(REC.into()));
@@ -53,6 +53,7 @@ fn a_callback_only_makes_its_job_due_now() {
         candidate,
         release_mbid: None,
         recording_mbid,
+        by_barcode: false,
     };
     let (scope, source_job_id) = (FetchScope::Track, Some("sj-r1".into()));
     job.state = State::Fetching {

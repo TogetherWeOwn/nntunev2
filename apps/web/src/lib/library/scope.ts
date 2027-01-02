@@ -1,29 +1,60 @@
-import { listener, type ListenerOwner } from '../listener/index.svelte.js';
-import { browserStorage, establishVerifiedLibraryScope, libraryContextKey, LIBRARY_SAVED_KEY } from './cache.js';
+import { captureAuthFence, type AccountSession } from '../auth-fence.js';
+import {
+	browserStorage, establishVerifiedLibraryScope, hasUnsent, libraryContextKey, libraryScopeBinding, LIBRARY_SAVED_KEY, type SnapshotStorage
+} from './cache.js';
+import { readSessionBinding } from './session-verification.js';
+import { hasOthers, lockAll } from './unsent.js';
 
-let pending: Promise<string | undefined> | undefined;
+export { forget, lockOwn, openOwn, signInMark } from './unsent.js';
 
-export async function ensureLibraryScopeFor(owner: ListenerOwner): Promise<string | undefined> {
-	const session = browserStorage('session');
-	if (!session || libraryContextKey(session, LIBRARY_SAVED_KEY) || !owner.isCurrent()) return undefined;
-	try {
-		const { readSessionBinding } = await import('./session-verification.js');
-		const binding = await readSessionBinding(owner.signal, owner.session);
-		if (binding && owner.isCurrent()) await owner.session.run(() => establishVerifiedLibraryScope(session, binding));
-	} catch {}
-	return owner.session.generation;
+type Answer = { generation: string; signIn?: string };
+let pending: Promise<Answer | undefined> | undefined;
+
+/** Must be done before the storage goes to `binding`: playlists of anyone else that never reached the server are locked. Throws if that fails. */
+export async function lockUnsent(session: SnapshotStorage, owner: AccountSession, binding: string): Promise<void> {
+	if (hasUnsent()) await lockAll(session, owner, binding);
 }
 
-export function ensureLibraryScope(): Promise<string | undefined> {
-	const session = browserStorage('session');
-	if (!session || libraryContextKey(session, LIBRARY_SAVED_KEY)) return Promise.resolve(undefined);
-	return (pending ??= (async () => {
+function ask(session: SnapshotStorage) {
+	return (pending = (async () => {
 		try {
-			const owner = await listener.acquire();
-			if (!owner) return;
-			return await ensureLibraryScopeFor(owner);
+			const fence = await captureAuthFence();
+			if (!fence) return;
+			let signIn: string | undefined;
+			try {
+				const binding = await readSessionBinding(fence.signal, fence);
+				if (binding) {
+					await lockUnsent(session, fence, binding);
+					await fence.run(() => {
+						establishVerifiedLibraryScope(session, binding);
+						signIn = binding;
+					});
+				}
+			} catch {}
+			return { generation: fence.generation, signIn };
 		} finally {
 			pending = undefined;
 		}
 	})());
+}
+
+export async function ensureLibraryScope(): Promise<string | undefined> {
+	const session = browserStorage('session');
+	if (!session) return;
+	if (libraryContextKey(session, LIBRARY_SAVED_KEY)) {
+		const signIn = libraryScopeBinding(session);
+		if (!signIn || !hasUnsent() || !(await hasOthers(session, signIn))) return;
+	}
+	return (await (pending ?? ask(session)))?.generation;
+}
+
+/**
+ * Asks who is signed in even if this tab knew, because the cookie of another sign-in can arrive without any other sign of it in the browser.
+ * The storage then goes to that one. Undefined if the server did not say.
+ */
+export async function confirmSignIn(): Promise<string | undefined> {
+	const session = browserStorage('session');
+	// One that is under way can have asked before the cookie came.
+	while (pending) await pending;
+	return session ? (await ask(session))?.signIn : undefined;
 }

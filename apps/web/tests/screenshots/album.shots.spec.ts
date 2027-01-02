@@ -91,8 +91,10 @@ test('an album with nothing available offers a single Request album pill', async
 });
 
 test('sign-in, missing and failed loads say so in our own words', async ({ page, origin }) => {
-	await open(page, origin, 401);
-	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+	// The root of the standalone fixture is not a member page.
+	await open(page, origin + '/album', 401);
+	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?next=' + encodeURIComponent('/album?mbid=' + head.mbid));
+	await expect(page.getByText('Albums are for members. Sign in and we will bring you back.')).toBeVisible();
 	await open(page, origin, 404);
 	await expect(page.getByRole('heading', { name: 'We couldn’t find that album' })).toBeVisible();
 	await open(page, origin, 503);

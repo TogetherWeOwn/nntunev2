@@ -1,7 +1,30 @@
 use crate::flac_continuity::FrameContinuity;
 use crate::flac_frame::FrameReader;
-use crate::flac_preamble::FlacPreamble;
+use crate::flac_preamble::{FlacPreamble, MetadataSink, StreamInfo};
 use crate::flac_prepare::FlacSeekIndex;
+
+/// What an import sees while the stream is validated. Nothing it observes
+/// is proven until `finish_with_index` accepts the whole stream.
+pub(crate) trait StreamObserver: MetadataSink {
+    /// Told once, at the first audio byte, the STREAMINFO every frame is
+    /// checked against.
+    fn stream(&mut self, _info: &StreamInfo) {}
+    /// Asked once, at the first audio byte: decode samples even when
+    /// STREAMINFO declares no MD5.
+    fn wants_pcm(&self) -> bool;
+    /// Received bytes from the first frame on.
+    fn audio(&mut self, bytes: &[u8]);
+    /// One frame's interleaved samples, after its CRCs and order are checked.
+    fn frame(&mut self, depth: u8, pcm: &[i32]);
+}
+
+impl StreamObserver for () {
+    fn wants_pcm(&self) -> bool {
+        false
+    }
+    fn audio(&mut self, _: &[u8]) {}
+    fn frame(&mut self, _: u8, _: &[i32]) {}
+}
 
 #[derive(Default)]
 pub(crate) struct FlacStream {
@@ -28,18 +51,31 @@ impl FlacStream {
     }
 
     pub(crate) fn push(&mut self, input: &[u8]) -> Result<(), ()> {
+        self.push_observed(input, &mut ())
+    }
+
+    pub(crate) fn push_observed(
+        &mut self,
+        input: &[u8],
+        observer: &mut impl StreamObserver,
+    ) -> Result<(), ()> {
         if self.failed {
             return Err(());
         }
-        self.consume(input).inspect_err(|()| self.failed = true)
+        self.consume(input, observer)
+            .inspect_err(|()| self.failed = true)
     }
 
-    fn consume(&mut self, mut input: &[u8]) -> Result<(), ()> {
+    pub(crate) fn stream_info(&self) -> Option<StreamInfo> {
+        self.continuity.as_ref().map(|c| *c.stream_info())
+    }
+
+    fn consume(&mut self, mut input: &[u8], observer: &mut impl StreamObserver) -> Result<(), ()> {
         if self.collect_seek {
             self.bytes_seen = self.bytes_seen.checked_add(input.len() as u64).ok_or(())?;
         }
         if self.continuity.is_none() {
-            let Some((info, audio)) = self.preamble.push(input)? else {
+            let Some((info, audio)) = self.preamble.push_with(input, observer)? else {
                 return Ok(());
             };
             input = audio;
@@ -48,12 +84,16 @@ impl FlacStream {
                 self.seek = Some(FlacSeekIndex::new(info.sample_rate, audio_start));
             }
             self.continuity = Some(FrameContinuity::new(&info));
+            observer.stream(&info);
             // RFC 9639: an all-zero checksum means it is not provided.
             if info.pcm_md5 != [0; 16] {
                 self.pcm_md5 = Some(md5::Context::new());
+            }
+            if self.pcm_md5.is_some() || observer.wants_pcm() {
                 self.pcm_scratch = Some(Vec::new());
             }
         }
+        observer.audio(input);
         let continuity = self.continuity.as_mut().ok_or(())?;
         let frame_sizes = self.preamble.frame_sizes();
         while let Some((&byte, rest)) = input.split_first() {
@@ -71,10 +111,16 @@ impl FlacStream {
                     return Err(());
                 }
                 let (header, pcm) = continuity.accept_with_pcm(self.frame.take().ok_or(())?)?;
-                if let Some(md5) = &mut self.pcm_md5 {
-                    let pcm = pcm.ok_or(())?;
-                    hash_pcm(md5, header.bits_per_sample, &pcm);
-                    self.pcm_scratch = Some(pcm);
+                match pcm {
+                    Some(pcm) => {
+                        if let Some(md5) = &mut self.pcm_md5 {
+                            pcm_bytes(header.bits_per_sample, &pcm, |bytes| md5.consume(bytes));
+                        }
+                        observer.frame(header.bits_per_sample, &pcm);
+                        self.pcm_scratch = Some(pcm);
+                    }
+                    None if self.pcm_md5.is_some() => return Err(()),
+                    None => {}
                 }
                 if let Some(seek) = &mut self.seek {
                     let frame_end = self.bytes_seen - input.len() as u64;
@@ -123,9 +169,10 @@ impl FlacStream {
     }
 }
 
-fn hash_pcm(md5: &mut md5::Context, depth: u8, pcm: &[i32]) {
-    // Signed little-endian, interleaved by sample, sign-extended to a whole byte.
-    // MD5 is FLAC's format checksum only, not an authentication primitive.
+/// FLAC's MD5 layout: signed little-endian, interleaved by sample, each
+/// sample sign-extended to a whole byte. MD5 is FLAC's format checksum only,
+/// not an authentication primitive; imports hash the same bytes with SHA-256.
+pub(crate) fn pcm_bytes(depth: u8, pcm: &[i32], mut sink: impl FnMut(&[u8])) {
     let width = usize::from(depth.div_ceil(8));
     let mut buf = [0; 1024];
     for chunk in pcm.chunks(256) {
@@ -133,7 +180,7 @@ fn hash_pcm(md5: &mut md5::Context, depth: u8, pcm: &[i32]) {
         for (&sample, dest) in chunk.iter().zip(bytes.chunks_exact_mut(width)) {
             dest.copy_from_slice(&sample.to_le_bytes()[..width]);
         }
-        md5.consume(bytes);
+        sink(bytes);
     }
 }
 

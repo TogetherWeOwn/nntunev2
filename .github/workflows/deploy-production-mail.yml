@@ -1,12 +1,6 @@
 name: deploy-production-mail
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ci/production-mail/**
-      - ci/production_mail_relay.py
-      - .github/workflows/deploy-production-mail.yml
   workflow_dispatch:
     inputs:
       bearerless:

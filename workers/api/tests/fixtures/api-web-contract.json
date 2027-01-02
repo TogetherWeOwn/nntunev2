@@ -126,6 +126,20 @@
       }
     },
     {
+      "id": "magic-start-return",
+      "method": "POST",
+      "path": "/v1/auth/magic/start",
+      "web": "requestMagicLink",
+      "input": {
+        "email": "ada@example.com",
+        "returnPath": "/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7"
+      },
+      "wire": {
+        "email": "ada@example.com",
+        "return_path": "/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7"
+      }
+    },
+    {
       "id": "magic-finish",
       "method": "POST",
       "path": "/v1/auth/magic/finish",

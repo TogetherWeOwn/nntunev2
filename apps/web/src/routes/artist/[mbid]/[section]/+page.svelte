@@ -51,7 +51,7 @@
 		<p class="note" role="status">Loading…</p>
 	{:else if view.kind === 'error'}
 		<h1>Couldn’t load {heading}</h1>
-		<p class="note" role="alert">Something went wrong.{#if view.reference} <ErrorReference reference={view.reference} />{/if}</p>
+		<p class="note" role="alert">Something went wrong. {#if view.reference}<ErrorReference reference={view.reference} />{/if}</p>
 		<button type="button" onclick={sectionLoad.retry}>Try again</button>
 	{:else if view.kind === 'signin'}
 		<h1>Sign in to see {heading}</h1>

@@ -3,13 +3,15 @@ use nntune_music_source::{
     SourceTrack, Upc,
 };
 
-use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Deps, REC, REL};
+use super::fixtures::{
+    barcoded, block_on, confirmed_match, deps, enqueue, isrc_match, recording, track, Deps, REC,
+    REL, UPC,
+};
 use super::matching::match_target;
 use super::transitions::THROTTLE_DEADLINE_SECS;
 use super::*;
 
 const OTHER: &str = "33333333-3333-4333-8333-333333333333";
-const UPC: &str = "012345678905";
 
 fn matched(d: &Deps, target: Target, now: i64) -> FulfilmentJob {
     enqueue(d, "r1", target);
@@ -54,9 +56,9 @@ fn why(job: &FulfilmentJob) -> Vec<&str> {
 }
 
 #[test]
-fn a_confirmed_recording_match_moves_to_fetching_the_track() {
-    let job = matched(&deps(isrc_match()), recording(), 3);
-    assert_eq!(fetching(&job), (FetchScope::Track, None));
+fn a_confirmed_match_moves_to_fetching_the_album() {
+    let job = matched(&deps(confirmed_match()), recording(), 3);
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
     assert!(job.state.source_job_id().is_none() && !job.state.holds_source_slot());
     let State::Fetching { chosen, .. } = &job.state else {
         panic!("{job:?}")
@@ -67,25 +69,32 @@ fn a_confirmed_recording_match_moves_to_fetching_the_track() {
 }
 
 #[test]
-fn a_release_match_fetches_the_album_and_full_album_widens_human_recordings() {
+fn a_recording_match_without_a_confirmed_release_waits() {
+    assert!(parked(&matched(&deps(isrc_match()), recording(), 0)));
+}
+
+#[test]
+fn a_release_match_fetches_the_album_for_every_request() {
     let job = matched(&deps(album_on(REL)), release(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
-    let mut d = deps(album_on(REL));
-    d.settings.fetch_full_album = true;
+    let d = deps(album_on(REL));
     let job = matched(&d, recording(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
 
-    let mut d = deps(album_on(REL));
-    d.settings.fetch_full_album = true;
+    let d = deps(album_on(REL));
     let id = auto_popular_request_id(&recording());
     let auto = enqueue_request(&d, &id, recording(), Requester::AutoFeed, 0);
     assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
     let job = block_on(match_target(&d, d.store.job(&id).unwrap(), 0)).unwrap();
-    assert_eq!(fetching(&job), (FetchScope::Track, Some(REL)));
-    let mut d = deps(isrc_match());
-    d.settings.fetch_full_album = true;
-    let job = matched(&d, recording(), 0);
-    assert_eq!(fetching(&job), (FetchScope::Track, None));
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+
+    // Under no barcode, or another album's, the same track confirms no release.
+    for upc in [None, Some(ZAMA_UPC)] {
+        let mut d = deps(album_on(REL));
+        let t1 = &mut d.source.results.get_mut("GBAAA0000001").unwrap()[0];
+        t1.upc = upc.map(|upc| Upc::parse(upc).unwrap());
+        assert!(parked(&matched(&d, release(), 0)), "{upc:?}");
+    }
 }
 
 #[test]
@@ -104,7 +113,7 @@ fn unsure_matches_wait_for_review_with_reasons() {
 }
 
 #[test]
-fn a_shared_isrc_resolves_only_when_the_requested_recording_carries_it() {
+fn a_shared_isrc_carried_by_the_recording_still_waits_for_a_release() {
     let shared = || MatchOutcome::NeedsReview {
         reasons: vec![ReviewReason::IsrcAmbiguous],
     };
@@ -113,7 +122,7 @@ fn a_shared_isrc_resolves_only_when_the_requested_recording_carries_it() {
     let mut d = deps(shared());
     d.mirror.carriers = vec![REC.into()];
     let job = matched(&d, recording(), 0);
-    assert_eq!(fetching(&job), (FetchScope::Track, None));
+    assert!(parked(&job), "carrying the ISRC confirms no release");
     let mut d = deps(shared());
     d.mirror.carriers = vec![REC.into()];
     let job = matched(&d, release(), 0);
@@ -198,7 +207,7 @@ fn search_errors_back_off_wait_or_fail() {
 #[test]
 fn a_release_match_without_a_source_album_is_not_on_the_source() {
     let mut d = deps(album_on(REL));
-    let mut albumless = track("t1", 1);
+    let mut albumless = barcoded("t1", 1);
     albumless.album_source_id = None;
     let isrc = "GBAAA0000001".to_string();
     d.source.results.insert(isrc, vec![albumless]);
@@ -207,14 +216,14 @@ fn a_release_match_without_a_source_album_is_not_on_the_source() {
 
 #[test]
 fn compilation_copies_do_not_use_up_the_review_cap_before_the_album() {
-    let mut d = deps(isrc_match());
+    let mut d = deps(confirmed_match());
     let copies = |n| {
         let mut copy = track(&format!("c{n}"), 1);
         (copy.artist, copy.album) = ("Gaming Tracks".into(), Some("2020 Vibes".into()));
         copy
     };
     let mut hits: Vec<_> = (0..25).map(copies).collect();
-    hits.push(track("t1", 1));
+    hits.push(barcoded("t1", 1));
     d.source.results.insert("GBAAA0000001".into(), hits);
     let job = matched(&d, recording(), 0);
     let State::Fetching { chosen, .. } = &job.state else {
@@ -243,12 +252,14 @@ fn zama_release_tracklist(second_ms: u32) -> MbTracklist {
         track_no: no,
         recording_mbid: if no == 1 { REC.into() } else { OTHER.into() },
         title: title.into(),
+        printed: None,
         length_ms: Some(ms),
     };
     MbTracklist {
         release_mbid: REL.into(),
         artist: "Die Antwoord".into(),
         tracks: vec![at(1, "STIEK UIT", 204_000), at(2, "UGLY BOY", second_ms)],
+        elsewhere: Some(Vec::new()),
     }
 }
 
@@ -292,8 +303,7 @@ fn a_release_with_no_isrcs_is_confirmed_by_the_whole_source_tracklist() {
     };
     assert_eq!(chosen.recording_mbid, None);
 
-    let mut d = zama(190_000);
-    d.settings.fetch_full_album = false;
+    let d = zama(190_000);
     let job = matched(
         &d,
         Target {
@@ -302,7 +312,7 @@ fn a_release_with_no_isrcs_is_confirmed_by_the_whole_source_tracklist() {
         },
         0,
     );
-    assert_eq!(fetching(&job), (FetchScope::Track, Some(REL)));
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
     let State::Fetching { chosen, .. } = &job.state else {
         panic!("{job:?}")
     };
@@ -319,12 +329,25 @@ fn a_tracklist_that_is_not_the_release_never_confirms_it() {
     let mut d = zama(193_400);
     d.mirror
         .barcodes
-        .insert(format!("{ZAMA_UPC}-1"), album_on(REL));
+        .insert(format!("{ZAMA_UPC}-1@{ZAMA_UPC}/1"), album_on(REL));
     assert!(parked(&matched(&d, release(), 0)));
     let mut d = zama(190_000);
     for upc in [ZAMA_UPC, ZAMA_UPC_DELUXE] {
         d.mirror.other_editions.insert(format!("{upc}-1"));
     }
+    assert!(parked(&matched(&d, release(), 0)));
+    // Nor when another edition carries a take that could pass for a track, or
+    // carries too many to compare.
+    let mut list = zama_release_tracklist(190_000);
+    let mut take = list.tracks[1].clone();
+    take.recording_mbid = MISSING.into();
+    list.elsewhere = Some(vec![take]);
+    let mut d = zama(190_000);
+    d.mirror.tracklist = Some(list.clone());
+    assert!(parked(&matched(&d, release(), 0)));
+    list.elsewhere = None;
+    let mut d = zama(190_000);
+    d.mirror.tracklist = Some(list);
     assert!(parked(&matched(&d, release(), 0)));
     let d = zama(190_000);
     let job = matched(
@@ -364,7 +387,8 @@ fn the_source_is_searched_by_barcode_first_and_a_barcode_verdict_confirms_the_al
         zama_track("z-2", "0193436474290", 2, "UGLY BOY", 190_400),
     ];
     d.source.results.insert("0193436474290".into(), album);
-    d.mirror.barcodes.insert("z-1".into(), album_on(REL));
+    let key = "z-1@0193436474290/1".to_string();
+    d.mirror.barcodes.insert(key, album_on(REL));
     let job = matched(&d, release(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
     let first = d.source.searches.borrow()[0].clone();

@@ -132,7 +132,7 @@ test('invited playback keeps the arranged queue and seek position across Library
 		selected
 	];
 	const { library, player: contract } = PRIVATE_MUSIC;
-	const grants: string[] = [];
+	const grants: Request[] = [];
 	let mediaPath: string | undefined;
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 	await context.addCookies([{ name: fixtureCookie, value: 'synthetic-listener', url: origin, httpOnly: true }]);
@@ -147,12 +147,14 @@ test('invited playback keeps the arranged queue and seek position across Library
 	await page.route(`${origin}${contract.plays}`, async (route) => {
 		const call = route.request();
 		const { track_id, session_id, play_id } = call.postDataJSON();
-		grants.push(track_id);
+		grants.push(call);
 		if (!isListener(await call.headerValue('cookie')) || call.method() !== 'POST' || track_id !== selected.id ||
-			!/^[0-9a-f-]{36}$/.test(session_id) || play_id !== undefined ||
+			typeof session_id !== 'string' || !/^[0-9a-f-]{36}$/.test(session_id) ||
 			await call.headerValue('x-nntune-browser-playback') !== '1' ||
 			await call.headerValue('x-nntune-session-binding') !== binding) return route.fulfill({ status: 400 });
-		mediaPath = `${contract.plays}/media/${track_id}/${session_id}/${playId}`;
+		const path = `${contract.plays}/media/${track_id}/${session_id}/${playId}`;
+		if (play_id !== undefined && (play_id !== playId || path !== mediaPath)) return route.fulfill({ status: 409 });
+		if (play_id === undefined) mediaPath = path;
 		return route.fulfill({ json: {
 			trackId: track_id, playbackSessionId: session_id, sessionBinding: binding, playId, durationMs: selected.duration_ms
 		} });
@@ -264,7 +266,9 @@ test('invited playback keeps the arranged queue and seek position across Library
 		source: node.currentSrc,
 		error: node.error?.code ?? null
 	}), native)).toEqual({ sameNode: true, source: origin + authorizedMediaPath, error: null });
-	expect(grants, 'Resume should reuse the original playback grant').toEqual([selected.id]);
+	const initial = { track_id: selected.id, session_id: authorizedMediaPath.split('/').at(-2) };
+	expect(grants.map((request) => request.postDataJSON()), 'Resume should reuse the original playback grant')
+		.toStrictEqual([initial, { ...initial, play_id: playId }]);
 });
 
 test('invited playback grants the next track on natural end and stops at the queue tail', async ({ page, context, origin }) => {
