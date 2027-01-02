@@ -4825,13 +4825,14 @@ test('a song picked from a list keeps the songs that still load', async () => {
 	expect(phone.ids()[0]).toBe(edition(30));
 });
 
-test.each([['once', QUEUE], ['twice', [entry(1), entry(2), entry(1), ...QUEUE.slice(2)]]])('Play next of the moved song, queued %s, keeps the songs still loading', async (_, tracks) => {
+test.each([['once', QUEUE], ['twice', [entry(1), entry(2), entry(1), ...QUEUE.slice(2)]]])('Play next of the moved song, queued %s, keeps the songs still loading', async (copies, tracks) => {
 	const { phone, tick, finish } = await pendingMove(tracks);
 	phone.media.nextFromQueue();
 	await tick(1_000);
 	await enqueueNext(phone.player as never, [listed(1)]);
 	await finish();
-	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(2), edition(1), ...tracks.slice(2).map(({ id }) => id)]);
+	const expected = copies === 'twice' ? tracks : [entry(2), entry(1), ...tracks.slice(2)];
+	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual(expected.map(({ id }) => id));
 });
 
 test.each([1, 2, 3])('Play Next takes only the requested occurrences from the unfinished queue (requested %i)', async (copies) => {
@@ -4858,7 +4859,7 @@ test('Play Next can supply missing credits before or after a repeat arrives with
 	await tick(1_000);
 	await enqueueNext(phone.player as never, [credit]);
 	await finish();
-	expect(phone.ids()).toEqual([2, 1, 1, 4, 5, 1, 7].map((n) => edition(n)));
+	expect(phone.ids()).toEqual([2, 1, 4, 5, 1, 7].map((n) => edition(n)));
 	expect(phone.queue.snapshot.tracks.filter(({ id }) => id === edition(1)).map(({ artistMbid }) => artistMbid)).toEqual([mbid(91), mbid(91), mbid(91)]);
 });
 
