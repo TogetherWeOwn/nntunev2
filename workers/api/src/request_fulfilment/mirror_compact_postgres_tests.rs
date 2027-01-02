@@ -163,12 +163,33 @@ fn samples(recording: u8) -> super::import::Decoded {
     }
 }
 
-/// Runs one request to its end. The source lists `found` for `query` and delivers `files`.
+/// Runs one request with a single search answer and the original album fixtures.
 async fn request(
     mirror: Mirrored,
     target: Target,
-    (query, found): (String, Vec<SourceTrack>),
+    answer: (String, Vec<SourceTrack>),
     files: Vec<JobFile>,
+) -> (State, Vec<PulledFile>) {
+    let files = files
+        .into_iter()
+        .map(|file| {
+            let at = file.disc_number.zip(file.track_number).unwrap();
+            let recording = if let Some(isrc) = &file.isrc {
+                isrc.as_str()[5..].parse().unwrap()
+            } else {
+                BARE.iter().find(|(_, slot, ..)| *slot == at).unwrap().0 as u8
+            };
+            (file, recording)
+        })
+        .collect();
+    request_from(mirror, target, vec![answer], files).await
+}
+
+async fn request_from(
+    mirror: Mirrored,
+    target: Target,
+    answers: Vec<(String, Vec<SourceTrack>)>,
+    files: Vec<(JobFile, u8)>,
 ) -> (State, Vec<PulledFile>) {
     let mut deps = Deps {
         settings: FulfilmentSettings {
@@ -181,11 +202,11 @@ async fn request(
         mirror,
         ingest: FakeIngest::default(),
     };
-    deps.source.results.insert(query, found);
+    deps.source.results.extend(answers);
     let queued = enqueue_request(&deps, "r1", target, Requester::SuperAdmin, 0).await;
     assert_eq!(queued, Ok(EnqueueOutcome::Queued));
     run_tick(&deps, 0).await.unwrap();
-    for release_no in [1, 5, 6, 7] {
+    for release_no in [1, 5, 6, 7, 13, 14] {
         let target = release(release_no);
         let listed = deps.mirror.tracklist(&target).await.unwrap().unwrap();
         let approved: Vec<_> = listed
@@ -199,19 +220,15 @@ async fn request(
             .collect();
         deps.ingest.approved.insert(target.mbid, approved);
     }
-    for file in &files {
-        let at = file.disc_number.zip(file.track_number).unwrap();
-        let recording = if let Some(isrc) = &file.isrc {
-            isrc.as_str()[5..].parse().unwrap()
-        } else {
-            BARE.iter().find(|(_, slot, ..)| *slot == at).unwrap().0 as u8
-        };
+    for (file, recording) in &files {
         deps.ingest
             .decoded
-            .insert(file.file_id.as_str().into(), samples(recording));
+            .insert(file.file_id.as_str().into(), samples(*recording));
     }
     if let Some(job) = deps.source.jobs.borrow_mut().get_mut("sj-r1") {
-        job.state = JobState::Completed { files };
+        job.state = JobState::Completed {
+            files: files.into_iter().map(|(file, _)| file).collect(),
+        };
     }
     for tick in 1..=12 {
         run_tick(&deps, tick * POLL_SECS).await.unwrap();
@@ -344,6 +361,50 @@ async fn requests_keep_their_edition() {
     }
 }
 
+/// The barcodes of every release that carries a song reach the source, the song's own release first.
+async fn a_song_is_found_under_a_barcode_of_another_release() {
+    let barcodes = async |n| {
+        let hints = mirror().await.target_hints(&recording(n)).await;
+        hints.unwrap().unwrap().barcodes
+    };
+    assert_eq!(barcodes(2).await, [1, 2, 3, 4, 5, 8].map(ean));
+    assert_eq!(barcodes(18).await, [ean(1201)], "past 200 editions");
+    let tracks = [(21, Some(21), (1, 1), 110_000), (22, None, (1, 2), 115_000)];
+    for (n, isrc, at, _) in tracks {
+        assert_eq!(barcodes(n).await, [15, 13, 14].map(ean));
+        // Only the compilation is on the source, then a sibling edition as well.
+        for listed in [&[13][..], &[14, 13]] {
+            let answers = listed.iter().map(|&upc| {
+                let album = tracks.map(|(n, isrc, at, ms)| SourceTrack {
+                    isrc: isrc.map(code),
+                    ..on(upc, song(n, at, ms))
+                });
+                (ean(upc), album.to_vec())
+            });
+            let files = tracks.map(|(n, isrc, at, _)| (job_file(isrc, at), n as u8));
+            let wanted = job_file(isrc, at).file_id;
+            let (state, pulled) = request_from(
+                mirror().await,
+                recording(n),
+                answers.collect(),
+                files.to_vec(),
+            )
+            .await;
+            assert_eq!(
+                (state, pulled.len()),
+                (State::Playable, 2),
+                "{n} {listed:?}"
+            );
+            let selected = pulled
+                .iter()
+                .find(|f| f.file.file_id == wanted.as_str())
+                .unwrap();
+            let tags = tags(&mirror().await, selected).await.unwrap();
+            assert_eq!((tags.0, tags.1), (id('e', 13), id('c', n)), "{listed:?}");
+        }
+    }
+}
+
 async fn evidence(mirror: &Mirrored) {
     let hints = async |target: Target| mirror.target_hints(&target).await.unwrap().unwrap();
     let eans = |list: &[u32]| list.iter().map(|n| ean(*n)).collect::<Vec<_>>();
@@ -452,6 +513,7 @@ async fn editions(mirror: &Mirrored) {
 
     let second = |upc| on(upc, song(2, (1, 2), 200_000));
     let first = |upc| on(upc, song(2, (1, 1), 200_000));
+    let other_disc = on(1, song(2, (2, 2), 200_000));
     for (target, track, expected, elsewhere) in [
         (release(1), second(1), at(1, 2, (1, 2)), false),
         (release(1), second(2), at(1, 2, (1, 2)), true),
@@ -461,6 +523,7 @@ async fn editions(mirror: &Mirrored) {
         (recording(2), first(5), at(5, 2, (1, 1)), false),
         (recording(2), second(5), Ok(None), false),
         (release(1), second(999), Ok(None), false),
+        (release(1), other_disc, Ok(None), false),
     ] {
         let found = mirror.barcode_at(&target, &track).await;
         assert_eq!(found, expected, "{target:?} {track:?}");
@@ -568,6 +631,7 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
     let run = async |sql: &str| owner.batch_execute(sql).await.unwrap();
     let rows = mirror().await;
     requests_keep_their_edition().await;
+    a_song_is_found_under_a_barcode_of_another_release().await;
     evidence(&rows).await;
     editions(&rows).await;
 
@@ -585,6 +649,7 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
     .await;
     let packed = mirror().await;
     requests_keep_their_edition().await;
+    a_song_is_found_under_a_barcode_of_another_release().await;
     evidence(&packed).await;
     editions(&packed).await;
     run("REVOKE SELECT ON mb_release_barcode FROM fulfilment_reader").await;
@@ -600,6 +665,7 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
     editions(&packed).await;
     let rows = mirror().await;
     requests_keep_their_edition().await;
+    a_song_is_found_under_a_barcode_of_another_release().await;
     evidence(&rows).await;
     editions(&rows).await;
 }
