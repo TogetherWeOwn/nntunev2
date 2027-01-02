@@ -130,4 +130,3 @@ million instructions: middle run (lowest to highest run), gain over base
   p95    base 2407.1 (2407.1 to 2407.1)   head 2595.4 (2595.4 to 2595.4) 0.93x   new 2413.1 (2413.1 to 2413.1) 1.00x
   p99    base 3138.1 (3138.1 to 3138.1)   head 3072.5 (3072.5 to 3072.5) 1.02x   new 3147.3 (3147.3 to 3147.3) 1.00x
   worst  base 3312.4 (3312.4 to 3312.4)   head 3291.8 (3291.8 to 3291.8) 1.01x   new 3318.4 (3318.4 to 3318.4) 1.00x
-

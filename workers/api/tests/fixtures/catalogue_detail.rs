@@ -188,7 +188,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     // Nothing playable: the earliest edition.
     agree(&h, 500);
     let copy = |recording: u32, release: u32, track: &str| {
-        (mbid(recording), crate::catalogue::Audio { release: Some(mbid(release)), track_id: Some(track.into()), position: None })
+        (mbid(recording), crate::catalogue::Audio { release: Some(mbid(release)), track_id: Some(track.into()), position: Some((1, i16::try_from(recording - 1000).unwrap())) })
     };
     // Song 1 is on the reprint and the remaster, song 2 on the remaster and an
     // edition past the cut (700), song 3 on a compilation outside the album.

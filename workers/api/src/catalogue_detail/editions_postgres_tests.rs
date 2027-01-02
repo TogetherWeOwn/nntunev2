@@ -381,16 +381,13 @@ async fn cards_and_the_artist_page_link_the_release_they_describe() {
         ["Stations 22222222 true"]
     );
     assert_eq!(cards(held(5, CLEAN, (1, 1))).await, ["Loud 44444444 true"]);
-    // A song the release repeats plays only at its own place. One it holds once can be renumbered.
+    // Only the listed position plays, including a song listed once.
     assert_eq!(
         cards(held(2, TWIN, (1, 4))).await,
         ["Stations ffffffff true"]
     );
     assert_eq!(cards(held(2, TWIN, (3, 9))).await, [""; 0]);
-    assert_eq!(
-        cards(held(1, TWIN, (3, 9))).await,
-        ["Stations ffffffff true"]
-    );
+    assert_eq!(cards(held(1, TWIN, (3, 9))).await, [""; 0]);
 }
 
 #[tokio::test]
@@ -424,9 +421,7 @@ async fn a_stale_selection_follows_the_mirror_and_never_borrows_another_copy() {
     assert_eq!(rows(&two)[4], "2-3 Song 4 22222222 - other");
     assert_eq!(versions(&two), ["22222222 Stations 3/5"]);
 
-    // An editor renumbers two songs. Song 3 is on the release once, so its copy
-    // still plays. Song 2 is on it twice, and its copy was published at a position
-    // the release no longer lists, so it plays at neither.
+    // Neither the unique song nor the repeat can use a copy at its former position.
     db.batch_execute(&format!(
         "UPDATE mb_track SET track_no = 9 WHERE release_mbid = '{TWO_DISCS}' AND medium_no = 2 AND track_no = 1;
          UPDATE mb_track SET track_no = 8 WHERE release_mbid = '{TWO_DISCS}' AND medium_no = 1 AND track_no = 2;"
@@ -447,10 +442,10 @@ async fn a_stale_selection_follows_the_mirror_and_never_borrows_another_copy() {
             "1-8 null",
             "2-2 null",
             "2-3 null",
-            "2-9 \"t-2-21\""
+            "2-9 null"
         ]
     );
-    assert_eq!(versions(&moved), ["22222222 Stations 2/5"]);
+    assert_eq!(versions(&moved), ["22222222 Stations 1/5"]);
 
     // The group is merged into another: the release keeps its own title, songs and copies.
     db.batch_execute(&format!(
@@ -464,7 +459,7 @@ async fn a_stale_selection_follows_the_mirror_and_never_borrows_another_copy() {
     assert_eq!(
         versions(&merged),
         [
-            "22222222 Stations 2/5",
+            "22222222 Stations 1/5",
             "33333333 Loud 2/2",
             "44444444 Loud (Clean) 0/2"
         ]

@@ -20,6 +20,9 @@ export class PlaylistApi {
 	/** `METHOD /path` for every request, in order. */
 	calls: string[] = [];
 	imported: unknown[] = [];
+	loseNextEnhanceReply = false;
+	private enhanceBatches = new Set<string>();
+	private enhanceTrackKeys = new Map<string, Map<string, string>>();
 	private next = 1;
 	private clock = 1_700_000_000;
 
@@ -35,7 +38,7 @@ export class PlaylistApi {
 
 	summary(row: FakePlaylist) {
 		const { track_mbids, cover: has, version, ...rest } = row;
-		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null };
+		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null, cover_version: version };
 	}
 
 	detail = (row: FakePlaylist) => ({ ...this.summary(row), track_mbids: row.track_mbids });
@@ -116,11 +119,44 @@ export class PlaylistApi {
 			return none();
 		}
 		if (rest[0] === 'tracks' && method === 'POST') {
-			row.track_mbids.push(...(body.track_mbids as string[]).filter((mbid) => !row.track_mbids.includes(mbid)));
+			const incoming = [...new Set<string>(body.track_mbids as string[])];
+			if (typeof body.request_key === 'string') {
+				const key = body.request_key.toLowerCase();
+				const batchId = `${row.id}:${key}`;
+				if (this.enhanceBatches.has(batchId)) {
+					const keys = this.enhanceTrackKeys.get(row.id);
+					return json({ ...this.detail(row), added_mbids: row.track_mbids.filter((mbid) => keys?.get(mbid) === key) });
+				}
+				const added = incoming.filter((mbid) => !row.track_mbids.includes(mbid));
+				row.track_mbids.push(...added);
+				this.enhanceBatches.add(batchId);
+				let keys = this.enhanceTrackKeys.get(row.id);
+				if (!keys) {
+					keys = new Map();
+					this.enhanceTrackKeys.set(row.id, keys);
+				}
+				for (const mbid of added) keys.set(mbid, key);
+				if (this.loseNextEnhanceReply) {
+					this.loseNextEnhanceReply = false;
+					return route.abort('timedout');
+				}
+				return json({ ...this.detail(row), added_mbids: added });
+			}
+			row.track_mbids.push(...incoming.filter((mbid) => !row.track_mbids.includes(mbid)));
+			return json(this.summary(row));
+		}
+		if (rest[0] === 'tracks' && method === 'DELETE' && !rest[1] && typeof body.request_key === 'string') {
+			const key = body.request_key.toLowerCase();
+			const keys = this.enhanceTrackKeys.get(row.id);
+			if (keys) {
+				row.track_mbids = row.track_mbids.filter((mbid) => keys.get(mbid) !== key);
+				for (const [mbid, k] of keys) if (k === key) keys.delete(mbid);
+			}
 			return json(this.detail(row));
 		}
 		if (rest[0] === 'tracks') {
 			row.track_mbids = row.track_mbids.filter((mbid) => mbid !== rest[1]);
+			if (rest[1]) this.enhanceTrackKeys.get(row.id)?.delete(rest[1]);
 			return none();
 		}
 		if (rest[0] === 'cover') {

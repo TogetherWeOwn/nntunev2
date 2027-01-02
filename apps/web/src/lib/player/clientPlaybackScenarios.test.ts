@@ -1,22 +1,26 @@
+import { createTestListener } from '../listener/testing.js';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { get } from 'svelte/store';
 import { afterEach, beforeAll, expect, onTestFinished, test, vi } from 'vitest';
 import type { AccountSession } from '../auth-fence.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
-import { claimPlay, enqueueNext, enqueueTracks, playAll, playId, playTracks, queuedTrack } from '../catalogue/play.js';
+import { enqueueNext, enqueueTracks, playAll, playId, playTracks, queuedTrack } from '../catalogue/play.js';
 import type { PickedId } from '../catalogue/ids.js';
+import { claimPlay } from '../latest.js';
 import { LIBRARY_AUTH_CONTEXT_KEY } from '../library/cache.js';
 import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import type { AppPlayer } from './appPlayerContext.js';
 import { handleAppShortcut } from './appShortcuts.js';
 import { createPlayerController } from './controller.svelte.js';
+import { captureSystemActions } from './fixtures/browserPlayback.js';
 import type { PlaybackElement } from './playbackElement.js';
 import { createQueue, currentTrack, selectTrack } from './queue.js';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 type State = { queue: string[]; current: string | null; playback: string; position: number | 'end' };
-type Expected = State & { upcomingInAnyOrder?: true; repeat?: string; opens?: string[]; volume?: number; muted?: boolean; speed?: number };
+type Expected = State & { upcomingReordered?: true; repeat?: string; opens?: string[]; volume?: number; muted?: boolean; speed?: number };
 type Step = { do: string; expect: Expected; release?: string; from?: string; song?: string; songs?: string[]; to?: number; seconds?: number; buffered?: boolean };
 type Song = { id: string; recording: string; title: string; artist: string; seconds: number; available: boolean };
 type Fixture = {
@@ -81,9 +85,10 @@ class Deck extends EventTarget {
 
 const binding = 'A'.repeat(43);
 
-function openClient() {
+function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'fixture', signal: lifetime.signal, isCurrent: () => true, run: async (work) => work() };
+	const { owner } = createTestListener({ session: account });
 	const saved = new Map([[LIBRARY_AUTH_CONTEXT_KEY, 'fixture']]);
 	const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value),
 		removeItem: (key: string) => void saved.delete(key) };
@@ -149,23 +154,27 @@ function openClient() {
 	function playList(rows: CatalogueTrack[]) {
 		const current = currentTrack(player.queue.snapshot)?.id;
 		if (rows.some((track) => track.available && playId(track) === current)) return player.media.playCurrent();
-		return playAll(player as AppPlayer, rows);
+		return playAll(player as AppPlayer, owner.ownAll(rows));
 	}
 	const steps: Record<string, (step: Step) => unknown> = {
 		'play': () => player.media.playCurrent(),
 		'pause': () => player.media.pauseCurrent(),
 		'next': () => press('n'),
+		'system-next': () => {
+			const next = systemActions?.get('nexttrack');
+			if (!next) throw new Error('The lock screen has no Next');
+			next();
+		},
+		'system-previous': () => {
+			const previous = systemActions?.get('previoustrack');
+			if (!previous) throw new Error('The lock screen has no Previous');
+			previous();
+		},
 		'previous': () => press('p'),
 		'restart': () => press('0'),
 		'jump-back': () => press('j'),
 		'jump-forward': () => press('l'),
-		'shuffle-upcoming': () => {
-			const before = queueIds();
-			// Choose a draw that changes the order without prescribing a permutation to other clients.
-			vi.spyOn(Math, 'random').mockReturnValue(0);
-			press('s');
-			expect(queueIds()).not.toEqual(before);
-		},
+		'shuffle-upcoming': () => press('s'),
 		'press-repeat': () => press('r'),
 		'seek': ({ to }) => player.media.seek(player.media.attachmentVersion, to!),
 		'press-mute': () => press('m'),
@@ -177,12 +186,12 @@ function openClient() {
 		'remove': ({ song }) => player.removeQueuedTrack(at(song)),
 		'clear': () => player.clearQueuedTracks(),
 		'play-release': ({ release, from }) => {
-			const rows = named(library.releases, release).songs.map(row);
+			const rows = owner.ownAll(named(library.releases, release).songs.map(row));
 			return from ? playTracks(player as AppPlayer, rows, rows.find(({ track_id }) => track_id === from), from as PickedId) : playList(rows);
 		},
 		'play-playlist': ({ songs }) => playList(songs!.map(row).filter((track) => track.available)),
-		'play-next': ({ songs }) => enqueueNext(player as AppPlayer, songs!.map(row)),
-		'add-to-queue': ({ songs }) => enqueueTracks(player as AppPlayer, songs!.map(row)),
+		'play-next': ({ songs }) => enqueueNext(player as AppPlayer, owner.ownAll(songs!.map(row))),
+		'add-to-queue': ({ songs }) => enqueueTracks(player as AppPlayer, owner.ownAll(songs!.map(row))),
 		'hide': ({ songs }) => {
 			const recordings = songs!.map((id) => row(id).mbid);
 			vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordings.includes(recordingMbid!));
@@ -247,9 +256,12 @@ const upcomingSorted = ({ queue, current }: State) => {
 	return [...queue.slice(0, next), ...queue.slice(next).sort()];
 };
 
-function check(actual: ReturnType<ReturnType<typeof openClient>['observe']>, { upcomingInAnyOrder, ...want }: Expected, step: string) {
+function check(actual: ReturnType<ReturnType<typeof openClient>['observe']>, { upcomingReordered, ...want }: Expected, step: string) {
 	const sounding = want.playback === 'playing' ? [want.current] : [];
-	if (upcomingInAnyOrder) [actual.queue, want.queue] = [upcomingSorted(actual), upcomingSorted(want)];
+	if (upcomingReordered) {
+		expect(actual.queue, `${step} changes the order`).not.toEqual(want.queue);
+		[actual.queue, want.queue] = [upcomingSorted(actual), upcomingSorted(want)];
+	}
 	expect(actual, step).toMatchObject({ ...want, sounding });
 }
 
@@ -258,12 +270,24 @@ beforeAll(() => import('./browserPlaybackSession.js'));
 afterEach(() => vi.restoreAllMocks());
 
 test.each(scenarios)('$id: $title', async ({ given, steps }) => {
-	vi.spyOn(hidden, 'load').mockResolvedValue(undefined);
-	const client = openClient();
+	vi.spyOn(hidden, 'known').mockResolvedValue(true);
+	// The others also prove that the player works in a browser without lock screen controls.
+	const usesSystemActions = steps.some((step) => step.do === 'system-next' || step.do === 'system-previous');
+	const client = openClient(usesSystemActions ? captureSystemActions() : undefined);
 	await client.given(given);
 	check(client.observe(), given, 'given');
 	for (const [index, step] of steps.entries()) {
-		await client.run(step);
-		check(client.observe(), step.expect, `step ${index + 1}: ${step.do}`);
+		const { upcomingReordered, ...unchanged } = step.expect;
+		// A fair shuffle can repeat the order. The first draw does that and the second moves a song, so neither is left to chance.
+		const draws = upcomingReordered ? [0.999, 0] : [undefined];
+		for (const [press, draw] of draws.entries()) {
+			if (draw !== undefined) vi.spyOn(Math, 'random').mockReturnValue(draw);
+			await client.run(step);
+			const actual = client.observe();
+			// Check everything else before pressing again.
+			const retry = press < draws.length - 1 && isDeepStrictEqual(actual.queue, unchanged.queue);
+			check(actual, retry ? unchanged : step.expect, `step ${index + 1}: ${step.do}`);
+			if (!retry) break;
+		}
 	}
 });

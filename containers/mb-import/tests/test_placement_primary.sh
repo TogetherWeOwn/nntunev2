@@ -5,7 +5,8 @@ if [[ ${1-} != isolated ]]; then
     exec env -i PATH="$PATH" unshare -Un --keep-caps --map-current-user \
         bash -ec "ip link set lo up; exec bash \"\$1\" isolated" test "$0"
 fi
-[[ $(ip -o link show | wc -l) == 1 && -z $(ss -H -ltn) ]]
+# Only loopback, and nothing listening (state 0A) yet.
+[[ $(tail -n +3 /proc/net/dev | wc -l) == 1 && -z $(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A"') ]]
 cd "$(dirname "$0")/.."
 PATH="$(pg_config --bindir):$PATH"
 umask 077

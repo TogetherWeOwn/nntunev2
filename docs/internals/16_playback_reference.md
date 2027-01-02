@@ -34,8 +34,8 @@ is about to play, so selecting a song while paused opens nothing and counts no p
 | Speed | | 0.5 to 2 times. Applies at once and stays for the next songs | The same |
 | Sleep at end of track | | Stops at the end of this song, then turns itself off | The same |
 
-Restart, jump and the seek bar do nothing until the current song has been opened. On the web `K` and Space
-also wait for that. The Play button works. Other clients need not copy this keyboard limitation.
+Restart, jump and the seek bar do nothing until the current song has been opened, for example after a
+reload. On the web the same goes for mute, volume, speed and sleep at end of track.
 
 Next and Previous never wrap, even with repeat on. Next does nothing on the last song. On the first song,
 Previous restarts the song if it is playing and the position is at least 3 seconds. Before 3 seconds
@@ -73,6 +73,9 @@ The first line that applies decides:
 4. Repeat queue: play the first song that is not hidden.
 5. Otherwise: stop at the end of this song. It stays selected.
 
+On the web, moving the seek bar to the very end while playing does not count as an end for sleep at end of
+track. Lines 2 to 5 decide what follows, usually the next song, and the timer waits for the next end.
+
 With autoplay on, similar songs join the queue while the last one plays, so line 3 applies.
 
 When the current song is fully buffered, the web player can request the next song a few seconds early.
@@ -99,15 +102,18 @@ For `finish` with `buffered: true`, buffer the whole current song before the las
 server reply before the song ends. With `buffered: false`, keep part of the song outside the buffer so
 the player waits until the end to request the next song. If the step omits `buffered`, either works.
 
-With `upcomingInAnyOrder`, check that the queue through the current song stays unchanged and the same
-songs follow it in any order. For Shuffle, choose a random input that should move a song and check
-that the order changes. If you cannot control the input, repeat the check. A single shuffle can leave
-the order unchanged by chance.
+With `upcomingReordered`, check that the queue through the current song stays unchanged and the same
+songs follow it in any order except the one in `queue`. For Shuffle, choose a random input that should
+move a song. If you cannot control the input, repeat the step as the table says. A single shuffle can
+leave the order unchanged by chance.
 
 | Step | Meaning |
 | --- | --- |
-| `play`, `pause`, `next`, `previous`, `restart`, `jump-back`, `jump-forward`, `shuffle-upcoming`, `clear`, `sleep-at-end-of-song` | Use that control once |
+| `play`, `pause`, `next`, `previous`, `restart`, `jump-back`, `jump-forward`, `clear`, `sleep-at-end-of-song` | Use that control once |
 | `press-repeat` | Press Repeat once |
+| `system-next` | Press Next on the lock screen or a headset once |
+| `system-previous` | Press Previous on the lock screen or a headset once |
+| `shuffle-upcoming` | Press Shuffle and check all of `expect` after each press. Retry only if the order stayed the same and every other check passed. Fail after 10 unchanged orders. |
 | `seek` | Drag the seek bar to `to` seconds |
 | `set-volume`, `press-mute`, `set-speed` | Set the volume (0 to 1) or speed to `to`, or press Mute once |
 | `pick`, `remove` | Pick or remove `song` in the queue |

@@ -867,6 +867,68 @@ async fn member_target_queries_isolate_caller_and_kind() {
 }
 
 #[tokio::test]
+async fn api_key_track_membership_switches_to_active_owned_libraries() {
+    async fn seeded() -> Client {
+        let app = client(false).await;
+        app.batch_execute("BEGIN").await.unwrap();
+        app.batch_execute(include_str!("fixtures/private_playlist_tables.sql"))
+            .await
+            .unwrap();
+        app.batch_execute(
+            "INSERT INTO public.users (id, email, created_at) VALUES
+               ('u1', 'owned-play@example.invalid', 1), ('u2', 'other-play@example.invalid', 1);
+             INSERT INTO public.tracks (id, mbid, release_id, title, medium_no, track_no) VALUES
+               ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                gen_random_uuid(), 'Normalized only', 1, 1),
+               ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', NULL, gen_random_uuid(), 'Shared only', 1, 1),
+               ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', NULL, gen_random_uuid(), 'Foreign', 1, 1),
+               ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', NULL, gen_random_uuid(), 'Deleting', 1, 1),
+               ('ffffffff-ffff-4fff-8fff-ffffffffffff', NULL, gen_random_uuid(), 'Removed', 1, 1);
+             INSERT INTO public.libraries (user_id, name, deleting_at) VALUES
+               ('u1', 'Active', NULL), ('u1', 'Deleting', now()), ('u2', 'Foreign', NULL);
+             INSERT INTO public.library_tracks (library_id, track_id)
+             SELECT id, target::uuid FROM public.libraries
+             JOIN (VALUES
+               ('Active', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+               ('Active', 'ffffffff-ffff-4fff-8fff-ffffffffffff'),
+               ('Foreign', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+               ('Deleting', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
+             ) AS membership(library_name, target) ON name = library_name;
+             DELETE FROM public.library_tracks WHERE track_id = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+             INSERT INTO library (user_id, job_id, recording_mbids) VALUES
+               ('u1', 'legacy-only', ARRAY['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+                                           'ffffffff-ffff-4fff-8fff-ffffffffffff']),
+               (NULL, 'shared-only', ARRAY['cccccccc-cccc-4ccc-8ccc-cccccccccccc']);",
+        )
+        .await
+        .unwrap();
+        app
+    }
+    for (target, expected) in [
+        ("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", true),
+        ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", true),
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", false),
+        ("cccccccc-cccc-4ccc-8ccc-cccccccccccc", false),
+        ("dddddddd-dddd-4ddd-8ddd-dddddddddddd", false),
+        ("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", false),
+        ("ffffffff-ffff-4fff-8fff-ffffffffffff", false),
+        ("legacy-only", false),
+    ] {
+        let store = catalogue_store_for_postgres_test(
+            seeded().await,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        );
+        assert_eq!(
+            store.owned_track_target("u1", target).await.unwrap(),
+            expected,
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn taste_collection_is_bounded_scoped_and_fails_closed() {
     async fn seeded() -> Client {
         let app = client(false).await;
@@ -1808,31 +1870,42 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     assert_eq!(crowded.len(), 500);
     assert_eq!(crowded[498][1], NEWER);
     assert_eq!(crowded[499][1], PRESSING);
-    // A published copy, by recording and the release it was published under (`None` when unknown).
-    let opened = async |recording: &str, release: Option<&str>| -> Vec<serde_json::Value> {
+    let opened = async |recording: &str, release: Option<&str>, position: Option<(i16, i16)>| {
         let audio = Audio {
             release: release.map(str::to_owned),
             track_id: None,
-            position: None,
+            position,
         };
         let playable = Playable::from_iter([(recording.to_owned(), audio)]);
         cards(Some(&playable), false)
             .await
             .iter()
             .map(|card| card[1].clone())
-            .collect()
+            .collect::<Vec<_>>()
     };
-    assert_eq!(opened(BONUS, Some(DELUXE)).await, [DELUXE]);
-    // The card links the pressing that plays, not one like it.
-    assert_eq!(opened(BONUS, Some(TWIN)).await, [TWIN]);
-    assert_eq!(opened(BONUS, Some(REORDERED)).await, [REORDERED]);
-    // Every release here holds the recording, but only the one it was published under plays it.
-    assert_eq!(opened(RECORDING, Some(DELUXE)).await, [DELUXE]);
-    assert_eq!(opened(RECORDING, Some(RELEASE)).await, [RELEASE]);
-    assert_eq!(opened(RECORDING, Some(UNDATED)).await, [UNDATED]);
-    assert_eq!(opened(RECORDING, Some(OTHER_RELEASE)).await, [""; 0]);
-    // A copy that names no release plays on all of them.
-    assert_eq!(opened(RECORDING, None).await, [HITS, DELUXE, PRESSING]);
+    let first = Some((1, 1));
+    let second = Some((1, 2));
+    // The card links the pressing and position that play, even when the order differs.
+    assert_eq!(opened(BONUS, Some(DELUXE), second).await, [DELUXE]);
+    assert_eq!(opened(BONUS, Some(TWIN), second).await, [TWIN]);
+    assert_eq!(opened(BONUS, Some(REORDERED), first).await, [REORDERED]);
+    assert_eq!(opened(RECORDING, Some(DELUXE), first).await, [DELUXE]);
+    assert_eq!(opened(RECORDING, Some(RELEASE), first).await, [RELEASE]);
+    assert_eq!(opened(RECORDING, Some(UNDATED), first).await, [UNDATED]);
+    // A recording elsewhere on the release or on another pressing is insufficient.
+    for (release, position) in [
+        (Some(DELUXE), None),
+        (Some(DELUXE), second),
+        (Some(DELUXE), Some((2, 1))),
+        (Some(OTHER_RELEASE), first),
+        (None, first),
+        (None, None),
+    ] {
+        assert!(
+            opened(RECORDING, release, position).await.is_empty(),
+            "{release:?} {position:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1872,7 +1945,7 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
             false,
             &[1, 2, 4],
         ),
-        (0x21, 0x2, "Demo Tape", 1990, "", false, &[21]),
+        (0x21, 0x2, "Demo Tape", 1990, "", false, &[21, 21]),
         (0x31, 0x3, "Live Night", 2001, "", false, &[31]),
         (0x41, 0x4, "Odd Release", 2005, "GB", true, &[41]),
         (0x51, 0x5, "Worldwide", 2015, "XW", true, &[51]),
@@ -1927,22 +2000,23 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
             &Default::default(),
         )
     };
-    for (case, song, release) in [
-        ("only on the deluxe", 3, 0x14),
-        ("shared, held on the deluxe", 1, 0x14),
-        ("shared, held on the original", 1, 0x11),
-        ("shared, held on the remaster", 1, 0x13),
-        ("unlabelled tour edition", 4, 0x15),
-        ("demo", 21, 0x21),
-        ("live without a barcode", 31, 0x31),
-        ("type Other", 41, 0x41),
-        ("album without a barcode or country", 61, 0x61),
+    for (case, song, release, track) in [
+        ("only on the deluxe", 3, 0x14, 3),
+        ("shared, held on the deluxe", 1, 0x14, 1),
+        ("shared, held on the original", 1, 0x11, 1),
+        ("shared, held on the remaster", 1, 0x13, 1),
+        ("unlabelled tour edition", 4, 0x15, 3),
+        ("demo, first occurrence only", 21, 0x21, 1),
+        ("demo, second occurrence only", 21, 0x21, 2),
+        ("live without a barcode", 31, 0x31, 1),
+        ("type Other", 41, 0x41, 1),
+        ("album without a barcode or country", 61, 0x61, 1),
     ] {
         let (song, release) = (id(0xf000 + song), id(release));
         let audio = Audio {
             release: Some(release.clone()),
             track_id: None,
-            position: None,
+            position: Some((1, track)),
         };
         let playable = Playable::from_iter([(song.clone(), audio)]);
         let artist = read(Kind::Artist, SNAPSHOT_ARTIST, &playable).await;
@@ -1951,7 +2025,12 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
         assert_eq!(cards, [release.as_str()], "{case}");
         let album = read(Kind::ReleaseGroup, &release, &playable).await;
         assert_eq!(album["album"]["release_mbid"], release, "{case}");
-        assert_eq!(album["tracks"][0]["mbid"], song, "{case}");
+        // One exact copy opens a card but never plays both occurrences.
+        let tracks = album["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1, "{case}");
+        assert_eq!(tracks[0]["mbid"], song, "{case}");
+        assert_eq!(tracks[0]["medium_no"], 1, "{case}");
+        assert_eq!(tracks[0]["track_no"], track, "{case}");
     }
 }
 
@@ -2596,7 +2675,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
             let (user, id) = (user.to_owned(), id.to_owned());
             let (fresh, sync) = (&fresh, &sync);
             async move {
-                match fresh().await?.device_sync(&user, &sync(&id, state)?).await.map_err(|_| "sync failed")? {
+                match fresh().await?.device_sync(&user, "test-session", &sync(&id, state)?).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -2627,7 +2706,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
             return Err("second device view wrong".into());
         }
         db.execute("UPDATE public.member_devices SET seen_at = now() + interval '10 seconds' WHERE user_id = $1 AND device_id = 'd-b'", &[&alice]).await.map_err(|e| e.to_string())?;
-        let again = fresh().await?.device_sync(&alice, &sync("d-b", false)?).await.map_err(|_| "resync failed")?;
+        let again = fresh().await?.device_sync(&alice, "test-session", &sync("d-b", false)?).await.map_err(|_| "resync failed")?;
         if again != SyncOutcome::Throttled {
             return Err("a rapid resync was not throttled".into());
         }
@@ -2686,7 +2765,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
             let fresh = &fresh;
             async move {
                 let sync = Sync::parse(body.as_bytes()).ok_or("queue sync body")?;
-                match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "queue sync failed")? {
+                match fresh().await?.device_sync(&user, "test-session", &sync).await.map_err(|_| "queue sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -2767,7 +2846,7 @@ async fn member_devices_sync_command_cap_and_isolation() {
         }
 
         db.execute("UPDATE public.users SET deleting_at = now() WHERE id = $1", &[&bob]).await.map_err(|e| e.to_string())?;
-        if fresh().await?.device_sync(&bob, &sync("d-x", false)?).await.is_ok() {
+        if fresh().await?.device_sync(&bob, "test-session", &sync("d-x", false)?).await.is_ok() {
             return Err("a deleting account synced".into());
         }
         db.execute("INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at) VALUES ($1, 'd-x', 'pause', '{}', now())", &[&bob]).await.map_err(|e| e.to_string())?;
@@ -2809,7 +2888,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
                 let accepted = if state.contains("\"accepted\"") { "" } else { r#","accepted":0"# };
                 let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true,"queue_version":5{accepted}{state}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
-                match fresh().await?.device_sync(&user, &sync).await.map_err(|_| "sync failed")? {
+                match fresh().await?.device_sync(&user, "test-session", &sync).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -3024,7 +3103,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
 
         // Legacy players start pulls locally and can truncate a queue. Only compatible peers may offer a move.
         let legacy = Sync::parse(br#"{"device_id":"old","label":"Legacy","kind":"phone","state":{"track_id":"t1","position_ms":0,"paused":true,"volume":70}}"#).ok_or("legacy sync")?;
-        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, &legacy).await.map_err(|_| "legacy store")? else { return Err("legacy throttle".into()) };
+        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, "test-session", &legacy).await.map_err(|_| "legacy store")? else { return Err("legacy throttle".into()) };
         check(view.devices.iter().all(|d| d.is_self), "no legacy pull from a coordinated device")?;
         check(!sync(&alice, "new-target", &idle).await?.devices.iter().any(|d| d.device_id == "old"), "no coordinated pull from legacy")?;
         check(handoff(&alice, "new-source", "old", None).await? == HandoffOutcome::Unknown, "no legacy source")?;
@@ -3033,7 +3112,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         check(!fresh().await?.device_command(&alice, "new-source", &direct).await.map_err(|_| "legacy command")?, "no direct transfer into a coordinated player")?;
 
         let older = Sync::parse(br#"{"device_id":"q4","label":"Older","kind":"phone","coordinated":true,"accepted":0,"state":{"track_id":"t1","position_ms":7000,"paused":true,"volume":70}}"#).ok_or("q4 sync")?;
-        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, &older).await.map_err(|_| "q4 sync")? else { return Err("q4 throttled".into()) };
+        let SyncOutcome::Synced(view) = fresh().await?.device_sync(&alice, "test-session", &older).await.map_err(|_| "q4 sync")? else { return Err("q4 throttled".into()) };
         check(view.devices.iter().all(|d| d.is_self), "the previous client cannot pick a new source")?;
         check(handoff(&alice, "q4", "new-source", None).await? == HandoffOutcome::Unknown, "no move to an older receiver")?;
         check(handoff(&alice, "new-source", "q4", None).await? == HandoffOutcome::Unknown, "no move from an older sender")?;
@@ -3045,7 +3124,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
                 db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '1 second' WHERE user_id = $1", &[alice]).await.map_err(|e| e.to_string())?;
                 let body = format!(r#"{{"device_id":"old","label":"Legacy","kind":"phone"{state}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("legacy body")?;
-                match fresh().await?.device_sync(alice, &sync).await.map_err(|_| "legacy sync")? {
+                match fresh().await?.device_sync(alice, "test-session", &sync).await.map_err(|_| "legacy sync")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -3107,7 +3186,7 @@ async fn member_handoffs_start_one_device_only_after_every_other_has_paused() {
         let report = |user: &str, label: &str, paused: bool| {
             let (user, fresh, visit) = (user.to_owned(), &fresh, visit.get());
             let device = serde_json::from_value(serde_json::json!({ "label": label, "kind": "phone", "state": { "track_id": null, "position_ms": 0, "paused": paused, "volume": 70 } }));
-            Box::pin(async move { fresh().await?.device_unsynced(&user, "mute", visit, &device.map_err(|e| e.to_string())?).await.map_err(|_| "report".to_string()) })
+            Box::pin(async move { fresh().await?.device_unsynced(&user, "test-session", "mute", visit, &device.map_err(|e| e.to_string())?).await.map_err(|_| "report".to_string()) })
         };
         check(report(&alice, "Mute", false).await? == Some(false), "nobody has asked it to stop")?;
         check(report(&alice, " ", false).await?.is_none(), "a label is required")?;
@@ -3207,7 +3286,7 @@ async fn member_start_waits_for_a_device_that_played_alone_until_it_is_heard_of(
                 age(&id, 1).await?;
                 let body = format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone","coordinated":true,"queue_version":5,"accepted":0,"heard":{heard},"bounded":{known},"queue":{{"rev":"q5-{id}","ids":["t"]}},"state":{{"track_id":"t","position_ms":5000,"paused":{paused},"volume":70}}}}"#);
                 let sync = Sync::parse(body.as_bytes()).ok_or("sync body")?;
-                match fresh().await?.device_sync(alice, &sync).await.map_err(|_| "sync failed")? {
+                match fresh().await?.device_sync(alice, "test-session", &sync).await.map_err(|_| "sync failed")? {
                     SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
                     SyncOutcome::Throttled => Err("throttled".to_string()),
                 }
@@ -3668,7 +3747,10 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
     let result: Result<_, String> = async {
         let first = request(&member, "recording").await?;
         let second = request(&member, "recording").await?;
-        let third = request(&member, "release").await?;
+        let third = request(&member, "recording").await?;
+        // Only fulfilment can prove all positions of a release. A library
+        // row naming the release must leave its status and revision alone.
+        let release = request(&member, "release").await?;
         let unavailable = request(&member, "recording").await?;
         let others = request(&other, "recording").await?;
         let fenced = request(&deleting, "recording").await?;
@@ -3680,7 +3762,7 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
             .await
             .map_err(|e| e.to_string())?;
 
-        share(&[&others, &fenced]).await?;
+        share(&[&others, &fenced, &release]).await?;
         let none = sweep(&member).await?;
         share(&[&first]).await?;
         let one = sweep(&member).await?;
@@ -3690,7 +3772,15 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
         let counts = (none, one, several, repeated, sweep(&deleting).await?);
 
         let mut statuses = Vec::new();
-        for id in [&first, &second, &third, &unavailable, &others, &fenced] {
+        for id in [
+            &first,
+            &second,
+            &third,
+            &release,
+            &unavailable,
+            &others,
+            &fenced,
+        ] {
             let row = observer
                 .query_one(
                     "SELECT status, revision FROM public.track_requests WHERE id = $1",
@@ -3727,6 +3817,7 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
             fulfilled(),
             fulfilled(),
             fulfilled(),
+            open(),
             open(),
             open(),
             open()

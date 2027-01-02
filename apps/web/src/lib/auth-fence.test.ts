@@ -686,3 +686,249 @@ it.each(['accepted', 'disabled', 'denied', 'superseded', 'cancelled', 'account s
 		}
 	} finally { player.destroy(); scope.dispose(); }
 });
+
+describe('sign-out service worker coordination', () => {
+	function stubSw(controller: { postMessage: ReturnType<typeof vi.fn> } | null, regActive?: { postMessage: ReturnType<typeof vi.fn> }) {
+		const target = new EventTarget();
+		const sw = Object.assign(target, {
+			controller,
+			getRegistration: vi.fn(async () => (regActive ? { active: regActive } : undefined))
+		});
+		vi.stubGlobal('navigator', {
+			locks: navigator.locks,
+			serviceWorker: sw
+		});
+		return sw;
+	}
+
+	it('notifies controller with auth-mutation during runAuthMutation', async () => {
+		const controller = {
+			postMessage: vi.fn((_msg: unknown, ports?: MessagePort[]) => {
+				ports?.[0]?.postMessage({ ok: true });
+			})
+		};
+		vi.resetModules();
+		setup();
+		stubSw(controller);
+		const { runAuthMutation } = await import('./auth-fence.js');
+		await runAuthMutation(new AbortController().signal, async () => 'done');
+		expect(controller.postMessage).toHaveBeenCalledWith({ type: 'auth-mutation' });
+		expect(controller.postMessage).toHaveBeenCalledWith({ type: 'auth-mutation' }, expect.any(Array));
+	});
+
+	it('falls back to getRegistration("/").active when controller is null', async () => {
+		const active = {
+			postMessage: vi.fn((_msg: unknown, ports?: MessagePort[]) => {
+				ports?.[0]?.postMessage({ ok: true });
+			})
+		};
+		vi.resetModules();
+		setup();
+		const sw = stubSw(null, active);
+		const { runAuthMutation } = await import('./auth-fence.js');
+		await runAuthMutation(new AbortController().signal, async () => 'done');
+		expect(sw.getRegistration).toHaveBeenCalledWith('/');
+		expect(active.postMessage).toHaveBeenCalledWith({ type: 'auth-mutation' }, expect.any(Array));
+	});
+
+	it('retires active session and rotates generation on matching signed-out message, ignoring stale ones', async () => {
+		vi.resetModules();
+		const { read, write } = setup();
+		const sw = stubSw(null);
+		const fence = await import('./auth-fence.js');
+		write(AUTH_GENERATION_KEY, 'gen-a');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ id: 'p1', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' }));
+		const owner = (await fence.captureAuthFence())!;
+		expect(owner.isCurrent()).toBe(true);
+
+		sw.dispatchEvent(Object.assign(new MessageEvent('message', {
+			data: { type: 'signed-out', id: 'p1', fromGen: 'stale-gen', nextGen: 'wrong-gen' }
+		})));
+		expect(read()).toBe('gen-a');
+		expect(owner.isCurrent()).toBe(true);
+		expect(fence.readPendingSignOut()?.id).toBe('p1');
+
+		sw.dispatchEvent(Object.assign(new MessageEvent('message', {
+			data: { type: 'signed-out', id: 'p1', fromGen: 'gen-a', nextGen: 'gen-b' }
+		})));
+		expect(read()).toBe('gen-b');
+		expect(owner.isCurrent()).toBe(false);
+		expect(fence.readPendingSignOut()).toBeNull();
+	});
+
+	it('avoids removeItem when no pending sign-out marker exists and clears it on replacement auth mutation', async () => {
+		vi.resetModules();
+		const { removeItem, write } = setup();
+		const fence = await import('./auth-fence.js');
+		fence.clearPendingSignOut();
+		expect(removeItem).not.toHaveBeenCalled();
+
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ id: 'p2', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' }));
+		await fence.runAuthMutation(new AbortController().signal, async () => 'done');
+		expect(fence.readPendingSignOut()).toBeNull();
+		expect(removeItem).toHaveBeenCalledWith(fence.PENDING_SIGN_OUT_KEY);
+	});
+
+	it('returns live from runPendingSignOut without clearing the marker or verifying while live lock is held', async () => {
+		vi.resetModules();
+		const { write } = setup();
+		vi.stubGlobal('navigator', {
+			locks: {
+				request: vi.fn(async (name: string, _opts: LockOptions, cb: (lock: Lock | null) => unknown) =>
+					cb(name === 'nntune.signout.live.p-live' ? null : ({ name, mode: 'exclusive' } as Lock)))
+			}
+		});
+		const fence = await import('./auth-fence.js');
+		write(AUTH_GENERATION_KEY, 'gen-a');
+		const marker = { id: 'p-live', path: '/v1/session/logout' as const, from: 'gen-a', gen: 'gen-b' };
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify(marker));
+		const verify = vi.fn(async () => 'signed-in' as const);
+		const dispatch = vi.fn(async () => new Response(null, { status: 200 }));
+		expect(await fence.runPendingSignOut(marker, verify, dispatch)).toBe('live');
+		expect(verify).not.toHaveBeenCalled();
+		expect(dispatch).not.toHaveBeenCalled();
+		expect(fence.readPendingSignOut()?.id).toBe('p-live');
+	});
+
+	it('clears the marker on matching signed-out message without rotating generation while an auth mutation is pending', async () => {
+		vi.resetModules();
+		const { read, write } = setup();
+		const sw = stubSw(null);
+		const fence = await import('./auth-fence.js');
+		write(AUTH_GENERATION_KEY, 'gen-a');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ id: 'p-race', path: '/v1/session/logout', from: 'gen-a', gen: 'gen-b' }));
+		const owner = (await fence.captureAuthFence())!;
+		let finishMutation!: () => void;
+		const mutation = fence.runAuthMutation(new AbortController().signal, () => new Promise<void>((resolve) => {
+			finishMutation = resolve;
+		}));
+		await vi.waitFor(() => expect(finishMutation).toBeTypeOf('function'));
+		const genDuringMutation = read();
+		sw.dispatchEvent(Object.assign(new MessageEvent('message', {
+			data: { type: 'signed-out', id: 'p-race', fromGen: genDuringMutation, nextGen: 'gen-old-logout' }
+		})));
+		expect(fence.readPendingSignOut()).toBeNull();
+		expect(read()).toBe(genDuringMutation);
+		expect(owner.isCurrent()).toBe(false);
+		finishMutation();
+		await mutation;
+		expect(read()).not.toBe('gen-old-logout');
+		expect(read()).not.toBe(genDuringMutation);
+	});
+
+	it('preserves a binding-tagged pending sign-out across a non-ok Response in runAuthMutation and clears it on ok', async () => {
+		vi.resetModules();
+		const { write } = setup();
+		const fence = await import('./auth-fence.js');
+		const binding = `${'A'.repeat(42)}A`;
+		const marker = { id: 'p-bound', path: '/v1/session/logout' as const, from: 'gen-a', gen: 'gen-b', binding };
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify(marker));
+		await fence.runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+		expect(fence.readPendingSignOut()).toEqual(marker);
+		await fence.runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 200 }));
+		expect(fence.readPendingSignOut()).toBeNull();
+	});
+
+	it('runs a binding-tagged pending sign-out across a rotated generation, cancels its SW id, and aborts on switched', async () => {
+		vi.resetModules();
+		const { write } = setup();
+		const controller = {
+			postMessage: vi.fn((_msg: unknown, ports?: MessagePort[]) => {
+				ports?.[0]?.postMessage({ ok: true });
+			})
+		};
+		stubSw(controller);
+		const fence = await import('./auth-fence.js');
+		const binding = `${'A'.repeat(42)}A`;
+		const marker = { id: 'p-rec', path: '/v1/session/logout' as const, from: 'gen-a', gen: 'gen-b', binding };
+		write(AUTH_GENERATION_KEY, 'gen-rotated');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify(marker));
+		const dispatch = vi.fn(async () => new Response(null, { status: 200 }));
+		expect(await fence.runPendingSignOut(marker, async () => 'signed-in', dispatch)).toBe('signed-out');
+		expect(controller.postMessage).toHaveBeenCalledWith({ type: 'cancel', id: 'p-rec' }, expect.any(Array));
+		expect(dispatch).toHaveBeenCalledOnce();
+		expect(fence.readPendingSignOut()).toBeNull();
+
+		write(AUTH_GENERATION_KEY, 'gen-rotated-2');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify(marker));
+		const dispatch2 = vi.fn(async () => new Response(null, { status: 200 }));
+		expect(await fence.runPendingSignOut(marker, async () => 'switched', dispatch2)).toBe('stale');
+		expect(dispatch2).not.toHaveBeenCalled();
+		expect(fence.readPendingSignOut()).toBeNull();
+	});
+
+	it('re-binds an unbound pending sign-out on locked 4xx, clears on 200, and fails closed on 500, throw, unlocked, or stale marker', async () => {
+		vi.resetModules();
+		const { read, write } = setup();
+		const fence = await import('./auth-fence.js');
+		write(AUTH_GENERATION_KEY, 'gen-a');
+		const unbound = { id: 'p-unbound', path: '/v1/session/logout' as const, from: 'gen-a', gen: 'gen-b' };
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify(unbound));
+
+		// Locked 401 re-binds from/gen to the newly rotated generation.
+		await fence.runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+		const after401 = read();
+		expect(after401).toBeTruthy();
+		expect(after401).not.toBe('gen-a');
+		expect(fence.readPendingSignOut()).toEqual({ ...unbound, from: after401, gen: after401 });
+
+		// Locked 200 clears the re-bound marker.
+		await fence.runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 200 }));
+		expect(fence.readPendingSignOut()).toBeNull();
+
+		// Locked 500 rotates generation without re-binding (runPendingSignOut clears as stale).
+		write(AUTH_GENERATION_KEY, 'gen-c');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ ...unbound, from: 'gen-c', gen: 'gen-d' }));
+		await fence.runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 500 }));
+		expect(fence.readPendingSignOut()?.from).toBe('gen-c');
+		expect(fence.readPendingSignOut()?.from).not.toBe(read());
+		const dispatch500 = vi.fn(async () => new Response(null, { status: 200 }));
+		expect(await fence.runPendingSignOut(fence.readPendingSignOut()!, async () => 'signed-in', dispatch500)).toBe('stale');
+		expect(dispatch500).not.toHaveBeenCalled();
+		expect(fence.readPendingSignOut()).toBeNull();
+
+		// Thrown dispatch leaves marker stale (fails closed).
+		write(AUTH_GENERATION_KEY, 'gen-e');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ ...unbound, from: 'gen-e', gen: 'gen-f' }));
+		await expect(fence.runAuthMutation(new AbortController().signal, async () => { throw new TypeError('offline'); })).rejects.toThrow('offline');
+		expect(fence.readPendingSignOut()?.from).toBe('gen-e');
+		expect(fence.readPendingSignOut()?.from).not.toBe(read());
+
+		// Already-stale unbound marker is never resurrected by a subsequent 401.
+		write(AUTH_GENERATION_KEY, 'gen-current');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ ...unbound, from: 'gen-old-1', gen: 'gen-old-2' }));
+		await fence.runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+		expect(fence.readPendingSignOut()?.from).toBe('gen-old-1');
+		expect(fence.readPendingSignOut()?.gen).toBe('gen-old-2');
+
+		// Unlocked fallback never re-binds on 401.
+		vi.stubGlobal('navigator', {});
+		write(AUTH_GENERATION_KEY, 'gen-u');
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify({ ...unbound, from: 'gen-u', gen: 'gen-u2' }));
+		await fence.runAuthMutation(new AbortController().signal, async () => new Response(null, { status: 401 }));
+		expect(fence.readPendingSignOut()?.from).toBe('gen-u');
+		expect(fence.readPendingSignOut()?.from).not.toBe(read());
+	});
+
+	it('runPendingSignOut queued behind an in-flight 401 picks up the re-bound marker and completes sign-out', async () => {
+		vi.resetModules();
+		const { read, write } = setup();
+		const fence = await import('./auth-fence.js');
+		write(AUTH_GENERATION_KEY, 'gen-a');
+		const unbound = { id: 'p-queued', path: '/v1/session/logout' as const, from: 'gen-a', gen: 'gen-b' };
+		write(fence.PENDING_SIGN_OUT_KEY, JSON.stringify(unbound));
+		let finish401!: (res: Response) => void;
+		const mutation = fence.runAuthMutation(new AbortController().signal, () => new Promise<Response>((resolve) => {
+			finish401 = resolve;
+		}));
+		await vi.waitFor(() => expect(finish401).toBeTypeOf('function'));
+		const dispatch = vi.fn(async () => new Response(null, { status: 200 }));
+		const pendingRun = fence.runPendingSignOut(unbound, async () => 'signed-in', dispatch);
+		finish401(new Response(null, { status: 401 }));
+		await mutation;
+		expect(await pendingRun).toBe('signed-out');
+		expect(dispatch).toHaveBeenCalledOnce();
+		expect(fence.readPendingSignOut()).toBeNull();
+		expect(read()).not.toBe('gen-a');
+	});
+});

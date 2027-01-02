@@ -3,28 +3,30 @@ import json
 import statistics
 import sys
 from collections import Counter
+from pathlib import Path
+from typing import cast
 
 work, rounds, names = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
-runs = {name: [[line.rstrip("\n").split("\t") for line in open(f"{work}/{name}.{i}.tsv")]
+runs = {name: [[line.rstrip("\n").split("\t") for line in Path(f"{work}/{name}.{i}.tsv").read_text().splitlines()]
                for i in range(1, rounds + 1)] for name in names}
 base = names[0]
 first = runs[base][0]
 
 
-def percentile(values, share):
+def percentile(values: list[float], share: float):
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(share * len(ordered)))]
 
 
-def rows(line):
-    return sum(map(len, json.loads(line[5]).values()))
+def rows(line: list[str]) -> int:
+    return sum(map(len, cast(dict[str, list[object]], json.loads(line[5])).values()))
 
 
-songs = sum(len(json.loads(line[5])["tracks"]) for line in first)
+songs = sum(len(cast(dict[str, list[object]], json.loads(line[5]))["tracks"]) for line in first)
 print(f"{len(first)} searches, {rounds} runs of each version, {sum(map(rows, first))} rows ({songs} songs) an answer set")
 failed = False
 for name in names:
-    wrong = {}
+    wrong: dict[str, tuple[str, int, int]] = {}
     for run in runs[name]:
         for want, got in zip(first, run, strict=True):
             assert want[:2] == got[:2]
@@ -41,7 +43,7 @@ for name in names:
 for column, unit, scale in (4, "million instructions", 1e6), (3, "ms of database CPU", 1e3), (2, "ms waited", 1e3):
     print(f"\n{unit}: middle run (lowest to highest run), gain over {base}")
     for share in 0.5, 0.9, 0.95, 0.99, 1:
-        cells = []
+        cells: list[tuple[float, str]] = []
         for name in names:
             each = [percentile([int(r[column]) / scale for r in run], share) for run in runs[name]]
             middle = statistics.median(each)

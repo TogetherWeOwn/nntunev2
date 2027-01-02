@@ -173,7 +173,13 @@ the [mirror migration procedure](../../containers/mb-import/README.md#mirror-sli
    matching replay state. Rehearse the protected cutover and undo with
    real reader permissions on the restored copy. Protect the previous
    reader binding and checkpoint until the observation window closes.
-3. Run the approved protected cutover. Verify the new readers and their
+3. Before cutover, verify `caching.disabled=true` on every MB mirror
+   Hyperdrive config. Readers detect activation and rollback with a plain
+   `SELECT` on the layout marker. Cached results can keep readers on the
+   previous layout for up to about 75 seconds. See the Hyperdrive cache
+   checks in [the operations runbook](../ops.md).
+
+   Run the approved protected cutover. Verify the new readers and their
    query probes, then resume only the intended publisher and confirm a
    packet advances the new checkpoint. If the chosen cutover shrinks the
    existing volume, queue and apply PlanetScale's manual shrink during

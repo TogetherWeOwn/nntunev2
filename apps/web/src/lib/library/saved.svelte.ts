@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import type { ApiClient, MemberLibrary, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
 import {
 	AUTH_GENERATION_KEY, AUTH_LOCK, currentListener, generation, heldAccountSession, isSameListener, observeAccountSession, signInMarks
@@ -250,7 +251,7 @@ function createSavedStore() {
 		account.prepare();
 		const owner = await account.capture();
 		if (!owner) throw new Error('No account session');
-		return (await import('./saved-account.js')).accountApi(owner);
+		return (await import('../api/client.js')).accountApi(owner);
 	}
 
 	function hydrate() {
@@ -259,6 +260,7 @@ function createSavedStore() {
 		hydratedKey = key;
 		touched = false;
 		const queued = writes, mine = signIn;
+		const deviceItems = untrack(() => items);
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
 		/** Only the answer itself can tell whose rows it has: the cookie of someone else can have come before it and be gone again. */
@@ -273,7 +275,7 @@ function createSavedStore() {
 				let { items: rows, signIn: of } = own(await api.getMemberLibrary());
 				if (!session?.getItem(imported)) {
 					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
-					const missing = items.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
+					const missing = deviceItems.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
 					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
 						if (!mine) throw new Error('No proof of whose these are');
 						({ items: rows, signIn: of } = own(await api.importMemberLibrary(batch, mine)));

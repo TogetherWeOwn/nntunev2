@@ -6,11 +6,12 @@ import ctypes
 import os
 import struct
 import sys
+from typing import cast
 
 libc = ctypes.CDLL(None, use_errno=True)
 # perf_event_attr: PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, exclude_kernel | exclude_hv.
 attr = ctypes.create_string_buffer(struct.pack("IIQQQQQ", 0, 112, 1, 0, 0, 0, 1 << 5 | 1 << 6), 112)
-fd = libc.syscall(298, attr, int(sys.argv[1]), -1, -1, 0)
+fd = cast(int, libc.syscall(298, attr, int(sys.argv[1]), -1, -1, 0))
 if fd < 0:
     sys.exit(f"perf_event_open: {os.strerror(ctypes.get_errno())}")
 for _ in sys.stdin:

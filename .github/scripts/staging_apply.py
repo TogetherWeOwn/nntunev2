@@ -281,6 +281,7 @@ def write_precondition(expected, pins, recorded):
     from apply_migration import pairs_of
     from staging_app_schema import FACTS, expected as state
 
+    later: list[tuple[str, str]]
     later = [pair for file, sha, aliases in expected[recorded + 1:] for pair in ((file, sha), *aliases)]
     pinned = quote_literal(json.dumps(sorted(pins["objects"])))
     want = quote_literal(json.dumps(state(pins, recorded), sort_keys=True))

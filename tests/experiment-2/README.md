@@ -56,7 +56,7 @@ The left channel of the file counts hundredths of a second, so the sound itself 
 
 ## What goes wrong today
 
-Issue #3299 tracks these. "Today" means the player this experiment measured. Its first fix came later. The player now asks for a piece only where a drag rests, learns where pieces start, and no longer asks for an extra piece after a jump. Once the listener has stayed 2 seconds after a start or jump, it asks for the next piece earlier by the time the last one took to load. With the same seeds, before and after that fix:
+Issue #3299 tracks these. "Today" means the player this experiment measured. Its first fix came later. The player now asks for a piece only where a drag rests, learns where pieces start, and no longer asks for an extra piece after a jump. Once the listener has stayed 2 seconds after a start or jump, it asks for the next piece earlier by the time the last one took to load. With the same seeds, before and after that fix. The 96 kHz song starts from 52.3 MB here and not from the 53.2 MB above, because #3330 changed how the end of a track is cut in between:
 
 | | Even CD audio | CD song | 96 kHz, 24-bit song |
 | --- | --- | --- | --- |
@@ -135,9 +135,12 @@ node --no-warnings run.mjs --candidate --out results/prototype.jsonl
 node --no-warnings run.mjs --candidate --lead-ms 100
 node --no-warnings run.mjs --mbps 10 --first-byte-ms 260
 node --no-warnings run.mjs --candidate --mbps 10 --first-byte-ms 260
+node --no-warnings run.mjs --check-speed
 node --no-warnings run.mjs --admit-ms 20
 node --no-warnings run.mjs --mbps 3 --listen-ms 45000
 ```
+
+The speed check plays both CD tracks in full at 1.5× and 2× and fails on clock refusals, playback errors, or stalls.
 
 Repeat runs print the same numbers, because one virtual clock drives the timers, the network and the audio thread. `results/` holds every jump, including the browser's own player in `default-player.jsonl`.
 

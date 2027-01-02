@@ -10,12 +10,14 @@ does. It only reads. Exits 1 when any query misses its expected rank (position 1
 """
 
 import argparse
+import ast
 import json
 import re
 import statistics
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 SQL = Path(__file__).resolve().parents[1] / "workers/api/src/catalogue_search"
 CASES = [
@@ -90,7 +92,10 @@ def pattern(query):
 def openings():
     """`openings` there, as an array literal, for a query that opens with no mark, as every case here does."""
     source = SQL.with_suffix(".rs").read_text()
-    marks = json.loads(re.search(r'const OPENINGS: &str = (".*");', source)[1])
+    constant = re.search(r'const OPENINGS: &str = (".*");', source)
+    if constant is None:
+        raise ValueError("OPENINGS is missing from catalogue_search.rs")
+    marks = cast(str, ast.literal_eval(constant[1]))
     return "{" + ",".join(json.dumps(mark, ensure_ascii=False) for mark in [*marks, "..."]) + "}"
 
 
@@ -107,7 +112,7 @@ def exact_pattern(query):
     return "".join(bracket(spellings(c)) if spellings(c) else letters.get(c, c) for c in query)
 
 
-def run(dsn, kind, query, limit, runs, floor="0.6"):
+def run(dsn: str, kind, query, limit, runs, floor="0.6"):
     sql = (SQL / f"{kind}.sql").read_text()
     script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]

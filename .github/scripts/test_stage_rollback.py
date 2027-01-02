@@ -60,7 +60,7 @@ class StageRollbackTest(unittest.TestCase):
         self.deployed = self.file("build.json", json.dumps({"sha": sha}))
         shipped = tomllib.loads(git(self.root, "show", f"{sha}:migrations/manifest.toml"))["migration"]
         rows = lambda target: "".join(f"{e['file']} {e['sha256']}\n" for e in shipped
-                                      if e["target"] == target and (target == "app" or int(e["file"][:4]) <= 121
+                                      if e["target"] == target and (target == "app" or int(e["file"][:4]) <= 122
                                                                     or e["file"] in applied))
         self.app = self.file("app.txt", rows("app"))
         self.mirror = self.file("mirror.txt", rows("mirror"))
@@ -127,8 +127,8 @@ class StageRollbackTest(unittest.TestCase):
             with self.subTest(reason=reason, args=sorted(kw)):
                 self.refused("hold_hidden_plans", reason, **kw)
 
-        release = next(row for row in app if row.startswith("0109_track_request_release.sql "))
-        unverified = release.replace("0109_", "0105_")
+        release = next(row for row in app if row.startswith("0110_track_request_release.sql "))
+        unverified = release.replace("0110_", "0105_")
         for history in (lines(app).replace(release, unverified), lines(app + [unverified])):
             self.refused("hold_hidden_plans", "ledger_unknown", app_ledger=self.file("unknown-name.txt", history))
 
@@ -145,7 +145,9 @@ class StageRollbackTest(unittest.TestCase):
                 bad = f"{old['file']} {'0' * 64}"
                 self.refused("hold_hidden_plans", "ledger_unknown",
                              app_ledger=self.file("wrong.txt", lines(app + [bad])))
-            for history in (app, app[:-1]):
+            # Keep the canonical receipt even when this migration is the app tip.
+            incomplete = app[:-2] + app[-1:] if app[-1] == canonical else app[:-1]
+            for history in (app, incomplete):
                 for rows in ([alias, *history], [*history, alias]):
                     with self.subTest(alias=old["file"], size=len(history), first=rows[0] == alias):
                         ledger = self.file("both.txt", lines(rows))
@@ -154,7 +156,7 @@ class StageRollbackTest(unittest.TestCase):
     def test_the_undone_migration_must_be_applied_and_the_tree_must_extend_the_deployed_build(self):
         manifest = self.root / "migrations/manifest.toml"
         text = manifest.read_text()
-        manifest.write_text(text[:text.index('[[migration]]\nfile = "0108_owner_plans.sql"')])
+        manifest.write_text(text[:text.index('[[migration]]\nfile = "0109_owner_plans.sql"')])
         before_plans = self.commit("before owner-managed plans")
         manifest.write_text(text)
         self.commit("candidate again")
@@ -163,8 +165,8 @@ class StageRollbackTest(unittest.TestCase):
         # Production deployed a mirror migration this branch never saw.
         later = self.root / f"migrations/{self.tip() + 1:04d}_mb_elsewhere.sql"
         later.write_text("SELECT 1;\n")
-        manifest.write_text(text + f'\n[[migration]]\nfile = "{later.name}"\ntarget = "mirror"\n'
-                                   f'sha256 = "{hashlib.sha256(b"SELECT 1;\n").hexdigest()}"\n')
+        sha = hashlib.sha256(later.read_bytes()).hexdigest()
+        manifest.write_text(text + f'\n[[migration]]\nfile = "{later.name}"\ntarget = "mirror"\nsha256 = "{sha}"\n')
         self.deploy(self.commit("elsewhere"))
         later.unlink()
         manifest.write_text(text)
@@ -219,7 +221,7 @@ class StageRollbackTest(unittest.TestCase):
         self.refused("drop_mb_search_album_pair", "deployed_reads_view")
         searched = self.commit("revert album search alone")
         self.deploy(searched)
-        before_search = self.mirror.read_text().split("0121_mb_search_edition.sql")[0]
+        before_search = self.mirror.read_text().split("0122_mb_search_edition.sql")[0]
         self.refused("drop_mb_search_album_pair", "subject_not_applied",
                      mirror_ledger=self.file("before-search.txt", before_search))
         drop, _ = self.stage("drop_mb_search_album_pair")
@@ -232,7 +234,7 @@ class StageRollbackTest(unittest.TestCase):
         self.refused("drop_mb_search_album_pair", "out_of_turn")
         restore, _ = self.stage("restore_mb_search_album_pair")
         self.assertEqual(restore, f"{tip + 2:04d}_restore_mb_search_album_pair.sql")
-        self.assertEqual(self.pins(restore), self.pins("0121_mb_search_edition.sql"))
+        self.assertEqual(self.pins(restore), self.pins("0122_mb_search_edition.sql"))
         cases = (self.root / stage_rollback.CASES).read_text()
         for e in self.entries()[-2:]:
             self.assertIn(f'("{e["file"]}", "{e["sha256"]}"),', cases)

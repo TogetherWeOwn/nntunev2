@@ -6,7 +6,7 @@ use crate::{
     catalogue_credit::{Credit, Credited, CreditedArtist},
     catalogue_search::{playable_copy, OtherPrint, TrackHit},
     handlers::StoreError,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 pub const SUGGEST_LIMIT: usize = 8;
@@ -20,7 +20,7 @@ pub const PLAYABLE_ARTISTS: usize = ARTISTS_SHOWN * PLAYABLE_WIDEN;
 // Artist and album prefixes, including single-release albums omitted by the search
 // view. Tracks use catalogue_search's edition selection in the same snapshot.
 const PREFIX_SQL: &str = "\
-WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1) AS low, \
+(WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1) AS low, \
    repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
  FROM unnest($7::text[]) mark) \
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note \
@@ -110,7 +110,7 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type \
   CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
   LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
   WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
- WHERE $3 >= 4 ORDER BY (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6)";
+ WHERE $3 >= 4 ORDER BY (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6))";
 
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
@@ -347,7 +347,7 @@ pub(crate) async fn suggest_mirror(
         false => crate::catalogue_search::openings(&query.marks),
     };
     let prefixes = async {
-        db.query_typed(
+        db.query_with_overlays(
             PREFIX_SQL,
             &[
                 (q, Type::TEXT),

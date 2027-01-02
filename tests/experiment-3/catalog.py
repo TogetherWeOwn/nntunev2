@@ -5,6 +5,7 @@ views. Every name is drawn from a fixed word list with a Zipf law and a seed per
 run loads the same rows. SCALE shrinks everything for a quick check.
 """
 import hashlib
+import math
 import random
 import subprocess
 import sys
@@ -31,63 +32,67 @@ N = len(WORDS)
 CHUNK = 20000
 
 
-def words(rng, n, flat):
+def words(rng: random.Random, n: int, flat: float):
     """n words. Word k has weight about 1/(k + 4); a `flat` under 1 favours rare words, as names do."""
-    out = []
+    out: list[str] = []
     for _ in range(n):
-        out.append(WORDS[min(N - 1, int(4 * ((N + 4) / 4) ** (rng.random() ** flat) - 4))].capitalize())
+        out.append(WORDS[min(N - 1, int(4 * math.pow(((N + 4) / 4), math.pow(rng.random(), flat)) - 4))].capitalize())
     return " ".join(out)
 
 
-def key(kind, i):
+def key(kind: str, i: str | int):
     return hashlib.md5(f"{kind}{i}".encode()).hexdigest()
 
 
-def artist_name(i):
+def artist_name(i: int):
     rng = random.Random(i * 10 + 1)
     u = rng.random()
     lead = "The " if u < 0.10 else "DJ " if u < 0.13 else ""
     return lead + words(rng, rng.choices((1, 2, 3), (25, 60, 15))[0], 0.55)
 
 
-def copy(table, rows):
+def copy(table: str, rows: list[tuple[str, ...]]):
     data = "\n".join("\t".join(row) for row in rows)
     subprocess.run(["psql", "-qX", "-v", "ON_ERROR_STOP=1", "-c", "SET session_replication_role = replica",
                     "-c", f"COPY public.{table} FROM STDIN"], input=data.encode(), check=True)
 
 
-def artists(start, stop):
+def artists(start: int, stop: int):
     copy("mb_artist (mbid, name, type, country)",
          [(key("artist", i), artist_name(i), "Person" if i % 5 < 3 else "Group", "US") for i in range(start, stop)])
-    copy("mb_artist_genre", [(key("artist", i), key("genre", min(399, int(4 * 100 ** random.Random(i * 10 + 2).random() - 4))))
+    copy("mb_artist_genre", [(key("artist", i), key("genre", min(399, int(4 * math.pow(100, random.Random(i * 10 + 2).random()) - 4))))
                              for i in range(start, stop) if i % 2 == 0])
 
 
-def groups(start, stop, n_artists, n_labels):
-    group_rows, releases, labels, songs, tracks = [], [], [], [], []
+def groups(start: int, stop: int, n_artists: int, n_labels: int):
+    group_rows: list[tuple[str, ...]] = []
+    releases: list[tuple[str, ...]] = []
+    labels: list[tuple[str, ...]] = []
+    songs: list[tuple[str, ...]] = []
+    tracks: list[tuple[str, ...]] = []
     for g in range(start, stop):
         rng = random.Random(g * 10 + 3)
         a = int((n_artists - 1) * (0.02 + 0.98 * rng.random()) ** 3)
         artist, group = key("artist", a), key("group", g)
         u = rng.random()
-        size = (min(600, int(5 * (rng.random() + 1e-6) ** -0.45)) if u < 0.04
+        size = (min(600, int(5 * math.pow((rng.random() + 1e-6), -0.45))) if u < 0.04
                 else 2 + int(3 * rng.random() ** 2) if u < 0.35 else 1)
         u = rng.random()
         name = (artist_name(a) if u < 0.05 else "Greatest Hits" if u < 0.07
                 else "Live at the " + words(rng, 1, 0.6) if u < 0.09
-                else ("The " if u < 0.15 else "") + words(rng, 1 + int(rng.random() ** 1.3 * 5), 0.8))
+                else ("The " if u < 0.15 else "") + words(rng, 1 + int(math.pow(rng.random(), 1.3) * 5), 0.8))
         group_rows.append((group, name, artist, rng.choice(("Album", "Single", "EP"))))
         ids = [key("release", f"{g}/{n}") for n in range(size)]
         for release in ids:
-            releases.append((release, artist, name, str(1955 + int(72 * rng.random() ** 0.5)), group))
+            releases.append((release, artist, name, str(1955 + int(72 * math.pow(rng.random(), 0.5))), group))
             if rng.random() < 0.4:
-                labels.append((release, key("label", min(n_labels - 1, int(4 * (n_labels / 4) ** rng.random() - 4)))))
+                labels.append((release, key("label", min(n_labels - 1, int(4 * math.pow((n_labels / 4), rng.random()) - 4)))))
         if size < 5:
             continue
         title = ""
         for k in range(6 + int(26 * rng.random())):
             if not (title and rng.random() < 0.17):
-                title = ("The " if rng.random() < 0.07 else "") + words(rng, 1 + int(rng.random() ** 1.4 * 5), 0.8)
+                title = ("The " if rng.random() < 0.07 else "") + words(rng, 1 + int(math.pow(rng.random(), 1.4) * 5), 0.8)
             u = rng.random()
             tail = (" (live)" if u < 0.05 else " (remix)" if u < 0.08 else " - Remastered 2011" if u < 0.10
                     else f" (feat. {words(rng, 2, 0.55)})" if u < 0.11 else "")
@@ -104,13 +109,13 @@ def groups(start, stop, n_artists, n_labels):
     copy("mb_track (release_mbid, recording_mbid, medium_no, track_no, title)", tracks)
 
 
-def psql(sql):
+def psql(sql: str):
     done = subprocess.run(["psql", "-qAtX", "-v", "ON_ERROR_STOP=1", "-c", "SET maintenance_work_mem = '512MB'", "-c", sql],
                           check=True, capture_output=True, text=True)
     return done.stdout.splitlines()
 
 
-def main(scale):
+def main(scale: float):
     n_artists, n_groups, n_labels = int(1_200_000 * scale), int(2_000_000 * scale), max(50, int(40_000 * scale))
     indexes = psql("""SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
                       WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace

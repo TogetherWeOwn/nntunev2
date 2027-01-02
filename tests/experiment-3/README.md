@@ -1,5 +1,10 @@
 # Catalog search latency
 
+**Historical experiment.** The measurements below describe the original branch before #3423, #3523 and #3755.
+The merged implementation keeps main’s album ranking and edition scan. It uses indexed track tags, skips
+track candidates that cannot reach the page, and reads loose matches first for long queries only when edition
+search is off. The gains below have not been remeasured for this combination.
+
 Goal: make the slowest 1% of catalog searches 10 times faster without changing one ranking.
 
 Result: the slowest 1% is 4.3 times cheaper and every answer is identical. Once search also reads edition titles

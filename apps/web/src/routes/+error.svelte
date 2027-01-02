@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import Icon from '#lib/design/Icon.svelte';
+	import ShellIcon from '#lib/design/ShellIcon.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	const status = $derived(page.status);
@@ -18,7 +18,7 @@
 </svelte:head>
 
 <main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack" data-testid="error-page">
-	<span class="nt-public-icon"><Icon name="alert-triangle" /></span>
+	<span class="nt-public-icon"><ShellIcon name="alert-triangle" /></span>
 	<h1>{isNotFound ? '404 — Page not found' : `${status} — Something went wrong`}</h1>
 	<p role={isNotFound ? undefined : 'alert'}>
 		{isNotFound

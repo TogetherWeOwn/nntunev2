@@ -7,10 +7,10 @@ use tokio_postgres::{
 };
 
 use crate::{
-    catalogue::{release_art_path, Audio, Playable, TrackTitles},
+    catalogue::{release_art_path, Audio, Playable, ReleasePosition, TrackTitles},
     catalogue_credit::{Credit, Credited, CreditedArtist},
     handlers::StoreError,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 mod filters;
@@ -22,17 +22,51 @@ const SEARCH_MAX_LIMIT: usize = 25;
 pub(crate) const PLAYABLE_WINDOW: usize = 100;
 /// Of those, the artists a `playable=1` search checks for something to play.
 pub(crate) const PLAYABLE_ARTISTS: usize = SEARCH_MAX_LIMIT;
+
+// These search queries use whole-line -- comments for documentation and inline
+// /* ... */ markers to select query variants. Only the latter ship to the Worker.
+// Keep each SQL literal on one line so a line of data cannot look like a comment.
+const fn search_sql<const N: usize>(source: &str) -> ([u8; N], usize) {
+    let mut input = source.as_bytes();
+    let mut output = [0; N];
+    let mut used = 0;
+    while !input.is_empty() {
+        let mut end = 0;
+        while end < input.len() && input[end] != b'\n' {
+            end += 1;
+        }
+        let (line, rest) = input.split_at(if end < input.len() { end + 1 } else { end });
+        input = rest;
+        if !matches!(line.trim_ascii_start(), [b'-', b'-', ..]) {
+            let (_, tail) = output.split_at_mut(used);
+            tail.split_at_mut(line.len()).0.copy_from_slice(line);
+            used += line.len();
+        }
+    }
+    (output, used)
+}
+
+macro_rules! search_statement {
+    ($source:expr) => {{
+        const SOURCE: &str = $source;
+        const SQL: ([u8; SOURCE.len()], usize) = search_sql(SOURCE);
+        match std::str::from_utf8(SQL.0.split_at(SQL.1).0) {
+            Ok(sql) => sql,
+            Err(_) => panic!("invalid SQL"),
+        }
+    }};
+}
+
+const ARTISTS_SQL: &str = search_statement!(include_str!("catalogue_search/artists.sql"));
+const ALBUMS_SQL: &str = search_statement!(include_str!("catalogue_search/albums.sql"));
+const TRACKS_SQL: &str = search_statement!(include_str!("catalogue_search/tracks.sql"));
 /// The word similarity a row needs to match. A kind's strict rows are the answer when they fill a
 /// page, its loose ones otherwise.
 const STRICT: &str = "0.8";
 const LOOSE: &str = "0.6";
-/// A search of this many words seldom fills a page at [`STRICT`], so it reads [`LOOSE`] first. Every
-/// strict match is also a loose one, so a kind whose loose rows do not fill a page needs no strict read.
-/// Edition titles are the exception: their read stops at 300 matches, which can leave the strict ones out.
+/// This many distinct words seldom fill a page at [`STRICT`]. Repeats add little selectivity.
+/// Every strict match is also a loose one, so a short loose page needs no strict read.
 const LONG_SEARCH_WORDS: usize = 5;
-const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
-const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
-const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
 const RECORDINGS_SQL: &str = include_str!("catalogue_search/recordings.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,13 +261,20 @@ pub(crate) fn playable_copy<'a, 'p>(
     let (Some(release), Some(at)) = (release, position) else {
         return playable.audio(mbid, release).map(|copy| (copy, None));
     };
-    if let Some(copy) = playable.exact(mbid, release, Some(at)) {
+    let placed = |release, (medium_no, track_no)| {
+        ReleasePosition {
+            recording: mbid,
+            release,
+            medium_no,
+            track_no,
+        }
+        .audio(playable)
+    };
+    if let Some(copy) = placed(release, at) {
         return Some((copy, None));
     }
     others.iter().find_map(|print| {
-        playable
-            .exact(mbid, &print.release_mbid, Some(print.position))
-            .map(|copy| (copy, Some(print)))
+        placed(&print.release_mbid, print.position).map(|copy| (copy, Some(print)))
     })
 }
 
@@ -454,7 +495,7 @@ impl Editions {
     }
 }
 
-/// Whether album search reads 0116's `mb_search_album_pair`: only once the mirror has it and the
+/// Whether album search reads 0117's `mb_search_album_pair`: only once the mirror has it and the
 /// API may read it. The deploy ships the API on merge and the mirror applies its own migrations
 /// later, or drops the view first in a rollback. Asked on every read the cache misses, and again
 /// when a search finds it withdrawn ([`search_as`]).
@@ -506,7 +547,7 @@ fn contains(value: &str) -> String {
 async fn run<T, E: Into<Failure>>(
     db: &impl PgQuery,
     wanted: bool,
-    (kind, editions, pairs): (Kind, Editions, Pairs),
+    statement: (Kind, Editions, Pairs),
     query: &SearchQuery,
     only: Option<&[String]>,
     hit: fn(&Row) -> Result<T, E>,
@@ -514,6 +555,19 @@ async fn run<T, E: Into<Failure>>(
     if !wanted {
         return Ok(Vec::new());
     }
+    let rows = search_rows(db, statement, query, only).await?;
+    rows.iter()
+        .map(|row| hit(row).map_err(Into::into))
+        .collect()
+}
+
+// Share parameter construction and the overlay query across all three hit types.
+async fn search_rows(
+    db: &impl PgQuery,
+    (kind, editions, pairs): (Kind, Editions, Pairs),
+    query: &SearchQuery,
+    only: Option<&[String]>,
+) -> Result<Vec<Row>, Failure> {
     let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
     let filters = &query.filters;
     let marks = filters.is_empty() && only_marks(&query.text);
@@ -600,12 +654,9 @@ async fn run<T, E: Into<Failure>>(
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
-    let rows = db
-        .query_typed(kind.statement(editions, pairs), &params)
-        .await?;
-    rows.iter()
-        .map(|row| hit(row).map_err(Into::into))
-        .collect()
+    db.query_with_overlays(kind.statement(editions, pairs), &params)
+        .await
+        .map_err(Failure::from)
 }
 
 pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {
@@ -763,6 +814,17 @@ async fn search_as(
         .map_err(|_| StoreError)
 }
 
+fn try_loose_first(text: &str, editions: Editions) -> bool {
+    if editions == Editions::Searched || text.split(' ').count() < LONG_SEARCH_WORDS {
+        return false;
+    }
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        >= LONG_SEARCH_WORDS
+}
+
 async fn search_once(
     db: &impl PgQuery,
     query: &SearchQuery,
@@ -775,9 +837,8 @@ async fn search_once(
         keep(|o| &o.groups),
         keep(|o| &o.recordings),
     );
-    let words = query.text.split(' ').count();
-    let several = words > 1;
-    let loose_first = words >= LONG_SEARCH_WORDS && editions != Editions::Searched;
+    let several = query.text.contains(' ');
+    let loose_first = try_loose_first(&query.text, editions);
     let (first, second) = if loose_first {
         (LOOSE, STRICT)
     } else {
@@ -853,4 +914,16 @@ async fn search_once(
         }
     }
     Ok(results)
+}
+
+#[test]
+fn loose_first_requires_five_distinct_words_without_edition_search() {
+    assert!(!try_loose_first("love me love me love", Editions::Hidden));
+    assert!(!try_loose_first("Love me like you love", Editions::Shown));
+    assert!(try_loose_first("love me like you do", Editions::Hidden));
+    assert!(try_loose_first(
+        "love me like you do tonight",
+        Editions::Shown
+    ));
+    assert!(!try_loose_first("love me like you do", Editions::Searched));
 }

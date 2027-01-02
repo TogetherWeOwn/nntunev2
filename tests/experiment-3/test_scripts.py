@@ -25,9 +25,8 @@ PASSED = "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured'"
 PANICKED = """echo "thread 'x' panicked at src/x.rs:1:1:"; echo 'left: 0 songs'; exit 101"""
 
 
-def run(*command, **env):
+def run(*command: str | int | Path, **env: str):
     done = subprocess.run([str(c) for c in command], capture_output=True, text=True, env={**os.environ, **env})
-    done.said = done.stdout + done.stderr
     return done
 
 
@@ -38,7 +37,7 @@ class Case(unittest.TestCase):
 
 
 class Lab(Case):
-    def up(self, *migrations):
+    def up(self, *migrations: str | None):
         """`lab.sh up` in a repository whose mirror migrations are these; None is a file that is not there."""
         here = self.dir / "tests/experiment-3"
         here.mkdir(parents=True)
@@ -54,10 +53,10 @@ class Lab(Case):
         self.addCleanup(self.kill, "lab")
         return self.lab("up")
 
-    def lab(self, command, folder="lab", **env):
+    def lab(self, command: str, folder: str = "lab", **env: str):
         return run(self.script, command, self.dir / folder, 0, LAB_PORT=self.port, **env)
 
-    def kill(self, folder):
+    def kill(self, folder: str):
         run(POSTGRES / "pg_ctl", "-D", self.dir / folder / "data", "-m", "immediate", "stop")
 
     def free_port(self):
@@ -67,23 +66,23 @@ class Lab(Case):
             with contextlib.suppress(OSError), socket.create_server(("127.0.0.1", port)):
                 return str(port)
 
-    def psql(self, *arguments, port=None, database="nntune_ci"):
+    def psql(self, *arguments: str | Path, port: str | None = None, database: str = "nntune_ci"):
         return run("psql", "-qAtX", "-h", "127.0.0.1", "-p", port or self.port, "-U", "postgres", database, *arguments)
 
-    def refused(self, up, *words):
+    def refused(self, up: subprocess.CompletedProcess[str], *words: str):
         """It fails, says why, runs nothing after the fault, and leaves no database for a replay to use."""
-        self.assertNotEqual(up.returncode, 0, up.said)
+        self.assertNotEqual(up.returncode, 0, (up.stdout + up.stderr))
         for word in words:
-            self.assertIn(word, up.said)
+            self.assertIn(word, (up.stdout + up.stderr))
         self.assertNotEqual(self.psql("-c", "SELECT 1").returncode, 0)
         self.assertEqual(self.lab("start").returncode, 0)
         self.assertEqual(self.psql("-c", "SELECT to_regclass('public.late'), count(*) FROM refreshed").stdout, "|0\n")
 
     def test_quiet_migrations_and_notices_pass(self):
         up = self.up(REFRESH, "CREATE SCHEMA IF NOT EXISTS public;", "DO $$ BEGIN RAISE WARNING 'slow disk'; END $$;")
-        self.assertEqual(up.returncode, 0, up.said)
-        self.assertIn("slow disk", up.said)
-        self.assertNotIn("NOTICE", up.said)
+        self.assertEqual(up.returncode, 0, (up.stdout + up.stderr))
+        self.assertIn("slow disk", (up.stdout + up.stderr))
+        self.assertNotIn("NOTICE", (up.stdout + up.stderr))
         self.assertEqual(self.psql("-c", "SELECT count(*) FROM refreshed").stdout, "1\n")
 
     def test_a_failed_migration_stops_setup(self):
@@ -98,8 +97,8 @@ class Lab(Case):
     def test_edition_titles_stop_at_an_error(self):
         self.assertEqual(self.up(REFRESH).returncode, 0)
         titles = self.psql("-f", HERE / "editions.sql")
-        self.assertNotEqual(titles.returncode, 0, titles.said)
-        self.assertIn("mb_track", titles.said)
+        self.assertNotEqual(titles.returncode, 0, (titles.stdout + titles.stderr))
+        self.assertIn("mb_track", (titles.stdout + titles.stderr))
 
     def answers(self):
         return self.psql("-c", "SELECT count(*) FROM refreshed").stdout == "1\n"
@@ -116,7 +115,7 @@ class Lab(Case):
         for stopped in False, True:
             with self.subTest(stopped=stopped):
                 done = self.lab("drop")
-                self.assertEqual(done.returncode, 0, done.said)
+                self.assertEqual(done.returncode, 0, (done.stdout + done.stderr))
                 self.assertFalse(self.answers())
                 self.assertEqual([path.name for path in (self.dir / "lab").iterdir()], ["log"])
                 self.assertEqual((self.dir / "lab/log").read_text(), "mine")
@@ -169,7 +168,7 @@ class Lab(Case):
 
 
 class Cases(Case):
-    def version(self, name, listing=0, **tests):
+    def version(self, name: str, listing: int = 0, **tests: str):
         """A stand-in for a test program: it lists `tests` and exits with `listing`, and each test runs its shell code."""
         listed = "".join(f"echo catalogue_search::postgres_tests::{t}: test\n" for t in tests)
         arms = "".join(f"*::{t}) {code} ;;\n" for t, code in tests.items())
@@ -177,7 +176,7 @@ class Cases(Case):
         path.write_text(f'#!/bin/sh\nif [ "$2" = --list ]; then\n{listed}exit {listing}\nfi\ncase $2 in\n{arms}*) exit 9 ;;\nesac\n')
         path.chmod(0o755)
 
-    def cases(self, *names):
+    def cases(self, *names: str):
         return run(HERE / "replay.sh", "cases", self.dir, *names)
 
     def test_every_test_passes(self):
@@ -185,7 +184,7 @@ class Cases(Case):
         self.version("new", a=PASSED)
         (self.dir / "case.log").write_text("mine")
         done = self.cases("base", "new")
-        self.assertEqual(done.returncode, 0, done.said)
+        self.assertEqual(done.returncode, 0, (done.stdout + done.stderr))
         for line in "base ok a", "base ok b", "new ok a":
             self.assertIn(line, done.stdout)
         self.assertEqual((self.dir / "case.log").read_text(), "mine")
@@ -197,14 +196,14 @@ class Cases(Case):
                 self.version("first", a=code, b=PASSED)
                 self.version("new", a=PASSED)
                 done = self.cases("first", "new")
-                self.assertNotEqual(done.returncode, 0, done.said)
+                self.assertNotEqual(done.returncode, 0, (done.stdout + done.stderr))
                 for line in "first FAILED a", reason, "first ok b", "new ok a":
                     self.assertIn(line, done.stdout)
 
     def test_a_test_that_does_not_run_fails(self):
         self.version("base", a="echo 'test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured'", b=PASSED)
         done = self.cases("base")
-        self.assertNotEqual(done.returncode, 0, done.said)
+        self.assertNotEqual(done.returncode, 0, (done.stdout + done.stderr))
         self.assertIn("base FAILED a", done.stdout)
 
     def test_failed_discovery_fails(self):
@@ -214,22 +213,22 @@ class Cases(Case):
         for name in "broken", "empty", "missing":
             with self.subTest(name):
                 done = self.cases(name, "new")
-                self.assertNotEqual(done.returncode, 0, done.said)
+                self.assertNotEqual(done.returncode, 0, (done.stdout + done.stderr))
                 self.assertIn(f"{name} FAILED", done.stdout)
                 self.assertIn("new ok a", done.stdout)
 
 
 class Replay(Case):
-    def version(self, name, code):
+    def version(self, name: str, code: str):
         path = self.dir / name
         path.write_text(f"#!/bin/sh\n{code}\n")
         path.chmod(0o755)
 
-    def answer(self, name, song):
+    def answer(self, name: str, song: int):
         row = "\t".join(("tags", "q=a", "1000", "1000", "1000000", f'{{"tracks":[{{"mbid":"{song}"}}]}}'))
         self.version(name, f"printf '%s\\n' '{row}' >\"$REPLAY_OUT\"")
 
-    def replay(self, *names):
+    def replay(self, *names: str):
         return run(HERE / "replay.sh", "run", self.dir, 1, *names, TIMING_LOCK=str(self.dir / "lock"))
 
     def test_equal_answers_pass_and_different_ones_fail(self):
@@ -239,11 +238,11 @@ class Replay(Case):
         for path in others:
             path.write_text("mine")
         done = self.replay("base", "new")
-        self.assertEqual(done.returncode, 0, done.said)
+        self.assertEqual(done.returncode, 0, (done.stdout + done.stderr))
         self.assertEqual([path.read_text() for path in others], ["mine"] * 3)
         self.assertIn("new: 0 answers differ", done.stdout)
         done = self.replay("base", "first")
-        self.assertNotEqual(done.returncode, 0, done.said)
+        self.assertNotEqual(done.returncode, 0, (done.stdout + done.stderr))
         self.assertIn("first: 1 answers differ", done.stdout)
 
     def test_a_replay_that_fails_or_writes_nothing_fails(self):
@@ -255,10 +254,10 @@ class Replay(Case):
                 # The answers of the run before are still there.
                 self.version("new", code)
                 done = self.replay("base", "new")
-                self.assertNotEqual(done.returncode, 0, done.said)
-                self.assertIn(reason, done.said)
+                self.assertNotEqual(done.returncode, 0, (done.stdout + done.stderr))
+                self.assertIn(reason, (done.stdout + done.stderr))
 
-    def build(self, work, name, cargo):
+    def build(self, work: Path, name: str, cargo: str):
         """`replay.sh build` with a stand-in for Cargo."""
         self.version("cargo", cargo)
         return run(HERE / "replay.sh", "build", work, name, "HEAD", PATH=f"{self.dir}:{os.environ['PATH']}")
@@ -268,7 +267,7 @@ class Replay(Case):
         for word in "one", "two":
             self.version("built", f"echo {word}")
             done = self.build(work, "new", f"""echo '{{"executable":"{self.dir}/built"}}'""")
-            self.assertEqual(done.returncode, 0, done.said)
+            self.assertEqual(done.returncode, 0, (done.stdout + done.stderr))
             self.assertEqual(run(work / "new").stdout, f"{word}\n")
             self.assertEqual([path.name for path in work.iterdir()], ["new"])
         (work / "src").mkdir()
@@ -279,7 +278,7 @@ class Replay(Case):
         self.assertNotEqual(self.build(work, "new", "exit 101").returncode, 0)
         self.assertEqual(list(work.iterdir()), [])
 
-    def refused(self, name, *more):
+    def refused(self, name: str, *more: str):
         """A build with this name fails before it starts Cargo or changes a file."""
         top = Path(tempfile.mkdtemp(dir=self.dir))
         paths = [top / path for path in ("work/new/proof.txt", "work/notes", "work/program", "other/proof.txt", *more)]
@@ -292,8 +291,8 @@ class Replay(Case):
         (top / "work/broken-link").symlink_to("nowhere")
         before = sorted(top.rglob("*"))
         done = self.build(top / "work", name, f"touch '{top}/started'; exit 101")
-        self.assertNotEqual(done.returncode, 0, done.said)
-        self.assertTrue(sorted(top.rglob("*")) == before, done.said)
+        self.assertNotEqual(done.returncode, 0, (done.stdout + done.stderr))
+        self.assertTrue(sorted(top.rglob("*")) == before, (done.stdout + done.stderr))
         self.assertEqual({path.read_text() for path in paths}, {"proof"})
 
     def test_a_build_erases_nothing_it_did_not_make(self):

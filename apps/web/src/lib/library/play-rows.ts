@@ -1,5 +1,6 @@
-import { playQueue } from '../catalogue/play.js';
+import { bindBrowserSession, mayQueue, playQueue, resumeTrack, startFirstOpen } from '../catalogue/play.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
+import { claimPlay, type Claim } from '../latest.js';
 import { buildShareQuery } from '../player/shareTimestamp.js';
 import { appendTracks, currentTrack, dedupeTracks, type Track } from '../player/queue.js';
 import { isQueueTrackBlocked } from '../settings/hidden.svelte.js';
@@ -8,6 +9,9 @@ import { artAt } from './art.js';
 import type { PickedId } from '../catalogue/ids.js';
 import type { TrackRow } from '../ui/track-table.js';
 
+import { ownerOf, type Owned } from '../listener/ownership.js';
+
+export type OwnedTrackRow = Owned<TrackRow>;
 type Player = ReturnType<typeof getAppPlayer>;
 
 export function queuedRow(row: TrackRow): Track {
@@ -25,13 +29,28 @@ export function playableRow(player: Player, row: TrackRow): Track {
 
 const unique = (rows: readonly TrackRow[]) => dedupeTracks(rows.filter((row) => row.playable).map(queuedRow));
 
-export async function playRows(player: Player, rows: readonly TrackRow[], startId?: PickedId): Promise<void> {
-	const playable = unique(rows);
-	const start = playable.find((track) => track.id === startId) ?? playable.find((track) => !isQueueTrackBlocked(track)) ?? playable[0];
-	if (start) await playQueue(player, playable, playable.indexOf(start));
+export async function playRowCollection(player: Player, rows: readonly OwnedTrackRow[], inCollection: boolean) {
+	const owner = ownerOf(rows);
+	if (!owner?.ensureCurrent()) return;
+	return inCollection ? resumeTrack(player, owner.session) : playRows(player, rows);
 }
 
-export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {
+export async function playRows(player: Player, rows: readonly OwnedTrackRow[], startId?: PickedId): Promise<void> {
+	const owner = ownerOf(rows);
+	if (!owner?.ensureCurrent()) return;
+	const playable = unique(rows);
+	const start = async (track: Track, claim: Claim = claimPlay()) => {
+		if (player.needsBrowserSession && !await bindBrowserSession(player, owner.session)) return;
+		if (!claim() || !owner.ensureCurrent()) return;
+		await playQueue(player, playable, playable.indexOf(track), owner, claim);
+	};
+	const picked = playable.find((track) => track.id === startId);
+	await (picked ? start(picked) : startFirstOpen(playable, isQueueTrackBlocked, start, owner.session));
+}
+
+export async function addRowsToQueue(player: Player, rows: readonly OwnedTrackRow[]): Promise<void> {
+	const owner = ownerOf(rows);
+	if (!owner?.ensureCurrent() || (player.needsBrowserSession && !await bindBrowserSession(player, owner.session)) || !owner.isCurrent() || !mayQueue(player, rows.map(row => row.id), owner.session)) return;
 	const playableRows = rows.filter((row) => row.playable);
 	player.queue.adoptCatalogueTracks(playableRows.map((row) => row.id));
 	const playable = dedupeTracks(playableRows.map((row) => playableRow(player, row)));

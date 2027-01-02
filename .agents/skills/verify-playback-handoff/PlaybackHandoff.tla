@@ -253,13 +253,15 @@ LateStep(d) ==
     /\ UNCHANGED <<lease, player, sync, lates, gone>>
 
 ------------------------------------------------------------------------------
-\* apply ends: the start sounds and takes the lease, or it fails, or it was cancelled.
+\* apply ends: the start sounds and takes the lease, or it fails, or it was cancelled. Or the member paused it here before
+\* it sounded: then this device has the music all the same, so that no other one goes on, and stays silent.
 Finish(d) ==
     /\ starting[d] # "no"
-    /\ \E plays \in BOOLEAN :
-          /\ plays => starting[d] = "yes"
+    /\ \E plays, paused \in BOOLEAN :
+          /\ plays \/ paused => starting[d] = "yes"
+          /\ ~(plays /\ paused)
           /\ sounding' = [sounding EXCEPT ![d] = plays]
-          /\ accepted' = [accepted EXCEPT ![d] = IF plays THEN seen[d] ELSE @]
+          /\ accepted' = [accepted EXCEPT ![d] = IF plays \/ paused THEN seen[d] ELSE @]
           /\ lease' = IF plays THEN {d} ELSE lease
           /\ mine' = [mine EXCEPT ![d] = @ \/ plays]
           /\ risked' = IF plays THEN risked ELSE risked \ {d}

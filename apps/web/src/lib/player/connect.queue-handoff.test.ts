@@ -1,3 +1,4 @@
+import { createTestListener } from '../listener/testing.js';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../api/client.js';
 import { createDevicesApi, type DeviceCommand, type DeviceState, type MemberDevice } from './devicesApi.js';
@@ -5,10 +6,16 @@ import { createDeviceConnect } from './connect.svelte.js';
 import { currentTrack, moveTrack, type Track } from './queue.js';
 import { receipt, setup } from './fixtures/browserPlayback.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
-import { enqueueNext, enqueueTracks, playQueue } from '../catalogue/play.js';
+import { enqueueNext, enqueueTracks, playQueue, playTracks } from '../catalogue/play.js';
+import { rowsFromLibrary } from '../library/library-rows.js';
+import { queuedRow } from '../library/play-rows.js';
+import type { PickedId } from '../catalogue/ids.js';
 import type { CatalogueTrack } from '../catalogue/client.js';
+import { handleAppShortcut } from './appShortcuts.js';
+import type { AppPlayer } from './appPlayerContext.js';
 
 // Synthetic catalogue: 25 recordings, and recording 05 again later in the queue as its second edition.
+const { owner: musicOwner } = createTestListener();
 const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const edition = (n: number, e = 'a') => `ed${String(n).padStart(2, '0')}${e}`;
 const entry = (n: number, e = 'a'): Track => ({ id: edition(n, e), recordingMbid: mbid(n), title: `Song ${n}${e}`, artist: 'Fixture Band', streamUrl: '' });
@@ -439,6 +446,19 @@ test.each([2, 5])('interrupted upcoming read %i keeps its slot, outstanding read
 	expect(attempts).toBe(2);
 	expect(phone.requests().map((request) => request.track_id)).toEqual([edition(1)]);
 	expect(phone.media.audio!.currentTime).toBe(27);
+});
+
+test('removing the transferred current entry preserves the outstanding tail', async () => {
+	const { server, computer, phone, move, tick } = devices();
+	await playing(computer, 0, 27);
+	server.beforeRead = async (path) => {
+		if (path.endsWith(mbid(5))) await new Promise((done) => setTimeout(done, 20_000));
+	};
+	await move(computer, phone);
+	expect(phone.ids()).toHaveLength(4);
+	expect(phone.player.removeQueuedTrack(0)).toBe(true);
+	await tick(30_000);
+	expect(phone.ids()).toEqual(computer.ids().slice(1));
 });
 
 test('a replaced move cannot append its outstanding tail to a new queue with the same selection', async () => {
@@ -1275,7 +1295,7 @@ function owned(more = 0) {
 }
 
 // A row in any list, exactly as every table and shelf plays it.
-const pick = (device: ReturnType<typeof devices>['computer'], index: number) => void playQueue(device.player as unknown as Parameters<typeof playQueue>[0], QUEUE, index);
+const pick = (device: ReturnType<typeof devices>['computer'], index: number) => void playQueue(device.player as unknown as Parameters<typeof playQueue>[0], QUEUE, index, musicOwner);
 const approvals = (device: ReturnType<typeof devices>['computer']) => device.requests().filter((body) => !body.play_id).length;
 
 for (const reverse of [false, true]) for (const times of [1, 3]) {
@@ -3976,7 +3996,7 @@ for (const away of [false, true]) {
 	});
 }
 
-const catalogued = (n: number) => ({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}`, artist: 'Fixture Band', available: true }) as CatalogueTrack;
+const catalogued = (n: number) => musicOwner.own({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}`, artist: 'Fixture Band', available: true } as CatalogueTrack);
 const queueOf = (device: ReturnType<typeof devices>['computer']) => device.queue.snapshot.tracks.map(({ id }) => id);
 const place = (device: ReturnType<typeof devices>['computer'], id: string) => queueOf(device).indexOf(id);
 /** Two devices play, the plan has room for one by now, and `press` on the computer waits. Its own song goes on until then. */
@@ -3994,7 +4014,7 @@ async function waitingPick(press: (computer: ReturnType<typeof devices>['compute
 for (const [press, act, song] of [
 	['a row of the queue', (d) => d.player.playQueued(20), 21],
 	['a row of the list that plays', (d) => pick(d, 20), 21],
-	['a row of another list', (d) => void playQueue(d.player as unknown as Parameters<typeof playQueue>[0], [40, 41, 8, 42].map((n) => entry(n)), 1), 41],
+	['a row of another list', (d) => void playQueue(d.player as unknown as Parameters<typeof playQueue>[0], [40, 41, 8, 42].map((n) => entry(n)), 1, musicOwner), 41],
 	['Next', (d) => d.media.nextFromQueue(), 6],
 	['Previous', (d) => d.media.previousFromTransport(), 4]
 ] as [string, (d: ReturnType<typeof devices>['computer']) => void, number][]) for (const change of ['a song is added', 'songs are moved and removed']) {
@@ -4025,6 +4045,26 @@ test('Next on a device that plays starts what is next once its turn comes', asyn
 	expect([at(computer), queueOf(computer).slice(4, 8)]).toEqual([edition(30), [edition(5), edition(30), edition(7), edition(8)]]);
 });
 
+for (const press of ['Next', 'Previous'] as const) for (const during of ['waits for its turn', 'is being opened'] as const) {
+	test(`${press} while the song that Play asked for ${during} starts the other song here, and the other device stays silent`, async () => {
+		const { computer, phone, delay, step, until, seen } = owned();
+		await playing(phone, 9, 10);
+		await until(() => !!computer.connect.remote);
+		computer.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+		computer.player.replaceQueue({ tracks: QUEUE, currentIndex: 4 });
+		delay.grantMs = 1_000;
+		void computer.media.playCurrent();
+		await until(() => during === 'is being opened' ? computer.media.preparing : computer.connect.moving);
+		expect(computer.media.preparing).toBe(during === 'is being opened');
+		if (press === 'Next') computer.media.nextFromQueue();
+		else computer.media.previousFromTransport();
+		await until(computer.playing);
+		for (let ms = 0; ms < 5_000; ms += 50) await step();
+		expect([at(computer), computer.playing(), phone.playing(), seen.both, seen.unleased]).toEqual([edition(press === 'Next' ? 6 : 4), true, false, 0, 0]);
+		expect(approvals(computer)).toBe(during === 'is being opened' ? 2 : 1);
+	});
+}
+
 test.each(['queue', 'list'])('a song taken out of the queue while it waits does not start, and nobody stops for it (picked in the %s)', async (picked) => {
 	const { computer, phone, step, sounding } = await waitingPick((d) => picked === 'queue' ? d.player.playQueued(20) : pick(d, 20));
 	const started = approvals(computer);
@@ -4037,6 +4077,136 @@ test.each(['queue', 'list'])('a song taken out of the queue while it waits does 
 	}
 	expect([silent, at(computer), at(phone), approvals(computer) - started]).toEqual([0, edition(5), edition(10), 0]);
 	expect([computer.connect.moving, computer.player.queueAnnouncement.text]).toEqual([false, 'Song 21a removed from the queue.']);
+});
+
+test.each(['remove', 'next'])('a shown pick waits through navigation but not removal (%s)', async (action) => {
+	const { computer, server, tablet, wait } = await twoStreams();
+	tablet.queue.adoptCatalogueTracks(QUEUE.map(({ id }) => id));
+	tablet.player.replaceQueue({ tracks: QUEUE, currentIndex: 0 });
+	server.offline.add(computer.id);
+	tablet.player.playQueued(12);
+	await wait(3_000);
+	expect([tablet.playing(), at(tablet)]).toEqual([false, edition(13)]);
+	if (action === 'remove') tablet.player.removeQueuedTrack(12);
+	else tablet.media.nextFromQueue('system');
+	tablet.connect.changed();
+	server.offline.delete(computer.id);
+	await wait(10_000);
+	expect([tablet.playing(), at(tablet), computer.playing()]).toEqual([action === 'next', edition(14), action === 'remove']);
+});
+
+test.each([true, false])('Play next keeps the second copy waiting to start (shared object: %s)', async (shared) => {
+	const { computer, phone, server, wait } = await twoStreams();
+	server.streams = 1;
+	await wait(8_000);
+	const state = computer.queue.snapshot;
+	const second = state.tracks.length;
+	computer.player.replaceQueue({ ...state, tracks: [...state.tracks, shared ? state.tracks[20]! : entry(21)] });
+	server.offline.add(phone.id);
+	computer.player.playQueued(second);
+	await wait(3_000);
+	expect([computer.playing(), at(computer)]).toEqual([true, edition(5)]);
+	await enqueueNext(computer.player as never, [catalogued(21)]);
+	computer.connect.changed();
+	expect(queueOf(computer)[5]).toBe(edition(21));
+	server.offline.delete(phone.id);
+	await wait(20_000);
+	expect([computer.playing(), at(computer), phone.playing()]).toEqual([true, edition(21), false]);
+	expect(computer.queue.snapshot.currentIndex).toBe(second);
+});
+
+test.each([
+	{ pick: 1, remove: false, expected: 4 },
+	{ pick: 3, remove: false, expected: 2 },
+	{ pick: 1, remove: true, expected: 3 },
+	{ pick: 3, remove: true, expected: 2 }
+])('Play next moves one copy past another before the current song (pick $pick, remove moved copy: $remove)', async ({ pick, remove, expected }) => {
+	const { computer, phone, server, wait } = await twoStreams();
+	server.streams = 1;
+	await wait(8_000);
+	const state = computer.queue.snapshot, tracks = [...state.tracks];
+	tracks[3] = entry(2);
+	computer.player.replaceQueue({ ...state, tracks });
+	server.offline.add(phone.id);
+	computer.player.playQueued(pick);
+	await wait(3_000);
+	const started = approvals(computer);
+	await enqueueNext(computer.player as never, [catalogued(2)]);
+	computer.connect.changed();
+	expect(computer.queue.snapshot.tracks[4]).toBe(tracks[1]);
+	expect(computer.queue.snapshot.tracks[2]).toBe(tracks[3]);
+	if (remove) {
+		expect(computer.player.removeQueuedTrack(4)).toBe(true);
+		computer.connect.changed();
+	}
+	server.offline.delete(phone.id);
+	await wait(20_000);
+	const canceled = remove && pick === 1;
+	expect([computer.playing(), phone.playing(), at(computer), approvals(computer) - started])
+		.toEqual([true, canceled, edition(canceled ? 5 : 2), canceled ? 0 : 1]);
+	expect(computer.queue.snapshot.currentIndex).toBe(expected);
+});
+
+for (const source of ['queue', 'catalogue']) for (const edit of ['keep another copy', 'add it back']) {
+	test(`a waiting playlist pick keeps its start after removing a different row (${source}, ${edit})`, async () => {
+		const { computer, phone, server, wait } = await twoStreams();
+		server.streams = 1;
+		await wait(8_000);
+		const player = computer.player as unknown as Parameters<typeof playQueue>[0];
+		if (edit === 'keep another copy') {
+			const state = player.queue.snapshot, tracks = [...state.tracks];
+			tracks[6] = entry(6);
+			player.replaceQueue({ ...state, tracks });
+		}
+		server.offline.add(phone.id);
+		if (source === 'queue') void playQueue(player, [entry(6), entry(21), entry(22)], 1, musicOwner);
+		else {
+			const rows = [catalogued(21), catalogued(6)];
+			void playTracks(player, rows, rows[0], edition(21) as PickedId);
+		}
+		await wait(3_000);
+		expect(player.removeQueuedTrack(5)).toBe(true);
+		if (edit === 'add it back') await enqueueNext(player, [catalogued(6)]);
+		computer.connect.changed();
+		server.offline.delete(phone.id);
+		await wait(20_000);
+		expect([computer.playing(), at(computer), phone.playing()]).toEqual([true, edition(21), false]);
+		expect(player.queue.snapshot.currentIndex).toBe(6);
+		expect(queueOf(computer).slice(4, 7)).toEqual([edition(5), edition(6), edition(21)]);
+	});
+}
+
+test.each(['queue', 'list'])('removing a waiting pick from the %s does not start another copy after a plan reduction', async (source) => {
+	const { computer, phone, server, wait } = await twoStreams();
+	server.streams = 1;
+	await wait(8_000);
+	const state = computer.queue.snapshot;
+	computer.player.replaceQueue({ ...state, tracks: [...state.tracks, entry(21)] });
+	server.offline.add(phone.id);
+	if (source === 'queue') computer.player.playQueued(20);
+	else void playQueue(computer.player as unknown as Parameters<typeof playQueue>[0], computer.queue.snapshot.tracks, 20, musicOwner);
+	await wait(3_000);
+	const started = approvals(computer);
+	computer.player.removeQueuedTrack(20);
+	computer.connect.changed();
+	server.offline.delete(phone.id);
+	await wait(20_000);
+	expect([computer.playing(), phone.playing(), at(computer), approvals(computer) - started]).toEqual([true, true, edition(5), 0]);
+});
+
+test('a waiting pick survives when an album enriches its artist and adds a song', async () => {
+	const { computer, tablet, server, wait } = await twoStreams();
+	server.offline.add(computer.id);
+	pick(tablet, 12);
+	await wait(3_000);
+	await enqueueTracks(tablet.player as unknown as Parameters<typeof playQueue>[0], [
+		{ ...catalogued(13), artist_mbid: mbid(70) }, catalogued(30)
+	]);
+	tablet.connect.changed();
+	server.offline.delete(computer.id);
+	await wait(10_000);
+	expect([at(tablet), tablet.playing(), computer.playing()]).toEqual([edition(13), true, false]);
+	expect(queueOf(tablet).at(-1)).toBe(edition(30));
 });
 
 test('a song added right after a press on a silent device stays in the queue', async () => {
@@ -4602,6 +4772,205 @@ test('two undelivered starts do not replace the original play with an older paus
 	expect([seen.from.get(computer.id), computer.requests().at(-1)?.play_id]).toEqual([27, 'lease-2']);
 });
 
+// A song as a list on the page has it, for a member who queues it on that device.
+const listed = (n: number) => musicOwner.own<CatalogueTrack>({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}a`, artist: 'Fixture Band', artist_mbid: null,
+	release_mbid: null, release: null, year: null, duration_ms: 200_000, medium_no: null, track_no: null, art_url: null, available: true });
+
+/** A queue that has moved to the phone and plays there, with everything after its fourth song still loading. */
+async function pendingMove(tracks = QUEUE) {
+	const rig = devices();
+	const slow = Promise.withResolvers<void>();
+	await playing(rig.computer, 0, 27, tracks);
+	rig.server.beforeRead = async (path) => { if (path.endsWith(mbid(5))) await slow.promise; };
+	await rig.move(rig.computer, rig.phone);
+	expect(rig.phone.ids()).toEqual(tracks.slice(0, 4).map(({ id }) => id));
+	return { ...rig, finish: async () => { slow.resolve(); await rig.tick(20_000); } };
+}
+
+test('replacing a queue even with the same current object discards its pending entries', async () => {
+	const { phone, finish } = await pendingMove();
+	const [first, , third] = phone.queue.snapshot.tracks;
+	phone.player.replaceQueue({ tracks: [first!, third!], currentIndex: 0 });
+	await finish();
+	expect(phone.ids()).toEqual([edition(1), edition(3)]);
+});
+
+test('a move, removal of the old first song and a new selection keep the unfinished queue', async () => {
+	const { phone, tick, finish } = await pendingMove();
+	phone.media.nextFromQueue();
+	await tick(1_000);
+	phone.player.removeQueuedTrack(0);
+	phone.player.moveQueuedTrack(2, 1);
+	await finish();
+	expect(phone.ids()).toEqual([edition(2), edition(4), edition(3), ...QUEUE.slice(4).map(({ id }) => id)]);
+});
+
+test('removing every song that has loaded keeps those that still load', async () => {
+	const { phone, finish } = await pendingMove();
+	phone.media.pauseCurrent();
+	for (let i = 0; i < 4; i++) phone.player.removeQueuedTrack(0);
+	expect(phone.queue.snapshot.tracks).toEqual([]);
+	await finish();
+	expect(phone.ids()).toEqual(QUEUE.slice(4).map(({ id }) => id));
+	expect(phone.playing()).toBe(false);
+});
+
+test('a song picked from a list keeps the songs that still load', async () => {
+	const { phone, tick, finish } = await pendingMove();
+	void playQueue(phone.player as unknown as Parameters<typeof playQueue>[0], [entry(30)], 0, musicOwner);
+	await tick(2_000);
+	await finish();
+	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(1), edition(30), ...QUEUE.slice(1).map(({ id }) => id)]);
+	expect(phone.ids()[0]).toBe(edition(30));
+});
+
+test.each([['once', QUEUE], ['twice', [entry(1), entry(2), entry(1), ...QUEUE.slice(2)]]])('Play next of the moved song, queued %s, keeps the songs still loading', async (_, tracks) => {
+	const { phone, tick, finish } = await pendingMove(tracks);
+	phone.media.nextFromQueue();
+	await tick(1_000);
+	await enqueueNext(phone.player as never, [listed(1)]);
+	await finish();
+	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(2), edition(1), ...tracks.slice(2).map(({ id }) => id)]);
+});
+
+test.each([1, 2, 3])('Play Next takes only the requested occurrences from the unfinished queue (requested %i)', async (copies) => {
+	const list = [1, 2, 3, 4, 5, 6, 7, 8, 6, 9].map((n) => entry(n));
+	const { phone, finish } = await pendingMove(list);
+	await enqueueNext(phone.player as never, Array.from({ length: copies }, () => listed(6)));
+	const next = Array(copies).fill(edition(6));
+	expect(phone.ids()).toEqual([edition(1), ...next, edition(2), edition(3), edition(4)]);
+	await finish();
+	expect(phone.ids()).toEqual([edition(1), ...next, ...[2, 3, 4, 5, 7, 8, ...(copies === 1 ? [6] : []), 9].map((n) => edition(n))]);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([edition(1)]);
+	expect(phone.media.audio!.currentTime).toBe(27);
+});
+
+test('Play Next can supply missing credits before or after a repeat arrives without restarting playback', async () => {
+	const { phone, tick, finish } = await pendingMove([1, 2, 1, 4, 5, 1, 7].map((n) => entry(n)));
+	const credit = { ...listed(1), artist_mbid: mbid(91) };
+	await enqueueNext(phone.player as never, [credit]);
+	expect(phone.ids()).toEqual([1, 2, 1, 4].map((n) => edition(n)));
+	expect(phone.queue.snapshot.tracks[2]?.artistMbid).toBe(mbid(91));
+	expect(phone.requests()).toHaveLength(1);
+	expect(phone.media.audio!.currentTime).toBe(27);
+	phone.media.nextFromQueue();
+	await tick(1_000);
+	await enqueueNext(phone.player as never, [credit]);
+	await finish();
+	expect(phone.ids()).toEqual([2, 1, 1, 4, 5, 1, 7].map((n) => edition(n)));
+	expect(phone.queue.snapshot.tracks.filter(({ id }) => id === edition(1)).map(({ artistMbid }) => artistMbid)).toEqual([mbid(91), mbid(91), mbid(91)]);
+});
+
+test('an artist that Play Next supplies while another song starts stays with the repeat that still loads', async () => {
+	const { phone, tick, finish } = await pendingMove([1, 2, 3, 4, 1, 5, 7].map((n) => entry(n)));
+	const grant = phone.delayGrant();
+	phone.player.playQueued(3);
+	await grant.started;
+	await enqueueNext(phone.player as never, [{ ...listed(1), artist_mbid: mbid(91) }]);
+	grant.reply(undefined);
+	await tick(1_000);
+	await finish();
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([edition(1), edition(4)]);
+	expect(phone.ids()).toEqual([4, 1, 5, 7].map((n) => edition(n)));
+	expect(phone.queue.snapshot.tracks.filter(({ id }) => id === edition(1)).map(({ artistMbid }) => artistMbid)).toEqual([mbid(91), mbid(91)]);
+});
+
+/** A phone whose own Library has `songs`, without their artists. `artist` answers the phone's lookups. */
+async function libraryMove(songs: number[], order: (library: Track[]) => Track[], artist: (n: number) => Response | object) {
+	const rig = devices();
+	const { server, computer, phone } = rig;
+	const library = rowsFromLibrary(songs.map((n) => ({ id: mbid(n), title: `My song ${n}`, artist: 'Band' }))).map(queuedRow);
+	phone.queue.adoptCatalogueTracks(library.map(({ id }) => id));
+	phone.player.replaceQueue({ tracks: library, currentIndex: 0 });
+	const asked: number[] = [];
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, ...args) => {
+		const n = Number(/^\/v1\/tracks\/.*?(\d{1,12})$/.exec(path)?.[1]);
+		if (device !== phone.id || !songs.includes(n)) return handle(device, path, ...args);
+		asked.push(n);
+		const answer = artist(n);
+		// The catalogue can prefer another edition of the same recording.
+		return answer instanceof Response ? answer : Response.json({ ...listed(n), track_id: mbid(n + 50), ...answer });
+	};
+	const tracks = order(library);
+	await playing(computer, 0, 27, tracks);
+	return { ...rig, library, tracks, asked };
+}
+
+test('a Library song that arrives without its artist learns it, and stays the edition that the member has', async () => {
+	const { computer, phone, move, library } = await libraryMove([5], (own) => [entry(1), ...own, entry(2)], () => ({ artist_mbid: mbid(90) }));
+	await move(computer, phone);
+	expect(phone.queue.snapshot.tracks[1]).toEqual({ ...library[0], artistMbid: mbid(90) });
+	expect(phone.ids()).toEqual([edition(1), mbid(5), edition(2)]);
+	expect(phone.requests()).toHaveLength(1);
+});
+
+test('playback does not wait for the artists of Library songs', async () => {
+	const { server, computer, phone, move, tracks } = await libraryMove([1, 2, 3, 4, 5, 6], (own) => own, () => ({ artist_mbid: mbid(90) }));
+	server.beforeRead = () => new Promise(() => {});
+	await move(computer, phone);
+	expect([computer.playing(), phone.playing(), phone.media.audio!.currentTime]).toEqual([false, true, 27]);
+	expect(phone.ids()).toEqual(tracks.map(({ id }) => id));
+	expect(phone.queue.snapshot.tracks.every((track) => track.artistUnknown)).toBe(true);
+});
+
+test('a slow lookup holds up the artist of no other Library song, and keeps what the player says', async () => {
+	const { server, computer, phone, move, tick } = await libraryMove([1, 2, 3, 4, 5, 6], (own) => own, () => ({ artist_mbid: mbid(90) }));
+	const slow = Promise.withResolvers<void>();
+	server.beforeRead = async (path) => { if (path.endsWith(mbid(3))) await slow.promise; };
+	await move(computer, phone);
+	await tick(1_000);
+	const unknown = () => phone.queue.snapshot.tracks.filter((track) => track.artistUnknown).map(({ id }) => id);
+	expect(unknown()).toEqual([mbid(3)]);
+	phone.player.announceQueue('Added to queue.', true);
+	slow.resolve();
+	await tick(1_000);
+	expect(unknown()).toEqual([]);
+	expect(phone.player.queueAnnouncement.text).toBe('Added to queue.');
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([mbid(1)]);
+});
+
+test.each([1, 3])('an outage while the artist of song %i is looked up keeps playback and every repeat, and ends in its credit', async (refused) => {
+	let offline = true;
+	const { computer, phone, move, tick, library, tracks } = await libraryMove([1, 2, 3, 4, 5, 6], (own) => [...own, own[refused - 1]!], (n) => n !== refused ? { artist_mbid: mbid(90) }
+		: offline ? Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 }) : { artist_mbid: mbid(91) });
+	await move(computer, phone);
+	expect([phone.playing(), phone.media.audio!.currentTime]).toEqual([true, 27]);
+	expect(phone.ids()).toEqual(tracks.map(({ id }) => id));
+	for (const at of [refused - 1, tracks.length - 1]) expect(phone.queue.snapshot.tracks[at]).toEqual({ ...library[refused - 1], artistUnknown: true });
+	for (let i = 0; i < 2; i++) {
+		const audio = phone.media.audio!;
+		Object.assign(audio, { currentTime: audio.duration, ended: true, paused: true });
+		for (const type of ['pause', 'ended']) audio.dispatchEvent(new Event(type));
+		await tick(2_000);
+	}
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([1, 2, 3].map(mbid));
+	phone.media.pauseCurrent();
+	offline = false;
+	await tick(40_000);
+	expect(phone.playing()).toBe(false);
+	expect(phone.requests()).toHaveLength(3);
+	expect(phone.queue.snapshot.tracks).toEqual(tracks.map((track) => ({ ...track, artistMbid: track.id === mbid(refused) ? mbid(91) : mbid(90) })));
+});
+
+for (const outage of [false, true]) test.each([
+	['no artist', () => ({}), undefined], ['no such song', () => new Response(null, { status: 404 }), undefined],
+	['a refusal', () => new Response(null, { status: 403 }), true], ['another recording', () => ({ mbid: mbid(9), artist_mbid: mbid(90) }), true]
+] as const)(`the catalogue answers with %s once${outage ? ', after an outage' : ''}, and is not asked again`, async (_, answer, unknown) => {
+	let failing: boolean = outage;
+	const { computer, phone, move, tick, asked, tracks } = await libraryMove([1, 2, 3, 4], (own) => [...own, own[1]!], (n) => {
+		if (n !== 2) return { artist_mbid: mbid(90) };
+		if (failing) { failing = false; return new Response(null, { status: 503 }); }
+		return answer();
+	});
+	await move(computer, phone);
+	await tick(90_000);
+	expect(phone.ids()).toEqual(tracks.map(({ id }) => id));
+	expect([1, 4].map((at) => phone.queue.snapshot.tracks[at]!.artistUnknown)).toEqual([unknown, unknown]);
+	expect(asked.filter((n) => n === 2)).toHaveLength(outage ? 2 : 1);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([mbid(1)]);
+});
+
 test('a lone paused device resumes its loaded song offline and halts when another took over on reconnect', async () => {
 	const { computer, phone, server, step, until } = owned();
 	// Only the computer stays signed in so it knows it is alone.
@@ -4744,4 +5113,301 @@ test('a device yielded to another device stays paused offline even after that de
 	await step(2_000);
 	await resuming;
 	expect(computer.playing()).toBe(false);
+});
+
+/** The computer, a phone and a tablet, with the music on `from` and a move of it from the computer's picker to the third one. */
+async function moveOut(from: 'here' | 'phone', fails: boolean) {
+	const rig = owned(1), { server, computer, phone, all, peer, until, step } = rig, tablet = all[2]!;
+	const [source, target] = from === 'here' ? [computer, phone] : [phone, tablet];
+	await playing(source, 0, 10);
+	await until(() => rig.computer.connect.others.length === 2 && (from === 'here' || computer.connect.remote?.device_id === phone.id));
+	if (fails) server.offline.add(target.id);
+	const wait = async (ms: number) => { for (let at = 0; at < ms; at += 50) await step(); };
+	return { ...rig, tablet, source, target, wait, move: () => void computer.connect.transferTo(peer(computer, target)),
+		on: () => [computer, phone, tablet].filter((device) => device.playing()).map((device) => device === computer ? 'computer' : device === phone ? 'phone' : 'tablet') };
+}
+
+for (const from of ['here', 'phone'] as const) for (const fails of [false, true]) for (const after of [50, 2_500]) {
+	test(`a row pressed here ${after} ms after a move from ${from} that ${fails ? 'fails' : 'works'} is what plays`, async () => {
+		const { computer, seen, watch, move, wait, on } = await moveOut(from, fails);
+		watch();
+		move();
+		await wait(after);
+		pick(computer, 21);
+		await wait(50_000);
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([['computer'], QUEUE[21]!.id, 0, false]);
+	});
+}
+
+test.each([['Next', false, 1], ['Next, then a pause', true, 1], ['a pause', true, 0]] as const)('%s pressed here during a move from here decides what plays when it fails', async (_, pauses, at) => {
+	const { computer, move, wait, on } = await moveOut('here', true);
+	move();
+	await wait(1_000);
+	expect(on()).toEqual([]);
+	if (at) computer.media.nextFromQueue();
+	if (pauses) computer.media.pauseCurrent();
+	await wait(40_000);
+	expect([on(), computer.ids()[0]]).toEqual([pauses ? [] : ['computer'], QUEUE[at]!.id]);
+});
+
+test.each([['Play', 'play', true, 0], ['Next', 'next', false, 1]] as const)('%s in the bar just before a move that fails counts: the phone plays on', async (_, press, paused, at) => {
+	const { computer, phone, move, wait, on } = await moveOut('phone', true);
+	if (paused) {
+		await computer.connect.control('pause');
+		await wait(3_000);
+		expect(on()).toEqual([]);
+	}
+	await computer.connect.control(press);
+	move();
+	await wait(45_000);
+	expect([on(), phone.ids()[0]]).toEqual([['phone'], QUEUE[at]!.id]);
+});
+
+/** Music that the phone plays comes here, and its songs take `readMs` to look up. */
+async function moveIn(way: 'Play here' | 'sent by the phone', readMs: number) {
+	const rig = await moveOut('phone', false), { server, computer, phone, peer, until, watch } = rig;
+	server.readMs = readMs;
+	watch();
+	if (way === 'Play here') void computer.connect.playHereFromRemote();
+	else void phone.connect.transferTo(peer(phone, computer));
+	await until(() => server.handoff?.delivered === true);
+	return rig;
+}
+
+for (const way of ['Play here', 'sent by the phone'] as const) {
+	for (const [readMs, after] of [[400, 100], [4_000, 2_500]] as const) test(`a row picked while moved music loads here keeps playing (${way}, after ${after} of ${readMs} ms)`, async () => {
+		const { computer, seen, wait, on } = await moveIn(way, readMs);
+		await wait(after);
+		pick(computer, 21);
+		await wait(150);
+		expect([computer.playing(), computer.ids()[0]]).toEqual([true, QUEUE[21]!.id]);
+		const starts = approvals(computer);
+		await wait(40_000);
+		expect([on(), computer.ids().slice(0, 5), approvals(computer), seen.both, computer.connect.moving]).toEqual([['computer'], QUEUE.slice(21).map(({ id }) => id), starts, 0, false]);
+	});
+
+	for (const works of [true, false]) test(`a row picked just before moved music has loaded here ${works ? 'plays, however slowly it starts' : 'leaves that music to play when it is refused'} (${way})`, async () => {
+		const { computer, seen, wait, on } = await moveIn(way, 400);
+		const grant = computer.fetchFn.getMockImplementation()!;
+		computer.fetchFn.mockImplementation(async (path, init) => {
+			if (String(path) !== '/v1/plays' || JSON.parse(String(init?.body)).track_id !== QUEUE[21]!.id) return grant(path, init);
+			await new Promise((done) => setTimeout(done, 3_000));
+			return works ? grant(path, init) : new Response(null, { status: 503 });
+		});
+		await wait(200);
+		pick(computer, 21);
+		await wait(40_000);
+		expect([on(), computer.ids()[0], seen.both]).toEqual([['computer'], QUEUE[works ? 21 : 0]!.id, 0]);
+	});
+
+	test(`of two rows picked while moved music loads here, the last one plays (${way})`, async () => {
+		const { computer, wait, on } = await moveIn(way, 1_000);
+		await wait(100);
+		pick(computer, 21);
+		await wait(300);
+		pick(computer, 9);
+		await wait(40_000);
+		expect([on(), computer.ids()[0]]).toEqual([['computer'], QUEUE[9]!.id]);
+	});
+
+	test(`moved music that loads slowly here plays when nothing is picked (${way})`, async () => {
+		const { computer, seen, wait, on } = await moveIn(way, 4_000);
+		await wait(40_000);
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([['computer'], QUEUE[0]!.id, 0, false]);
+	});
+}
+
+for (const latency of [0, 50, 200]) for (const [presses, plays] of [['nothing', true], ['Pause', false], ['Pause, Play', true], ['Pause, Play, Pause', false]] as const) for (const after of [50, 2_000]) {
+	test(`${presses} pressed here ${after} ms into a move from here decides whether the music goes on when the move fails (${latency} ms each way)`, async () => {
+		const { server, computer, move, wait, on } = await moveOut('here', true);
+		server.latencyMs = latency;
+		move();
+		await wait(after);
+		if (after < latency) expect(computer.playing()).toBe(true);
+		for (const press of presses.split(', ')) {
+			if (press === 'Pause') computer.media.pauseCurrent();
+			else if (press === 'Play') void computer.media.playCurrent();
+			await wait(200);
+		}
+		await wait(50_000);
+		expect(on()).toEqual(plays ? ['computer'] : []);
+	});
+}
+
+type Press = 'Pause' | 'Play' | 'a row';
+const PRESSES: Press[][] = [['Pause'], ['a row'], ['Pause', 'Play'], ['Play', 'Pause'], ['a row', 'Pause'], ['Pause', 'a row']];
+async function pressHere({ computer, wait }: Awaited<ReturnType<typeof moveOut>>, presses: readonly Press[]) {
+	for (const press of presses) {
+		if (press === 'a row') pick(computer, 21);
+		else if (press === 'Play') void computer.media.playCurrent();
+		else computer.media.pauseCurrent();
+		await wait(300);
+	}
+}
+
+for (const way of ['taken with Play here', 'sent by the phone'] as const) for (const slow of ['songs', 'approval'] as const) for (const presses of PRESSES) {
+	test(`music ${way}, ${presses.join(', then ')} pressed here while its ${slow} load: the last press decides`, async () => {
+		const rig = await moveOut('phone', false), { server, computer, phone, delay, peer, until, watch, wait, on, seen } = rig;
+		if (slow === 'songs') server.readMs = 2_000;
+		else delay.grantMs = 2_000;
+		if (way === 'sent by the phone') void phone.connect.transferTo(peer(phone, computer));
+		else void computer.connect.playHereFromRemote();
+		await until(() => server.handoff?.delivered === true);
+		await wait(100);
+		watch();
+		await pressHere(rig, presses);
+		// Longer than an unanswered handoff counts, so a device that made way has had time to come back.
+		await wait(45_000);
+		// A row that was paused before its approval came was never selected.
+		const row = presses.includes('a row') && (slow === 'songs' || presses.at(-1) === 'a row');
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([presses.at(-1) === 'Pause' ? [] : ['computer'], QUEUE[row ? 21 : 0]!.id, 0, false]);
+	});
+}
+
+for (const fails of [true, false]) for (const [when, latency, after] of [['before', 300, 50], ['after', 0, 1_000]] as const) for (const presses of PRESSES) {
+	test(`${presses.join(', then ')} pressed here ${when} the API has a move from here that ${fails ? 'fails' : 'works'}: the last press decides`, async () => {
+		const rig = await moveOut('here', fails), { server, computer, watch, move, wait, on, seen } = rig;
+		server.latencyMs = latency;
+		watch();
+		move();
+		await wait(after);
+		expect(computer.playing()).toBe(when === 'before');
+		await pressHere(rig, presses);
+		await wait(50_000);
+		const row = presses.includes('a row'), silent = presses.at(-1) === 'Pause';
+		// Play and Pause here say nothing about the other device. Only a row keeps the music here when the move works.
+		expect([on(), computer.ids()[0], seen.both, computer.connect.moving])
+			.toEqual([!fails && !row ? ['phone'] : silent ? [] : ['computer'], QUEUE[row ? 21 : 0]!.id, 0, false]);
+	});
+}
+
+for (const how of ['is refused', 'loses its reply', 'cannot start there'] as const) for (const sounds of [true, false]) for (const latency of [0, 200]) for (const presses of [[], ['Play'], ...PRESSES.slice(2, 4)] as Press[][]) {
+	test(`${presses.join(', then ') || 'nothing'} pressed here during a move of ${sounds ? 'playing' : 'paused'} music that ${how}: the last press decides (${latency} ms each way)`, async () => {
+		const rig = await moveOut('here', how !== 'is refused'), { server, computer, watch, move, wait, on, seen } = rig;
+		if (!sounds) computer.media.pauseCurrent();
+		await wait(4_000);
+		server.latencyMs = latency;
+		const handle = server.handle.bind(server);
+		let asked = 0;
+		server.handle = (device, path, ...rest) => {
+			if (device !== computer.id || !path.endsWith('/handoff') || path.includes(computer.id) || asked++) return handle(device, path, ...rest);
+			if (how === 'is refused') return Response.json({ code: 'unavailable', message: 'Unavailable', retryable: true }, { status: 503 });
+			const reply = handle(device, path, ...rest);
+			if (how === 'loses its reply') throw new TypeError('Failed to fetch');
+			return reply;
+		};
+		watch();
+		move();
+		await wait(50);
+		await pressHere(rig, presses);
+		await wait(50_000);
+		const plays = presses.length ? presses.at(-1) === 'Play' : sounds;
+		expect([asked, on(), computer.ids()[0], seen.both, computer.connect.moving]).toEqual([1, plays ? ['computer'] : [], QUEUE[0]!.id, 0, false]);
+	});
+}
+
+for (const move of ['Play here', 'a move from here that fails', 'a move from here that works'] as const) for (const latency of [0, 300]) for (const then of ['', 'Pause', 'another row', 'another row and Pause'] as const) {
+	test(`the queue is edited while a song picked in it during ${move} opens${then && `, then ${then}`}: the last press decides (${latency} ms each way)`, async () => {
+		const rig = await moveOut(move === 'Play here' ? 'phone' : 'here', move.endsWith('fails')), { server, computer, delay, until, watch, wait, on, seen } = rig;
+		const { player } = computer, tracks = () => player.queue.snapshot.tracks;
+		server.latencyMs = latency;
+		delay.grantMs = 3_000;
+		watch();
+		if (move === 'Play here') {
+			void computer.connect.playHereFromRemote();
+			await until(() => tracks().length > 8 && approvals(computer) > 0);
+		} else rig.move();
+		await wait(100);
+		const song = tracks()[5]!.id, other = tracks()[7]!.id, before = approvals(computer);
+		player.playQueued(5);
+		await until(() => approvals(computer) > before);
+		expect(player.moveQueuedTrack(6, 3)).toBe(true);
+		await wait(200);
+		const silent = then.endsWith('Pause');
+		if (then.startsWith('another row')) player.playQueued(7);
+		if (silent) computer.media.pauseCurrent();
+		await wait(60_000);
+		expect([on(), seen.both, computer.connect.moving]).toEqual([silent ? [] : ['computer'], 0, false]);
+		if (!silent) expect(currentTrack(player.queue.snapshot)?.id).toBe(then ? other : song);
+	});
+}
+
+for (const fails of [true, false]) for (const when of ['waits for its turn', 'opens'] as const) for (const shared of [true, false]) for (const [name, edit, at, song] of [
+	['it moves', (player) => player.moveQueuedTrack(5, 12), 12, 6],
+	['its other copy moves before it', (player) => player.moveQueuedTrack(9, 2), 6, 6],
+	['a newer row is picked and moves down', (player) => { player.playQueued(7); return player.moveQueuedTrack(9, 2); }, 8, 8],
+	['it is taken out', (player) => player.removeQueuedTrack(5), undefined, 7]
+] as [string, (player: ReturnType<typeof devices>['computer']['player']) => boolean, number | undefined, number][]) {
+	test(`a repeated song is picked during a move from here that ${fails ? 'fails' : 'works'}, and while it ${when}, ${name} (one object: ${shared})`, async () => {
+		const rig = await moveOut('here', fails), { server, computer, delay, until, watch, wait, on, seen } = rig, { player, queue } = computer;
+		const tracks = [...queue.snapshot.tracks];
+		tracks[9] = shared ? tracks[5]! : { ...tracks[5]! };
+		player.replaceQueue({ ...queue.snapshot, tracks });
+		server.latencyMs = 300;
+		// The answer to the first start comes long after the edit.
+		delay.grantMs = 3_000;
+		watch();
+		rig.move();
+		await wait(100);
+		const before = approvals(computer);
+		player.playQueued(5);
+		computer.connect.changed();
+		if (when === 'opens') await until(() => approvals(computer) > before);
+		else await wait(100);
+		const asked = computer.requests().length;
+		expect(approvals(computer) > before).toBe(when === 'opens');
+		expect(edit(player)).toBe(true);
+		computer.connect.changed();
+		await wait(60_000);
+		expect([currentTrack(queue.snapshot)?.id, seen.both, computer.connect.moving]).toEqual([edition(song), 0, false]);
+		if (at === undefined) expect(computer.requests().slice(asked).map(({ track_id }) => track_id)).not.toContain(edition(6));
+		else expect([on(), queue.snapshot.currentIndex]).toEqual([['computer'], at]);
+	});
+}
+
+test.each([['k', 1], ['k', 2], [' ', 1], [' ', 2]] as const)('the key "%s" pressed here %i times during a move that fails counts like the buttons', async (key, times) => {
+	const { server, computer, move, wait, on } = await moveOut('here', true);
+	server.latencyMs = 300;
+	move();
+	await wait(50);
+	for (let press = 0; press < times; press++) {
+		// The first press pauses the song that still plays, and the second one plays it.
+		const event = { key, target: { tagName: 'BODY' }, preventDefault() {} } as unknown as KeyboardEvent;
+		handleAppShortcut(event, Object.create(computer.player, { connect: { value: computer.connect } }) as AppPlayer, { isOpen: () => false, open() {} }, { querySelector: () => null, querySelectorAll: () => [] } as unknown as Document);
+		await wait(100);
+	}
+	await wait(50_000);
+	expect(on()).toEqual(times === 2 ? ['computer'] : []);
+});
+
+test.each(['Play here', 'a row'] as const)('Pause pressed while %s waits for the phone to stop leaves both silent, and Play then goes on here', async (what) => {
+	const rig = await moveOut('phone', false), { server, computer, phone, watch, wait, on, seen } = rig;
+	phone.media.audio!.currentTime = 40;
+	server.latencyMs = 300;
+	watch();
+	if (what === 'a row') pick(computer, 21);
+	else void computer.connect.playHereFromRemote();
+	await wait(300);
+	expect(on()).toEqual(['phone']);
+	await pressHere(rig, ['Pause']);
+	await wait(45_000);
+	expect([on(), computer.ids()[0]]).toEqual([[], QUEUE[what === 'a row' ? 21 : 0]!.id]);
+	void computer.media.playCurrent();
+	await wait(5_000);
+	expect([on(), computer.ids()[0], seen.both]).toEqual([['computer'], QUEUE[what === 'a row' ? 21 : 0]!.id, 0]);
+	const place = computer.media.audio!.currentTime;
+	if (what === 'a row') expect(place).toBeLessThan(6);
+	else expect(place).toBeGreaterThanOrEqual(40);
+});
+
+test('music that the phone sends here plays, although a Play of this device was paused just before', async () => {
+	const { server, computer, phone, peer, until, wait, on } = await moveOut('phone', false);
+	void computer.connect.playHereFromRemote();
+	await wait(50);
+	const own = server.handoff!.seq;
+	computer.media.pauseCurrent();
+	void phone.connect.transferTo(peer(phone, computer));
+	await until(() => server.handoff!.seq > own);
+	await wait(20_000);
+	expect([on(), computer.ids()[0]]).toEqual([['computer'], QUEUE[0]!.id]);
 });

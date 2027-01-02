@@ -166,6 +166,23 @@ history before renewing the start time. If the route can silently switch,
 the primary can be restored in place, or that proof is unavailable,
 keep admission closed. Never generate a new pin from the suspect target.
 
+### The API's coordinator login
+
+The API is the coordinator's publisher half. Its `MB_PLACEMENT_DB` login gets its
+rights on the mirror primary from
+[placement_coordinator_grants.sql](placement_coordinator_grants.sql) and loses them
+through [placement_coordinator_revert.sql](placement_coordinator_revert.sql). Keep
+it apart from the replay login. It can count claims, bind and retire them, hold the
+gate for a reference write and read the columns a publication rereads. It cannot
+install or open the gate, delete a row or change the catalogue. The file pins the
+primary the way `MB_PLACEMENT_AUTHORITY` pins `mirror`, so a standby, a copy or
+another start gets no grant. The pins are checked only when the file runs, and they
+do not say where the API's binding leads. After a restart or restore the gate's own
+rules decide whether it may open.
+`bash containers/mb-import/tests/test_placement_coordinator.sh` checks all of this
+on a disposable primary and standby. The [runbook](../../docs/ops.md#placement-coordinator-binding)
+has the order of steps and the check of the binding's own route.
+
 ### SQL coordinator fixtures
 
 Without the direct authority file the coordinator must supply both
@@ -1028,6 +1045,30 @@ Run `load` as the table owner (the migrator role, not the replay role) with `nnt
 To refresh, rerun both steps with a newer dump. Rollback is to stop running the
 loader and ship a forward migration dropping the table.
 
+The dormant compact layout reads this table and the next through the views
+`mb_pruned.mb_recording_credit` and `mb_pruned.mb_recording_display_title`. Each
+shows the row table under an overlay that `load` writes, so a recording that only
+the compact layout holds gets its rows too. While that layout is live, `load`
+writes the row tables too until replay applies the first packet there, so an undo
+before that loses nothing. From then on it leaves them alone. After an undo they
+take the overlay when replay brings them to its checkpoint, so keep `mb_pruned`
+until then. An undo does not wait for a running `load`. Replay does, so what the
+load was writing reaches the row tables too. Compact API reads use the overlays.
+`compact-retire` refuses with `compact_retire_requires_dependent_migrations`
+while the row layout remains. Keep it for undo until the search views, remaining
+row readers and foreign keys have been migrated.
+`mb_search_track` stops changing at the switch, so while the compact layout is
+live add what was replayed since to the keep list:
+
+```
+psql -Atc 'SELECT mbid FROM mb_search_track UNION SELECT mbid FROM mb_pruned.delta_recording WHERE NOT deleted ORDER BY mbid' > keep.txt
+```
+
+These writes lock the checkpoint rows, and the views and the hand-back run as the
+login that built them, so `compact-build` refuses with `compact_recording_rights_missing`,
+before it changes anything, unless `migrator` has `TRIGGER` and `UPDATE` on
+`mb_cc0_refresh_state` and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on both tables.
+
 ## Display titles (0088)
 
 0088 adds `mb_recording_display_title`: the alias that replaces a recording
@@ -1056,6 +1097,7 @@ TSV; it refuses an empty TSV. Credentials come from the `PG*` environment, as
 for 0086. To refresh, rerun both steps with a newer dump and `load --prune`, so a
 recording MusicBrainz has since retitled does not keep its old alias. Rollback
 is to stop running the loader and ship a forward migration dropping the table.
+The compact layout shows it as in [0086](#credited-artists-0086).
 
 ## Release barcodes (0091)
 
@@ -1074,16 +1116,42 @@ python3 release_barcode_load.py load barcodes.tsv
 
 `extract` streams the `release` table out of the archive (or an extracted
 directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
-upserts it through `psql` in 20000-row chunks, one transaction each, skipping
-releases absent from `mb_release`, so rerunning is safe. Credentials come from
-the `PG*` environment, as for the other loaders; run it as the table owner. A
-barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
-rerun both steps with a newer dump. Rollback is to stop running the loader and
-ship a forward migration dropping the table.
+upserts it through `psql` in 500-row chunks, one transaction each, skipping
+releases the mirror lacks, so rerunning is safe. Credentials come from
+the `PG*` environment, as for the other loaders; run it with write access to the barcode table. A barcode
+MusicBrainz later removes stays until the table is rebuilt. To refresh, rerun
+both steps with a newer dump. Rollback is to stop running the loader and ship a
+forward migration dropping the table.
 
-## Release disambiguations (0113)
+The dormant compact layout shows the same barcodes in `mb_pruned.mb_release_barcode`.
+It keeps no copy, because one would not fit the size cap. The row table stays the
+base, and `mb_pruned.delta_release_barcode` holds only what that table cannot: the
+barcodes of releases that replay added while the layout was live, and a mark for
+each release it removed. `load` always writes the rows, and the overlay as well where
+there is one, so the overlay grows with replay and not with the size of a load. A
+packed release cannot be the target of a foreign key, so triggers refuse a barcode
+without its release and remove it with its release. Releases that replay adds or
+brings back have no barcode until the next `load`. After an undo, the rows take back
+the barcodes they lack when replay brings them to the compact layout's checkpoint,
+so keep `mb_pruned` until then. A `load` run before the rows catch up misses newer
+releases, so run it again afterwards.
 
-0113 adds the nullable `mb_release.disambiguation`: what MusicBrainz calls a
+Before cutover or after undo, a login without packed write access can reload the
+public table alone. While compact is live, a failure to write the overlay rolls
+back the whole chunk. A loader that can write both layouts needs `UPDATE` on the
+checkpoints it locks.
+
+The login that builds the compact layout owns that view and hands the barcodes
+back. Beside the rights in [0086](#credited-artists-0086), it needs `SELECT`,
+`INSERT` and `UPDATE` on `mb_release_barcode`. The build takes a
+`SHARE` lock on that table. Without them `compact-build` refuses
+with `compact_barcode_rights_missing`, before it changes anything.
+The row barcodes must outlive the other row tables, so `compact-retire` does not
+drop them. Their foreign key to `mb_release` refuses it until that key is dropped.
+
+## Release disambiguations (0114)
+
+0114 adds the nullable `mb_release.disambiguation`: what MusicBrainz calls a
 release to tell it from the album's other editions, such as "clean". The album
 page and the request search show it beside the title, so a listener can tell
 two editions with the same title, year and songs apart. The mirror's import and
@@ -1103,13 +1171,13 @@ rerun with a newer dump also removes stale names. It refuses an empty file.
 Album pages are cached under the mirror checkpoint, so a loaded name shows there
 after the next replay moves it, or within the hour a cached page lives.
 Credentials come from the `PG*` environment; run it as the table owner.
-Readers use `to_jsonb(r) ->> 'disambiguation'`, so they work before 0113 and
+Readers use `to_jsonb(r) ->> 'disambiguation'`, so they work before 0114 and
 after a rollback. Rollback is `UPDATE public.mb_release SET disambiguation =
 NULL`, or a forward migration dropping the column.
 
-## Release group title prefix (0114)
+## Release group title prefix (0115)
 
-0114 adds `mb_release_group_title_prefix_idx` on the first 200 characters of
+0115 adds `mb_release_group_title_prefix_idx` on the first 200 characters of
 each release group's title, lowercased. `mb_search_album` (0077) keeps only
 groups with two or more releases, so an album of one release had no search
 result. Album search and typeahead now also read the first 300 groups whose
@@ -1120,9 +1188,9 @@ reads. It needs no grant, job change or refresh. Rollback: deploy the API from
 before this change first, then a forward migration drops the index. An API
 that expects the index without it scans every release group on each search.
 
-## Artist and title indexes (0115)
+## Artist and title indexes (0116)
 
-0115 adds `mb_artist_name_prefix_idx` on the first 200 characters of each
+0116 adds `mb_artist_name_prefix_idx` on the first 200 characters of each
 artist's name, lowercased, with the artist's id, and
 `mb_release_group_artist_title_idx` on each release group's artist and the
 first 200 characters of its title, lowercased. Album search reads them to find
@@ -1135,12 +1203,12 @@ Rollback: deploy the API from before this change first, then a forward
 migration drops the indexes. An API that expects them without them scans
 mb_artist and mb_release_group on each search of several words.
 
-## Album pair view (0116)
+## Album pair view (0117)
 
-0116 creates `mb_search_album_pair`: each album of one release whose exact
+0117 creates `mb_search_album_pair`: each album of one release whose exact
 title more than 20 release groups share and whose artist's exact name more than
 20 artists share, keyed by both, lowercased to 200 characters. Those are the
-albums 0115's two bounded reads can both miss, so album search reads this view
+albums 0116's two bounded reads can both miss, so album search reads this view
 for them with one index range. Unlike 0077's views it is created `WITH DATA`,
 because search reads it from the first deploy; on a synthetic mirror of 3.6M
 release groups and 2M artists it held 287k rows (32 MB) and built in 4 to 8 s,
@@ -1409,6 +1477,36 @@ Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
 `host` and separate `migrator` and `replay` objects with `user` and `password`.
 A title release also needs its `volume_identity`, a digest that names the PlanetScale volume
 ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)); without it only title releases refuse.
+`compact-activate` also needs `api_reader`, the role that `SELECT current_user` returns on the API's own mirror
+connection, which can differ from its connection username. Take it from that connection: activation cannot tell
+another working reader from the API's. Before changing anything, it refuses when no name is set
+(`compact_api_reader_missing`), when that role is not a login that reads all ten source tables and can change nothing
+(`compact_api_reader_not_scoped`), or when the `migrator` login may not `SET ROLE` to it
+(`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
+the API's packed reads as that role, including title confirmation. Readers can select the packed checkpoint
+while the build artifact stays private. The proof also compares a credited artist and a display title with the row tables. If one
+fails, activation reports `psql_failed` and commits neither.
+
+Before writing a new packed copy, `compact-build` checks the current database size against the 50 GiB limit,
+allowing the packed relation budget once for the copy and once for temporary files (`insufficient_disk_headroom`).
+Finish the ordinary link backfill before building. Activation requires the replay job’s full link set
+(`compact_link_backfill_required`). Backfilling links or publishing or clearing edition titles after a build can
+change the copied rows at the same sequence. A title recheck can also change confirmation without advancing replay.
+Both layouts must match the build’s sequence, schema sequence, snapshot digest, title confirmation and revision.
+On `compact_build_artifact_mismatch`, confirm the copy is inactive,
+drop the inactive `mb_pruned` schema and build again. After `titles-clear`, a fresh build verifies the row mirror
+has no titles before upgrading the format 2 store for untitled replay. If that check fails, finish the clear first.
+
+When both layouts still match the source checkpoint, `titles-clear` withdraws titles from the row table, packed
+pages and replay overlay in one transaction. This invalidates the active build. Keep replay paused, use
+`compact-undo` to return to the row layout, then rebuild before activating again.
+
+`compact-activate` compares every row of `mb_pruned.delta_release_barcode` with the row table. A barcode that is hidden,
+different or without a row refuses the switch with `compact_barcode_entry_missing` before the host changes, and the
+transaction that sets the marker asks again. The overlay is empty after a first `compact-build`, and after an earlier
+switch it may be large. A comparison that does not finish in 20 seconds refuses with `psql_failed`. A barcode load mends a
+hidden or different barcode. For one without a row, or an overlay too large to compare, drop `mb_pruned` and run
+`compact-build` again. After an undo, wait until the rows have caught up, or what only the packed copy holds is lost.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
@@ -1495,7 +1593,7 @@ with no default, so applying 0105 neither rewrites nor scans `mb_track`, and
 applying it again changes nothing.
 
 Apply all pending mirror migrations through the protected mirror modes before
-installing this job. 0120 adds `revision` and `titles_sequence` to the checkpoint.
+installing this job. 0121 adds `revision` and `titles_sequence` to the checkpoint.
 The latter starts NULL even for a store that already says `published`. For
 such a pair, stop replay and [check the pair](#live-data-feed-replay),
 including checkpoint equality and projected links. Skip the export and run `plan`. Follow the
@@ -1676,7 +1774,7 @@ the store holds a packet the mirror lacks (`checkpoints_differ`), because the
 previous code would publish it, titles included. A retry keeps the first backup
 and finishes the step. Verify the mirror holds no titles and
 `titles_sequence` is NULL before reverting the replay job alone. Keep the
-current release command, grants, receipts, schema and pins through 0120.
+current release command, grants, receipts, schema and pins through 0121.
 The previous writer cannot maintain confirmation. Leave titles off while
 it runs.
 

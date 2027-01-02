@@ -59,7 +59,7 @@ const bareTracks = ['Slow Water', 'Pier Lights', 'Salt', 'Fog Signal', 'Low Bell
 }));
 
 const strip = <T extends { image?: string }>({ image: _image, ...row }: T) => row;
-const binding = `${'a'.repeat(42)}A`;
+export const catalogueSessionBinding = `${'a'.repeat(42)}A`;
 
 /** Mocks the catalogue routes, their art and the track-request calls behind the Request button. */
 export async function installCatalogueMocks(page: Page): Promise<void> {
@@ -133,11 +133,11 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 			const { available, ...member } = tracks.find((row) => row.mbid === parts[3]) ?? { available: false };
 			return available ? json(route, member) : json(route, { error: 'not found' }, 404);
 		}
-		if (pathname === '/v1/me/likes/session') return json(route, { session_binding: binding });
+		if (pathname === '/v1/me/likes/session') return json(route, { session_binding: catalogueSessionBinding });
 		if (pathname === '/v1/me/track-requests') {
-			return json(route, { eligible: true, quota: { limit: 5, used: 1, remaining: 4, resets_at: 1893456000 }, requests: [], session_binding: binding });
+			return json(route, { eligible: true, quota: { limit: 5, used: 1, remaining: 4, resets_at: 1893456000 }, requests: [], session_binding: catalogueSessionBinding });
 		}
-		const body = request.postDataJSON() as { kind: string; mbid: string };
-		return json(route, { id: 'req1', outcome: 'created', kind: body.kind, mbid: body.mbid, title: 'Requested item', artist_name: null }, 201);
+		const body = request.postDataJSON() as { kind: string; mbid: string; release_mbid?: string; place?: { medium_no: number; track_no: number } };
+		return json(route, { id: 'req1', outcome: 'created', kind: body.kind, mbid: body.mbid, release_mbid: body.release_mbid ?? null, place: body.place ?? null, title: 'Requested item', artist_name: null }, 201);
 	});
 }
