@@ -94,7 +94,7 @@ pub mod plan_streams;
 pub mod play_counts;
 pub mod play_grant;
 pub mod playback;
-pub mod playlist_import_preview;
+pub mod playlist_import;
 pub mod popular_feed_history;
 pub mod popular_feed_queue;
 pub mod popular_feed_run;

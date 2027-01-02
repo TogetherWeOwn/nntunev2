@@ -13,12 +13,17 @@
 	import { saved } from '#lib/library/saved.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { FILTER_LABELS, groupLibrary, playlistItem, type LibraryItem, type LibraryKind } from '#lib/shell/library-sidebar.js';
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { listener } from '#lib/listener/index.svelte.js';
 	import { untrack } from 'svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 
+	// The import view loads only when asked for, so it adds no route and nothing to the first load.
+	const importing = $derived(page.url.searchParams.has('import'));
 	const filters: { id: LibraryKind | 'all'; label: string }[] = [{ id: 'all', label: 'All' }, ...Object.entries(FILTER_LABELS).map(([id, label]) => ({ id: id as LibraryKind, label }))];
 	const hrefs: Record<LibraryKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
 	const kindLabel: Record<LibraryKind, string> = { album: 'Album', artist: 'Artist', playlist: 'Playlist' };
@@ -74,7 +79,8 @@
 		menu = {
 			...menuAt(invoker, 'Create', [
 				{ label: 'Create a new playlist', run: () => void createPlaylistAndOpen(undefined, owner) },
-				{ label: 'Create a playlist folder', run: () => void createFolder(owner) }
+				{ label: 'Create a playlist folder', run: () => void createFolder(owner) },
+				{ label: 'Import a playlist', run: () => void goto('/library?import') }
 			]),
 			owner
 		};
@@ -85,8 +91,11 @@
 	};
 </script>
 
-<svelte:head><title>{data.unresolvedAlbum ? 'Album' : 'Your Library'} — NNTune</title></svelte:head>
+<svelte:head><title>{data.unresolvedAlbum ? 'Album' : importing ? 'Import a playlist' : 'Your Library'} — NNTune</title></svelte:head>
 
+{#if importing}
+	{#await import('#lib/library/ImportPlaylist.svelte') then { default: ImportPlaylist }}<ImportPlaylist />{/await}
+{:else}
 <main class="nt-workbench-page nt-signed-page library" id="main-content">
 	{#if data.unresolvedAlbum}
 		<h1 class="nt-workbench-title">We couldn’t find that album</h1>
@@ -96,6 +105,7 @@
 	{/if}
 </main>
 {#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
+{/if}
 
 {#snippet savedLibrary()}
 	<div class="top">

@@ -99,7 +99,7 @@ UNPLANNED = (
      """
      catalogue_charts.rs:60f7770d handlers.rs:c8b98ad2 handlers.rs:086d9c6e magic_redemption.rs:3b01c039
      private_browser_receipt.rs:12cd8ad7 request_fulfilment/mirror.rs:abd36f24
-     request_fulfilment/mirror.rs:3e2ac80f request_fulfilment/mirror.rs:0f77b136
+     request_fulfilment/mirror.rs:3e2ac80f request_fulfilment/mirror.rs:84ef4e85
      request_fulfilment/mirror.rs:d74ff6a4 request_fulfilment/postgres.rs:a50943f0
      request_fulfilment/postgres.rs:12ba4ce8 request_fulfilment/postgres.rs:23669f63
      request_fulfilment/postgres.rs:5b59c8b0 session_retry_store.rs:8ec9de05 worker_entry.rs:1c037eec
@@ -220,7 +220,8 @@ TEST_ITEM = re.compile(r"cfg\((?:all\()?test\b|(?:tokio::)?test$|(?:tokio::)?tes
 
 def unescape(text):
     text = re.sub(r"\\\n\s*", "", text)
-    return re.sub(r"\\(.)", lambda match: {"n": "\n", "t": "\t"}.get(match[1], match[1]), text)
+    return re.sub(r"\\(?:u\{(\w+)\}|(.))", lambda match: chr(int(match[1], 16)) if match[1] else
+                  {"n": "\n", "t": "\t"}.get(match[2], match[2]), text)
 
 
 Token = tuple[int, str, str | None]
@@ -384,7 +385,7 @@ def statements(kept: Callable[[str], object] = STATEMENT.match) -> Iterator[tupl
                 yield path.relative_to(SRC).as_posix(), line, sql.replace("{{}}", "{}")
 
 
-def psql(url, *args, script=None):
+def psql(url: str, *args: str, script: str | None = None) -> str:
     return subprocess.run(
         ["psql", url, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", *args], input=script, text=True,
         check=True, stdout=subprocess.PIPE, env=os.environ | {"PGOPTIONS": "-c client_min_messages=warning"},

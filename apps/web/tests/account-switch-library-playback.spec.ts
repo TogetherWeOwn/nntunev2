@@ -333,3 +333,32 @@ test('an open playlist and its unsaved details stay when another tab of the same
 	await expect(name).toHaveValue('Not saved yet');
 	await expect(main(page)).toContainText('A Picks 1');
 });
+
+test('Pause survives reopening a playlist while its confirmed edition loads', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const release_mbid = 'aaaaaaaa-0005-4000-8000-000000000001';
+	const tracks = songs('A', 'Picks').map((song, i) => ({ ...song, release_mbid, release: 'A Album', medium_no: 1, track_no: i + 1 }));
+	const entries = tracks.map(({ mbid, medium_no, track_no }) => ({ id: mbid, track_mbid: mbid, release_mbid, place: { medium_no, track_no } }));
+	await context.route(url => url.pathname === '/v1/me/playlists/A-picks', route => route.fulfill({ json: { ...playlist('A'), entries, track_mbids: entries.map(entry => entry.id) } }));
+	const album = { mbid: release_mbid, release_mbid, title: 'A Album', type: 'Album', year: 2025, artist: 'A Band', artist_mbid: null, art_url: null };
+	const url = `**/v1/release-groups/${release_mbid}`;
+	await context.route(url, route => route.fulfill({ json: { album, tracks, versions: [] } }));
+	await signIn(page, origin, 'A');
+	await open(page, 'A', 'playlist');
+	await play(page, 'A', 'playlist');
+	await expect(button(page, 'Pause')).toBeVisible();
+	await open(page, 'A', 'Recently played');
+	const gate = Promise.withResolvers<void>();
+	await context.route(url, async route => { await gate.promise; await route.fallback(); });
+	try {
+		const pending = page.waitForRequest(url);
+		await follow(page, path('A', 'playlist'));
+		await pending;
+		await expect(button(page, 'Pause')).toBeVisible();
+		await press(page, 'Pause');
+		await expect(button(page, 'Play A Picks')).toBeDisabled();
+	} finally {
+		gate.resolve();
+	}
+	await expect(button(page, 'Play A Picks')).toBeEnabled();
+});

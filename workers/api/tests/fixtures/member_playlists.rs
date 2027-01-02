@@ -53,6 +53,17 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
     // Malformed input never reaches the store; a well-formed one does (the fake has none: 503).
     let list = format!("/v1/me/playlists/{ID}");
     let duplicate = format!("{list}/duplicate");
+    let import = |rows: &str| format!(r#"{{"source":"{}","preview":"invalid","name":"Mix","rows":{rows}}}"#, "a".repeat(64));
+    let (empty_import, bare_song) = (import("[]"), import(&format!(r#"[{{"track_mbid":"{MBID}"}}]"#)));
+    let unpreviewed = import(&format!(r#"[{{"track_mbid":"{MBID}","release_mbid":"{MBID}"}}]"#));
+    assert_eq!(me("POST", "/v1/me/playlists/import/confirm", Some(&unpreviewed)), 412);
+    let place = |at: &str| format!(r#"{{"track_mbid":"{MBID}","release_mbid":"{MBID}"{at}}}"#);
+    let (no_place, bad_place, unseen, a_place) = (
+        place(r#","seen":null"#),
+        place(r#","seen":null,"place":{"medium_no":1,"track_no":-1}"#),
+        place(r#","place":{"medium_no":1,"track_no":3}"#),
+        place(r#","seen":null,"place":{"medium_no":1,"track_no":3}"#),
+    );
     let (tracks, order, cover, track) = (
         format!("{list}/tracks"),
         format!("{list}/tracks/order"),
@@ -76,6 +87,15 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         ("PUT", order.as_str(), r#"{"track_mbids":["x"]}"#),
         ("PUT", from_nothing.as_str(), r#"{"track_mbids":[]}"#),
         ("PUT", cover.as_str(), "not a jpeg"),
+        ("POST", "/v1/me/playlists/import/preview", r#"{"source":"x","rows":[]}"#),
+        ("POST", "/v1/me/playlists/import/confirm", empty_import.as_str()),
+        // A song needs its release; a recording alone is not a confirmed edition.
+        ("POST", "/v1/me/playlists/import/confirm", bare_song.as_str()),
+        // Choosing a row's place names the row's song, its release and a whole place.
+        ("PUT", track.as_str(), no_place.as_str()),
+        ("PUT", track.as_str(), bad_place.as_str()),
+        // It also names the place it replaces, null for none, so a stale page cannot overwrite a choice.
+        ("PUT", track.as_str(), unseen.as_str()),
     ] {
         assert_eq!(me(method, path, Some(body)), 422, "{method} {path} {body}");
     }
@@ -89,6 +109,7 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         ("POST", duplicate.as_str(), ""),
         ("DELETE", track.as_str(), ""),
         ("PUT", from.as_str(), r#"{"track_mbids":[]}"#),
+        ("PUT", track.as_str(), a_place.as_str()),
     ] {
         assert_eq!(me(method, path, Some(body)), 503, "{method} {path}");
     }

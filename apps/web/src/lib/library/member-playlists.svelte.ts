@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	EditionRejected, pendingPlaylistClient, type PlaylistClient, type NewSong, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
+	type PlaylistEntry, type Place, type ImportRow, EditionRejected, pendingPlaylistClient, type PlaylistClient, type NewSong, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import {
 	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
@@ -231,8 +231,10 @@ type Check = {
 /** What the list and a read of one playlist both say. `folder_id` is left out, because either can still name a folder that is being deleted. */
 const COMPARED = ['name', 'description', 'is_public', 'track_count', 'cover_url'] as const;
 
-const cleanName = (name: string) => name.trim().slice(0, MAX_PLAYLIST_NAME);
+/** Counts characters as the API does, so an emoji at the limit is kept or dropped whole. */
+export const cleanName = (name: string) => [...name.trim()].slice(0, MAX_PLAYLIST_NAME).join('');
 const now = () => Math.floor(Date.now() / 1000);
+const song = (mbid: string): PlaylistEntry => ({ id: mbid, track_mbid: mbid, release_mbid: null, title: null, artist: null, album: null });
 const missing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
 /** How soon the list is read again while a change of visibility can still land, and at most how much later than the last time. */
 const RECHECK_MS = 15_000, MAX_RECHECK_MS = 300_000;
@@ -307,17 +309,25 @@ function makeWireFetch(
 		});
 	};
 }
+const entryOf = ({ track_mbid, release_mbid, place }: NewSong): PlaylistEntry => ({ ...song(track_mbid), release_mbid: release_mbid ?? null, place });
+const recordings = (entries: readonly PlaylistEntry[]) => [...new Set(entries.flatMap(({ track_mbid }) => (track_mbid ? [track_mbid] : [])))];
 
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
 	let folders = $state.raw<PlaylistFolder[]>([]);
+	let entries = $state.raw<ReadonlyMap<string, readonly PlaylistEntry[]>>(new Map());
+	const setEntries = (id: string, list: readonly PlaylistEntry[]) => (entries = new Map(entries).set(id, list));
 	let phase = $state.raw<Exclude<PlaylistLibraryState, { kind: 'loaded' }> | { kind: 'loaded' }>({ kind: 'idle' });
 	let readOnly = false;
 	let tracks = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
-	const setTracks = (id: string, order: readonly string[]) => (tracks = new Map(tracks).set(id, order));
+	const setTracks = (id: string, order: readonly string[]) => {
+		const old = new Map(entries.get(id)?.map((row) => [row.id, row]));
+		setEntries(id, order.map((key) => old.get(key) ?? song(key)));
+		tracks = new Map(tracks).set(id, order);
+	};
 	/** Per playlist: the order the server last said it has, with the edits it has confirmed since. None once an edit got no answer, because it can still have been saved. */
 	const confirmed = new Map<string, readonly string[]>();
-	const dropTracks = (id: string) => (tracks = new Map([...tracks].filter(([key]) => key !== id)));
+	const dropTracks = (id: string) => { tracks = new Map([...tracks].filter(([key]) => key !== id)); entries = new Map([...entries].filter(([key]) => key !== id)); };
 	let epoch = 0;
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
@@ -487,6 +497,7 @@ function createMemberPlaylists() {
 		confirmed.clear();
 		enhancements.clear();
 		saveEnhancements();
+		entries = new Map();
 		playlistDialogs.close();
 		clearToasts();
 		if (restart) queueMicrotask(() => void load());
@@ -724,7 +735,7 @@ function createMemberPlaylists() {
 	async function reconcile(at: number, found: PlaylistDetail, since: number, alone: boolean) {
 		const { id, daylist } = found, take = (playlist: PlaylistDetail | null) => {
 			learn(id, playlist);
-			if (playlist && tracks.has(id)) learnSongs(id, playlist.track_mbids);
+			if (playlist && tracks.has(id)) { learnSongs(id, playlist.entries.map(row => row.id)); setEntries(id, playlist.entries); }
 		};
 		if (alone && (told.get(id) ?? 0) <= since && listed <= since && !toldOf(daylist, since)) return take(found);
 		// Until then, it is not certain who can open it.
@@ -1150,8 +1161,9 @@ function createMemberPlaylists() {
 		answered: () => pendingWrites > 0 && edits ? (async () => { for (let last; last !== edits;) await (last = edits); })() : undefined,
 		writeFailures: () => writeFailureEpoch,
 		writeRejections: () => writeRejections,
-		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
-		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
+		entriesOf: (id: string): readonly PlaylistEntry[] | undefined => entries.get(id),
+		tracksOf: (id: string): readonly string[] | undefined => { const list = entries.get(id); return list && recordings(list); },
+		holds: (id: string, mbid: RecordingId) => entries.get(id)?.some((entry) => entry.track_mbid === mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
 			const api = await client(), at = epoch;
@@ -1161,7 +1173,8 @@ function createMemberPlaylists() {
 			learn(id, playlist);
 			if (playlist) {
 				void captureSessionBinding();
-				learnSongs(id, playlist.track_mbids);
+				learnSongs(id, playlist.entries.map(row => row.id));
+				setEntries(id, playlist.entries);
 				if (await settleAccess([id], (by) => api.isSignInOver(by)) && at === epoch) return this.read(id, signal);
 				return { own: true, playlist };
 			}
@@ -1193,6 +1206,7 @@ function createMemberPlaylists() {
 				const row = slot && toldOf(slot, since) ? await settleSlot(made, slot, at) : take(made, slot);
 				if (!row || !current(at)) return;
 				if (!slot) setTracks(row.id, track_mbids);
+				if (!slot) setEntries(row.id, songs.map(entryOf));
 				done?.(row);
 				return row;
 			} catch (cause) {
@@ -1345,7 +1359,8 @@ function createMemberPlaylists() {
 				return false;
 			}
 			const message = 'We couldn’t add that song.', have = tracks.get(id);
-			const unseen = have ? mbids.filter((mbid) => !have.includes(mbid)) : mbids;
+			const held = new Set(entries.get(id)?.map((row) => row.track_mbid));
+			const unseen = have ? mbids.filter((mbid) => !held.has(mbid)) : mbids;
 			if (!have || unseen.length === mbids.length) {
 				return change(message, () => {
 					if (have) {
@@ -1369,18 +1384,19 @@ function createMemberPlaylists() {
 				const run = write(async (api) => {
 					const since = replies, found = await api.readPlaylist(id);
 					if (!current(at) && !signOutHold?.resumingEpochs.get(at)) return;
-					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
-					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
+					const fresh = mbids.filter((mbid) => !found.entries.some(e => e.track_mbid === mbid));
+					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.entries.length }, since };
 					sent = true;
 					await sendTracks(id, () => api.addPlaylistTracks(id, subset(fresh)), (order) => [...new Set([...order, ...fresh])]);
 					const track_mbids = [...found.track_mbids, ...fresh];
-					return { added: true, playlist: { ...found, track_mbids, track_count: track_mbids.length }, since };
+					const entries = [...found.entries, ...fresh.map(key => entryOf(songs.find(s => s.track_mbid === key)!))];
+					return { added: true, playlist: { ...found, entries, track_mbids, track_count: entries.length }, since };
 				}, id);
 				const mine = lanes.get(id);
 				const result = await run;
 				if (!current(at) || !result) return false;
 				const alone = lanes.get(id) === mine && !waiting.some((ask) => ask.id === id);
-				if (alone || result.playlist.track_mbids.join() !== [...have, ...unseen].join()) {
+				if (alone || result.playlist.entries.map((row) => row.id).join() !== [...have, ...unseen].join()) {
 					void reconcile(at, result.playlist, result.since, alone);
 				}
 				if (!result.added) {
@@ -1451,7 +1467,16 @@ function createMemberPlaylists() {
 			}
 		},
 
-		removeTrack(id: string, mbid: RecordingId) {
+		/** Chooses which of its release's places a row plays, for a song the release lists more than once. */
+		placeTrack(id: string, entry: string, place: Place) {
+			const have = entries.get(id), row = have?.find((item) => item.id === entry);
+			if (!have || !row?.track_mbid || !row.release_mbid) return Promise.resolve(false);
+			const song = { track_mbid: row.track_mbid, release_mbid: row.release_mbid, seen: row.place ?? null, place };
+			return change('We couldn’t save that choice.', () => setEntries(id, have.map((item) => (item === row ? { ...row, place } : item))),
+				(api) => api.placePlaylistTrack(id, entry, song), id);
+		},
+
+		removeTrack(id: string, mbid: string) {
 			const at = epoch, have = tracks.get(id), without = (order: readonly string[]) => order.filter((entry) => entry !== mbid);
 			let before: readonly string[] | undefined;
 			return change('We couldn’t remove that song.', () => {
@@ -1463,7 +1488,7 @@ function createMemberPlaylists() {
 			}, id, undefined, {
 				check: {
 					saved(found) {
-						if (!found || found.track_mbids.includes(mbid)) return false;
+						if (!found || found.entries.some(row => row.id === mbid)) return false;
 						// A move that is queued now was made from this order, so the server has to refuse it if another device has saved a newer one.
 						if (before && current(at)) confirmed.set(id, without(before));
 						return true;
@@ -1471,6 +1496,19 @@ function createMemberPlaylists() {
 					unsure: 'We couldn’t check whether that song was removed.'
 				}
 			});
+		},
+
+		/** Makes the playlist from a file, or finds the one this file already made. `api` belongs to the account that saw the preview. */
+		async importExport(source: string, name: string, rows: readonly ImportRow[], api: PlaylistClient, receipt: string): Promise<{ id: string; created: boolean } | undefined> {
+			const at = epoch;
+			try {
+				const made = await write(() => api.confirmImport(source, cleanName(name) || 'Imported playlist', rows, receipt));
+				if (!current(at)) return;
+				await refresh();
+				return current(at) ? made : undefined;
+			} catch (cause) {
+				await recover(at, cause, 'We couldn’t import that playlist.');
+			}
 		},
 
 		reorderTracks(id: string, order: readonly string[], from?: readonly string[]) {

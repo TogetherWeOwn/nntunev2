@@ -77,18 +77,18 @@ pub(super) fn isrc_sql() -> String {
 // Rust and Postgres `lower` disagree on these characters (U+0130 lowers to `i` plus
 // U+0307), so they are translated before lowering.
 macro_rules! title_key_sql {
-    ($col:literal) => {
+    ($column:literal) => {
         concat!(
             "regexp_replace(lower(translate(",
-            $col,
+            $column,
             ", '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')"
         )
     };
 }
-use title_key_sql;
+pub(crate) use title_key_sql;
 const TITLE_KEY: &str = title_key_sql!("{}");
 
-pub(crate) fn title_key(column: &str) -> String {
+fn title_key(column: &str) -> String {
     TITLE_KEY.replace("{}", column)
 }
 

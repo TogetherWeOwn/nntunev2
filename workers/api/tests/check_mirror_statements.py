@@ -131,7 +131,7 @@ def answers(url, queries, last=""):
     """The first column each query returns and its error, one of them None."""
     script = [ANSWER, "SET jit = off;", "SET default_transaction_read_only = on;"]
     script += [f"SELECT pg_temp.answer($sql_{n}${sql}$sql_{n}$);" for n, sql in enumerate(queries)]
-    return [json.loads(line) for line in login.psql(url, script="\n".join([*script, last])).splitlines()]
+    return [json.loads(line) for line in login.psql(url, script="\n".join([*script, last])).rstrip("\n").split("\n")]
 
 
 def parameter_types(url, statements):

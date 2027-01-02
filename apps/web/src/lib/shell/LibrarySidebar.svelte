@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { mount, onMount, unmount, untrack } from 'svelte';
-	import { afterNavigate } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Icon from '../design/Icon.svelte';
@@ -219,6 +219,7 @@
 				<div class="menu" role="menu" aria-label="Create">
 					<button type="button" role="menuitem" onclick={() => { const origin = createMenuOwner; closeMenu(); void createPlaylistAndOpen(undefined, origin); }}><Icon name="list-music" size={16} /> Create a new playlist</button>
 					<button type="button" role="menuitem" onclick={() => { const origin = createMenuOwner; closeMenu(); void createFolder(origin); }}><Icon name="folder" size={16} /> Create a playlist folder</button>
+					<button type="button" role="menuitem" onclick={() => { closeMenu(); void goto('/library?import'); }}><Icon name="upload" size={16} /> Import a playlist</button>
 				</div>
 			{/if}
 		</div>

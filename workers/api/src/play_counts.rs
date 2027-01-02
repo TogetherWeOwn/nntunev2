@@ -95,7 +95,7 @@ const HISTORY_SQL: &str = concat!(
          AND x.kind = 'track' AND x.target_id IN (ev.track_id, t.mbid::text)) \
      AND NOT EXISTS (SELECT 1 FROM public.taste_exclusions x \
          JOIN public.member_playlists p ON p.user_id = x.user_id AND p.id = x.target_id \
-         JOIN public.member_playlist_tracks e ON e.playlist_id = p.id \
+         JOIN public.member_playlist_entries e ON e.playlist_id = p.id \
          WHERE x.user_id = $1 AND x.kind = 'playlist' \
          AND e.track_mbid IN (ev.track_id, t.mbid::text)) \
      ORDER BY ev.recorded_at DESC, ev.idempotency_key DESC"

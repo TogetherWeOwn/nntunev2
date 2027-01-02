@@ -23,13 +23,13 @@
 	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
 
 	let {
-		rows, label, onplay, searchResults = false, playingId = null, playing = false, highlightId = null, view = 'list', showArt = true, likes,
+		rows, label, onplay, searchResults = false, playingKey, playingId = null, playing = false, highlightId = null, view = 'list', showArt = true, likes,
 		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly Row[]; label: string; onplay: (row: Row & PickedRow) => void;
 		/** A public Search result can be chosen by the listener opening the menu. Playback still uses the row owner. */
 		searchResults?: boolean;
-		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact'; showArt?: boolean;
+		playingKey?: string | null; playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact'; showArt?: boolean;
 		likes?: (row: Row) => RowLike | undefined;
 		onplaynext?: (row: Row) => void; onqueue?: (row: Row) => void; onradio?: (row: Row) => void; oncopylink?: (row: Row) => void; onshare?: (row: Row) => void;
 		onmove?: (from: number, to: number) => void;
@@ -99,7 +99,7 @@
 			...(owner ? forPlaylist(owner, add) : add),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...tasteExclusionActions('track', row.id, owner?.session),
-			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
+			...(onshare && !row.unlinkable ? [{ label: 'Share', run: () => onshare(row) }] : []),
 			...hiddenMenuActions({ ...row, artist: row.credits?.[0]?.name ?? row.artist }, owner?.session)
 				.map(({ label, run }) => ({ label, run: () => { run(); if (player) identifyQueued(player, rows); } })),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', atOnce: true, run: () => oncopylink(row) }] : []),
@@ -240,7 +240,7 @@
 	</div>
 	<ol bind:this={list} aria-label={label} data-testid={listTestId}>
 		{#each rows as row, index (row.key)}
-			{@const current = row.playable && row.id === playingId}
+			{@const current = row.playable && (playingKey === undefined ? row.id === playingId : row.key === playingKey)}
 			{@const heart = likes?.(row)}
 			{@const hid = hidden.isBlocked(target(row))}
 			{#if row.group && row.group !== rows[index - 1]?.group}

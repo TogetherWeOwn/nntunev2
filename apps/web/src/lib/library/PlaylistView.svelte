@@ -1,19 +1,24 @@
+<script module lang="ts">
+	const CONFIRMED_TRACKS = Symbol('nntune.playlist.confirmed');
+</script>
+
 <script lang="ts">
 	import '../design/signed-in.css';
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { navigating } from '$app/state';
 	import { ApiError } from '../api/client.js';
-	import type { PlaylistDetail, PlaylistSummary } from '../api/playlist-client.js';
+	import type { PlaylistDetail, PlaylistEntry, PlaylistSummary } from '../api/playlist-client.js';
 	import { artAt } from './art.js';
-	import { readTracks, songKey, type SavedSong, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
+	import { readAlbum, readTracks, songKey, type SavedSong, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction, songRadio } from '../catalogue/radio-actions.js';
 	import { enqueueNext, enqueueTracks, playAll, playCollection, playId, playSong, playTracks, shuffled, type OwnedTrack } from '../catalogue/play.js';
 	import type { RecordingId } from '../catalogue/ids.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
-	import type { MenuAction } from '../interactions/context-menu.js';
+	import ContextMenu from '../interactions/ContextMenu.svelte';
+	import { menuAt, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
 	import { listener, type ListenerOwner, type Owned } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
@@ -33,10 +38,11 @@
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { createSongLikes } from './song-likes.svelte.js';
-	import { retainedSongs, moved, requestedPlace, savedSongs, trackRow, unavailable } from './playlist-rows.js';
+	import { positionTrack, retainedSongs, requestedPlace, editionTrack, moved, placeChoices, readEditions, savedSongs, trackRow, unavailable, unmatched, type Edition } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	const TRACK_CACHE = Symbol('nntune.playlist.tracks');
+	const confirmedOf = (scope: ListenerOwner) => scope.store(CONFIRMED_TRACKS, () => new Map<string, CatalogueTrack>());
 	const cacheOf = (scope: ListenerOwner) => scope.store(TRACK_CACHE, () => new Map<string, Owned<CatalogueTrack> | null>());
 
 	let { id }: { id: string } = $props();
@@ -48,49 +54,99 @@
 	let attempt = $state(0);
 	let abort: AbortController | undefined, rereading: AbortController | undefined;
 	/** The list as this page last knew it, shown until a read settles a doubtful edit. */
-	let last: readonly string[] = [];
+	let last: readonly PlaylistEntry[] = [];
 	let recommended = $state.raw<Owned<ListedTrack>[]>([]);
+	let editions = $state.raw<ReadonlyMap<string, Edition | null>>(new Map());
 	let refreshing = $state(false);
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
+	let cache = new Map<string, Owned<CatalogueTrack> | null>();
+	let editionCache = new Map<string, Edition | null>();
 	const songLikes = createSongLikes();
 	onDestroy(stop);
 	function stop() {
 		abort?.abort();
 		rereading?.abort();
 		last = [];
+		choosing = null;
 	}
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
+	// A song can sit in the playlist twice: the nth copy in the queue lights the nth row.
+	const playingKey = $derived.by(() => {
+		const { tracks, currentIndex } = $queueStore;
+		const nth = tracks.slice(0, currentIndex).filter((track) => track.id === playingId).length;
+		const same = arranged.filter((row) => row.playable && row.id === playingId);
+		return (same[nth] ?? same[0])?.key ?? null;
+	});
 	const own = $derived(read?.own === true);
 	const playlist = $derived<PlaylistSummary | undefined>(own ? memberPlaylists.get(id) ?? read?.playlist : read?.playlist);
-	const known = $derived(own ? memberPlaylists.tracksOf(id) : read?.playlist.track_mbids);
-	const trackIds = $derived((last = known ?? last));
-	const editions = (from?: PlaylistDetail) => new Map(from?.entries?.map((row) => [row.track_mbid, row]));
-	const selections = $derived(editions(read?.playlist));
-	const readIds = $derived(new Set(read?.playlist.track_mbids));
-	function selected(mbid: RecordingId, from = selections): SavedSong {
-		const entry = from.get(mbid);
-		return entry ? { mbid, release_mbid: entry.release_mbid, place: entry.place } : { mbid };
+	const known = $derived(own ? memberPlaylists.entriesOf(id) : read?.playlist.entries);
+	const positions = $derived<readonly PlaylistEntry[]>((last = known ?? last));
+	const trackIds = $derived([...new Set(positions.flatMap((entry) => (entry.track_mbid ? [entry.track_mbid] : [])))]);
+	const unplaced = (list: readonly PlaylistEntry[]) => list.flatMap((entry) => entry.track_mbid && !entry.place ? [saved(entry)] : []);
+	const editionsOf = (list: readonly PlaylistEntry[]) => [...new Set(list.flatMap((entry) => (entry.track_mbid && entry.release_mbid ? [entry.release_mbid] : [])))];
+	const saved = ({ track_mbid, release_mbid, place }: PlaylistEntry): SavedSong => ({ mbid: track_mbid!, release_mbid, place });
+	// A song confirmed on an edition plays that edition's copy, never another one of the same recording. One its
+	// edition no longer lists by the id it was saved with, as after a MusicBrainz merge, reads as itself on that edition.
+	function trackOf(entry: PlaylistEntry): CatalogueTrack {
+		const { track_mbid, release_mbid, place, title, artist, album } = entry;
+		if (!track_mbid) return unmatched(title ?? '', artist, album);
+		if (own && !readIds.has(entry.id)) return unavailable(track_mbid, loadedOwner!, 'Loading…');
+		const key = songKey(saved(entry)), edition = release_mbid ? editions.get(release_mbid) : undefined;
+		const listed = edition && editionTrack(edition, track_mbid, place ?? null);
+		// A repeated recording needs a choice even when the track endpoint offers a default copy.
+		if (edition && listed && (place || placeChoices(edition, track_mbid, null).length)) return listed;
+		return resolved.get(key) ?? listed ?? unavailable(track_mbid, loadedOwner!, resolved.has(key) ? undefined : 'Loading…');
 	}
-	const listed = $derived(loadedOwner ? trackIds.map((mbid) => {
-		// A cached default copy may be a different edition. Wait for the saved selection.
-		if (!readIds.has(mbid)) return { mbid, track: unavailable(mbid, loadedOwner!, 'Loading…') };
-		const key = songKey(selected(mbid));
-		return { mbid, track: resolved.get(key) ?? unavailable(mbid, loadedOwner!, resolved.has(key) ? undefined : 'Loading…') };
-	}) : []);
-	const entries = $derived(catalogueVisibility.showUnavailable ? listed : listed.filter(({ track }) => track.available));
-	const rows = $derived(entries.map(({ mbid, track }) => ({ ...trackRow(track, selected(mbid)), key: mbid })));
+	const astray = (list: readonly PlaylistEntry[]) => list.flatMap((entry) => {
+		const edition = entry.track_mbid && entry.release_mbid ? editions.get(entry.release_mbid) : undefined;
+		return edition === undefined || (edition && editionTrack(edition, entry.track_mbid!, entry.place ?? null)) ? [] : [saved(entry)];
+	});
+	// A row saved before places were kept names its edition but not which of the edition's places: its owner chooses.
+	function choicesOf({ track_mbid, release_mbid, place }: PlaylistEntry): CatalogueTrack[] {
+		const edition = own && track_mbid && release_mbid ? editions.get(release_mbid) : null;
+		return edition ? placeChoices(edition, track_mbid!, place ?? null) : [];
+	}
+	const listed = $derived(loadedOwner ? positions.map((entry) => ({ entry, track: positionTrack(loadedOwner!, trackOf(entry)) })) : []);
+	const entries = $derived(catalogueVisibility.showUnavailable ? listed
+		: listed.filter(({ entry, track }) => track.available || choicesOf(entry).some((choice) => choice.available)));
+	function canShare(entry: PlaylistEntry, track: CatalogueTrack) {
+		const { track_mbid, release_mbid, place } = entry;
+		if (!track_mbid || track.mbid !== track_mbid) return false;
+		if (!release_mbid) return resolved.has(track_mbid) && !!track.release_mbid;
+		const edition = editions.get(release_mbid);
+		return !!edition && track.release_mbid === release_mbid &&
+			(!place || (track.medium_no === place.medium_no && track.track_no === place.track_no)) &&
+			!!editionTrack(edition, track_mbid, place ?? null) && !placeChoices(edition, track_mbid, place ?? null).length;
+	}
+	const rows = $derived(entries.map(({ entry, track }) => {
+		const exact = canShare(entry, track);
+		// A full edition can identify a unique position. A fallback display may just show the first listing.
+		const selection = entry.track_mbid && !(exact && entry.release_mbid) ? saved(entry) : undefined;
+		return { ...trackRow(track, selection), key: entry.id, ...(!entry.track_mbid && { mbid: undefined }), unlinkable: !exact };
+	}));
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
-	const tracksByKey = $derived(new Map(entries.map(({ mbid, track }) => [mbid, track])));
+	const tracksByKey = $derived(new Map(entries.map(({ entry, track }) => [entry.id, track])));
+	const entriesByKey = $derived(new Map(entries.map(({ entry }) => [entry.id, entry])));
 	const shown = $derived<Owned<ListedTrack>[]>(arranged.map((row) => tracksByKey.get(row.key)!));
 	const playable = $derived(shown.filter(preferences.allows).filter((track) => track.available));
 	const suggested = $derived(recommended.filter(preferences.allows).filter(({ mbid }) => !trackIds.includes(mbid)));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
-	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
+	// A previous confirmation can identify Pause while reopening, but never authorizes Play.
+	const pendingCurrent = $derived.by(() => {
+		if (status.kind !== 'loading' || !playingId || !loadedOwner?.isCurrent()) return false;
+		const confirmed = confirmedOf(loadedOwner);
+		return positions.some((entry) => {
+			if (!entry.track_mbid || !entry.release_mbid || !entry.place || !readIds.has(entry.id)) return false;
+			const track = confirmed.get(songKey(saved(entry)));
+			return track?.available && preferences.allows(track) && playId(track) === playingId;
+		});
+	});
+	const playing = $derived((inPlaylist || pendingCurrent) && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const reorderable = $derived(own && sort === 'custom' && !query.trim() && entries.length === listed.length && rows.length > 1);
 	const covers = $derived([...new Set(entries.flatMap(({ track }) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
@@ -160,31 +216,58 @@
 
 	$effect(() => {
 		if (!read?.own || !known) return;
-		const playlist = retainedSongs(read.playlist, known);
+		const playlist = retainedSongs(read.playlist, known.map(e => e.id));
 		if (playlist !== read.playlist) read = { ...read, playlist };
 	});
 
 	/** What only another read can tell: the editions of new songs or, after a doubtful edit, the list itself. */
+	const readIds = $derived(new Set(read?.playlist.entries.map((entry) => entry.id)));
 	const unread = $derived(!own || status.kind !== 'ready' ? '' : !known ? 'list'
-		: known.filter((mbid) => !readIds.has(mbid)).sort().join());
+		: known.filter((entry) => !readIds.has(entry.id)).map((entry) => entry.id).sort().join());
 	$effect(() => {
 		if (unread) untrack(() => void reread());
 	});
 
 	$effect(() => {
-		const scope = loadedOwner;
-		const cache = scope ? cacheOf(scope) : undefined;
-		const missing = cache ? trackIds.filter((mbid) => readIds.has(mbid)).map((mbid) => selected(mbid)).filter((song) => !cache.has(songKey(song))) : [];
-		if (scope && cache && status.kind === 'ready' && missing.length) untrack(() => void resolve(scope, cache, missing));
+		const missing = [...unplaced(positions), ...astray(positions)].filter((song) => !cache.has(songKey(song)));
+		const unread = editionsOf(positions).filter((release) => !editionCache.has(release));
+		if (status.kind === 'ready' && (missing.length || unread.length)) untrack(() => void resolve(missing, unread));
 	});
 
-	async function resolve(scope: ListenerOwner, cache: Map<string, Owned<CatalogueTrack> | null>, wanted: readonly SavedSong[], signal = abort?.signal ?? new AbortController().signal) {
+	async function readAll(wanted: readonly (string | SavedSong)[], unread: readonly string[], signal: AbortSignal) {
+		const api = loadedOwner;
+		if (!api?.ensureCurrent()) return;
+		if (signal.aborted) return;
+		await Promise.all([
+			readTracks(api, wanted, signal, cache).catch(() => {
+				if (signal.aborted) return;
+				for (const song of wanted) if (!cache.has(songKey(song))) cache.set(songKey(song), null);
+			}),
+			readEditions(unread, editionCache, (release) => readAlbum(api, release, signal))
+		]);
+		if (signal.aborted || !api.ensureCurrent()) return;
+		resolved = new Map(cache);
+		editions = new Map(editionCache);
+		const confirmed = confirmedOf(api);
+		for (const entry of positions) {
+			if (!entry.track_mbid || !entry.release_mbid || !entry.place) continue;
+			const edition = editions.get(entry.release_mbid);
+			const track = edition && editionTrack(edition, entry.track_mbid, entry.place);
+			const key = songKey(saved(entry));
+			if (track?.available && track.release_mbid === entry.release_mbid) confirmed.set(key, track);
+			else confirmed.delete(key);
+		}
+	}
+
+	async function resolve(wanted: readonly (string | SavedSong)[], unread: readonly string[]) {
+		const signal = abort?.signal;
+		if (!signal) return;
 		try {
-			await readTracks(scope, wanted, signal, cache);
-			if (signal.aborted || !scope.isCurrent()) return;
-			resolved = new Map(cache);
+			await readAll(wanted, unread, signal);
 		} catch {
-			if (!signal.aborted && scope.isCurrent()) resolved = new Map([...wanted.map((song) => [songKey(song), null] as const), ...cache]);
+			if (signal.aborted) return;
+			const failed = [...wanted, ...positions.filter((entry) => entry.release_mbid && unread.includes(entry.release_mbid)).map(saved)];
+			resolved = new Map([...failed.map((song) => [songKey(song), null] as const), ...cache]);
 		}
 	}
 
@@ -196,11 +279,9 @@
 			const found = await memberPlaylists.read(id, signal);
 			if (signal.aborted) return;
 			if (!found) return void (status = { kind: 'missing' });
-			const api = loadedOwner;
-			if (!api?.ensureCurrent()) return;
-			const songs = editions(found.playlist), cache = cacheOf(api);
-			await resolve(api, cache, found.playlist.track_mbids.map((mbid) => selected(mbid, songs)), signal);
-			if (signal.aborted || !api.ensureCurrent()) return;
+			const list = found.playlist.entries;
+			await readAll(unplaced(list), editionsOf(list), signal);
+			if (signal.aborted) return;
 			read = found;
 			if (!suggested.length) void recommend();
 		} catch (cause) {
@@ -213,6 +294,8 @@
 
 	function clearPlaylist() {
 		stop();
+		editionCache = new Map();
+		editions = new Map();
 		read = null;
 		loadedOwner = null;
 		resolved = new Map();
@@ -235,12 +318,12 @@
 			const found = await memberPlaylists.read(wanted, signal);
 			if (signal.aborted || !owner.ensureCurrent()) return;
 			if (!found) return void (status = { kind: 'missing' });
-			const cache = cacheOf(owner);
+			cache = cacheOf(owner);
+			resolved = new Map(cache);
 			read = found;
-			resolved = new Map(cache);
-			await Promise.all([readTracks(owner, found.playlist.track_mbids.map((mbid) => selected(mbid)), signal, cache), catalogueVisibility.playableOnly()]);
-			if (signal.aborted || !owner.ensureCurrent()) return;
-			resolved = new Map(cache);
+			const list = found.playlist.entries;
+			await Promise.all([readAll(unplaced(list), editionsOf(list), signal), catalogueVisibility.playableOnly()]);
+			if (signal.aborted) return;
 			status = { kind: 'ready' };
 			if (found.own) void recommend(owner);
 		} catch (cause) {
@@ -276,9 +359,23 @@
 		return memberPlaylists.removeTrack(id, mbid);
 	}
 
+	let choosing = $state.raw<MenuRequest | null>(null);
+	function choose(entry: PlaylistEntry, title: string, invoker: HTMLElement) {
+		const discs = new Set(editions.get(entry.release_mbid!)?.tracks.map((track) => track.medium_no)).size > 1;
+		const row = invoker.closest('li');
+		// Once chosen the row plays, and its Play button takes the place of this one.
+		const settle = () => void tick().then(() => (row?.querySelector<HTMLElement>('button.start') ?? row)?.focus({ preventScroll: true }));
+		const owner = loadedOwner;
+		const actions = choicesOf(entry).map(({ medium_no, track_no, available }): MenuAction => ({
+			label: discs ? `Disc ${medium_no}, track ${track_no}` : `Track ${track_no}`, hint: available ? undefined : 'Not on NNTune yet',
+			run: () => { if (!owner?.ensureCurrent()) return; void memberPlaylists.placeTrack(id, entry.id, { medium_no: medium_no!, track_no: track_no! }); settle(); }
+		}));
+		choosing = { ...menuAt(invoker, `Which ${title} this row plays`, actions), fallbackFocus: settle };
+	}
+
 	function move(from: number, to: number) {
 		if (!loadedOwner || !loadedOwner.ensureCurrent()) return;
-		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to), trackIds);
+		void memberPlaylists.reorderTracks(id, moved(positions.map(e => e.id), from, to), positions.map(e => e.id));
 	}
 
 	function playFrom(row: PickedRow) {
@@ -328,10 +425,15 @@
 		</section>
 	{:else if playlist}
 		{#snippet request(row: TrackRow)}
-			{@const song = selected(row.key)}
-			{@const track = resolved.get(songKey(song))}
-			{#if track && (!song.release_mbid || song.release_mbid === track.release_mbid)}
-				<RequestButton kind="recording" mbid={row.mbid ?? row.key} release={row.releaseMbid} place={song.release_mbid ? requestedPlace(song, track) : undefined} title={row.title} />
+			{@const entry = entriesByKey.get(row.key)}
+			{@const track = entry?.track_mbid ? tracksByKey.get(row.key) : undefined}
+			{#if entry && choicesOf(entry).length}
+				<button type="button" class="choose" aria-haspopup="menu" aria-label={`Choose which ${row.title} this row plays`}
+					onclick={(event) => choose(entry, row.title, event.currentTarget)}>Choose</button>
+			{:else if entry?.track_mbid && track?.mbid === entry.track_mbid}
+				{#if entry.release_mbid ? track.release_mbid === entry.release_mbid : resolved.get(entry.track_mbid)}
+					<RequestButton kind="recording" mbid={entry.track_mbid} release={row.releaseMbid} place={entry.release_mbid ? requestedPlace(saved(entry), track) : row.place} title={row.title} />
+				{/if}
 			{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
@@ -360,7 +462,7 @@
 		{#if status.kind === 'loading'}
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
-			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => void playFrom(row)}
+			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playingKey} {playing} {view} {request} onplay={(row) => void playFrom(row)}
 				onplaynext={(row) => void enqueueNext(player, [tracksByKey.get(row.key)!])}
 				onqueue={(row) => void enqueueTracks(player, [tracksByKey.get(row.key)!])}
 				likes={(row) => (row.playable ? songLikes.controls(row.mbid, row.id) : undefined)}
@@ -378,6 +480,7 @@
 			<RecommendedSongs tracks={suggested} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
 				onplay={(track) => void playSong(player, track)} />
 		{/if}
+		{#if choosing}<ContextMenu request={choosing} onclose={() => (choosing = null)} />{/if}
 	{:else}
 		<div role="status"><span class="nt-visually-hidden">Loading playlist</span>{#each { length: 3 } as _}<i class="skeleton row"></i>{/each}</div>
 	{/if}
@@ -385,6 +488,8 @@
 
 <style>
 	main.playlist { display: grid; align-content: start; gap: var(--nt-space-px-24); padding-block-start: var(--nt-space-px-24); max-inline-size: none; }
+	button.choose { min-block-size: 0; padding: var(--nt-space-px-4) var(--nt-space-px-12); border: 1px solid var(--nt-fg-muted); border-radius: var(--nt-radius-pill); background: transparent; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); white-space: nowrap; cursor: pointer; }
+	button.choose:hover { border-color: var(--nt-fg); }
 	.collage { display: grid; grid-template-columns: 1fr 1fr; }
 	.collage :global(img) { inline-size: 100%; block-size: 100%; object-fit: cover; }
 	.blank { display: grid; place-items: center; background: var(--nt-shell-elevated); color: var(--nt-fg-muted); }

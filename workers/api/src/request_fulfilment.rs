@@ -43,6 +43,7 @@ pub mod memory;
 #[cfg(test)]
 mod memory_tests;
 mod mirror;
+pub(crate) use mirror::{artist_pattern, title_key_sql};
 #[cfg(all(test, feature = "postgres-tests"))]
 mod mirror_compact_postgres_tests;
 #[cfg(all(test, feature = "postgres-tests"))]
