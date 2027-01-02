@@ -681,3 +681,11 @@ sha256 = "5c46565d1c01d958d5edd7ae9b2729cfc8fae6f482bc89d4b63296618b6f17d7"
 file = "0127_playlist_enhance_batches.sql"
 target = "app"
 sha256 = "ba4817d46db7c460fd6555283727e8f7f8224f783f741f240acaadb2c0a99dab"
+
+[[migration.source_rename_history]]
+parent = "2753a11c5f652ce38795f6dea5c1048adc377728"
+commit = "c3354d8862806cee9c5979aa283ce11666451aa4"
+old_path = "migrations/0107_playlist_enhance_batches.sql"
+new_path = "migrations/0127_playlist_enhance_batches.sql"
+old_sha256 = "57670aa62d541b29011630411080ee2c4ac7fc3e551062d03fd20578e4c48cf1"
+new_sha256 = "ba4817d46db7c460fd6555283727e8f7f8224f783f741f240acaadb2c0a99dab"
