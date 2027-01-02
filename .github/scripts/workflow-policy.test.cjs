@@ -504,7 +504,7 @@ if (area === "tests/player-engine/member-probe.mjs") {
   assert.equal(readFileSync(0, "utf8"), "fixture-session");
   assert.equal(process.env.CLOUDFLARE_API_TOKEN, undefined);
   log("probe");
-  if (scenario === "pass") {
+  if (scenario === "pass" || scenario === "secret-change") {
     const { PLAYER_EVIDENCE, PLAYER_TAB, PLAYER_SHA } = process.env;
     writeFileSync(PLAYER_EVIDENCE, JSON.stringify({
       version: candidate, sha: PLAYER_SHA, measured: Date.now(),
@@ -526,7 +526,17 @@ if (area === "tests/player-engine/member-probe.mjs") {
     signal(scenario === "repeat" ? "SIGTERM" : "SIGINT");
   }
 } else if (area === "versions" && operation === "upload") {
-  console.log("Worker Version ID: " + candidate);
+  if (scenario === "secret-change") {
+    const mode = args.find((arg) => arg.startsWith("PROTECTED_PLAYER:")).split(":")[1];
+    const annotations = { "workers/tag": args[args.indexOf("--tag") + 1] };
+    if (args.includes("--message")) annotations["workers/message"] = args[args.indexOf("--message") + 1];
+    writeFileSync(mode === "off" ? previous : candidate, JSON.stringify({
+      resources: { bindings: [{ name: "PROTECTED_PLAYER", text: mode }] }, annotations,
+    }));
+    console.log("Worker Version ID: " + (mode === "off" ? previous : candidate));
+  } else console.log("Worker Version ID: " + candidate);
+} else if (area === "versions" && operation === "view" && scenario === "secret-change") {
+  console.log(readFileSync(args[0], "utf8"));
 } else if (area === "deployments" && operation === "status") {
   const first = !readFileSync("calls", "utf8").includes("status");
   log("status");
@@ -540,7 +550,7 @@ if (area === "tests/player-engine/member-probe.mjs") {
   if (args[0] === previous + "@90%" && args[1] === candidate + "@10%") {
     log("canary");
     setTraffic(split(90, 10));
-  } else if (args[0] === previous + "@100%") {
+  } else if (args[0] === previous + "@100%" && scenario !== "secret-change") {
     if (scenario === "changed-in-window") {
       setTraffic(split(75, 25));
       log("outside change");
@@ -559,12 +569,83 @@ if (area === "tests/player-engine/member-probe.mjs") {
       if (scenario === "lost-restore-response") process.exitCode = 1;
     }
   } else {
-    assert.equal(args[0], candidate + "@100%");
+    const promoted = scenario === "secret-change" && args[0] === previous + "@100%" ? previous : candidate;
+    assert.equal(args[0], promoted + "@100%");
     log("promote");
-    setTraffic([{ version_id: candidate, percentage: 100 }]);
+    setTraffic([{ version_id: promoted, percentage: 100 }]);
   }
 } else assert.fail("unexpected command " + process.argv.slice(2));
 `;
+  await t.test("recover from an unannotated live version by deploying off and back on", (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "production-web-missing-metadata-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const live = "33333333-3333-3333-3333-333333333333";
+    const tag = "b".repeat(40);
+    const digest = "a".repeat(64);
+    writeFileSync(join(cwd, "fixture"), ["secret-change", previous, candidate].join("\n"));
+    writeFileSync(join(cwd, "calls"), "");
+    const traffic = () => JSON.parse(readFileSync(join(cwd, "traffic"), "utf8")).versions;
+    writeFileSync(join(cwd, "traffic"), JSON.stringify({ versions: [{ version_id: live, percentage: 100 }] }));
+    for (const command of ["npx", "node"]) {
+      writeFileSync(join(cwd, command), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+    }
+    writeFileSync(join(cwd, "curl"), String.raw`#!/bin/bash
+cat >/dev/null
+cat <<'JSON'
+{"result":{"rules":[{"enabled":true,"expression":"http.host eq \"nntune.com\"","action_parameters":{"headers":{"cloudflare-workers-version-key":{"operation":"set","expression":"ip.src"}}}}]}}
+JSON
+`, { mode: 0o700 });
+    const check = deployment.jobs.deploy.steps.find(({ id }) => id === "previous");
+    const output = join(cwd, "output");
+    const run = (script, extra = {}) => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+      cwd, encoding: "utf8", timeout: 5000,
+      env: {
+        PATH: `${cwd}:${process.env.PATH}`, HOME: cwd, RUNNER_TEMP: cwd, GITHUB_OUTPUT: output,
+        PRODUCTION_ZONE_ID: "fixture", CLOUDFLARE_API_TOKEN: "fixture-only",
+        ASSET_DIGEST: digest, DEPLOY_SHA: tag, GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "2",
+        PROBE_SESSION: "fixture-session", PROBE_TRACK: "fixture-track", ...extra,
+      },
+    });
+    const lookup = (mode) => {
+      writeFileSync(output, "");
+      assert.equal(check.if, "env.PROTECTED_PLAYER_PRODUCTION == 'admin' || env.PROTECTED_PLAYER_PRODUCTION == 'on'");
+      if (mode === "off") return undefined;
+      return run(check.run);
+    };
+    for (const annotations of [{}, { "workers/tag": tag }, { "workers/message": `${digest}-42-2` }]) {
+      writeFileSync(join(cwd, live), JSON.stringify({
+        resources: { bindings: [{ name: "PROTECTED_PLAYER", text: "on" }] }, annotations,
+      }));
+      const stopped = lookup("on");
+      assert.equal(stopped.status, 1, stopped.stderr);
+      for (const field of ["workers/tag", "workers/message"]) {
+        assert.equal(stopped.stdout.includes(`missing ${field}`), !annotations[field], stopped.stdout);
+      }
+      assert.match(stopped.stdout, new RegExp(live));
+      assert.match(stopped.stdout, /Deploy with PROTECTED_PLAYER_PRODUCTION set to off, then turn the player back on and deploy again/);
+      assert.equal(readFileSync(output, "utf8"), `version=${live}\n`);
+      assert.deepEqual(traffic(), [{ version_id: live, percentage: 100 }]);
+    }
+    assert.equal(lookup("off"), undefined);
+    const off = run(step.run, { PROTECTED_PLAYER_PRODUCTION: "off" });
+    assert.equal(off.status, 0, off.stdout + off.stderr);
+    assert.deepEqual(traffic(), [{ version_id: previous, percentage: 100 }]);
+
+    const ready = lookup("on");
+    assert.equal(ready.status, 0, ready.stderr);
+    const liveOff = readFileSync(output, "utf8");
+    assert.equal(liveOff, `version=${previous}\n`);
+    const protectedDeploy = run(step.run, {
+      PROTECTED_PLAYER_PRODUCTION: "on", PREVIOUS_VERSION: liveOff.trim().split("=")[1],
+    });
+    assert.equal(protectedDeploy.status, 0, protectedDeploy.stdout + protectedDeploy.stderr);
+    assert.deepEqual(traffic(), [{ version_id: candidate, percentage: 100 }]);
+    assert.match(readFileSync(join(cwd, "calls"), "utf8"), /promote\nstatus\ncanary\nprobe\nstatus\npromote\n$/);
+
+    const next = lookup("on");
+    assert.equal(next.status, 0, next.stdout + next.stderr);
+    assert.equal(readFileSync(output, "utf8"), `version=${candidate}\nsnapshot=${tag}-42-2\ndigest=${digest}\n`);
+  });
   await Promise.all([
     ["pass", "canary,probe,status,promote", [[candidate, 100]]],
     ["failed-probe", "canary,probe,status,status,restore,status", [[previous, 100]]],

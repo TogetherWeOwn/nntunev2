@@ -193,9 +193,24 @@ jobs:
             if . == [] or . == ["off"] then "off" elif . == ["admin"] or . == ["on"] then "protected"
             else error("unknown live playback setting") end' <<<"$info")
           if [[ "$mode" == protected ]]; then
-            tag=$(jq -er '.annotations["workers/tag"]' <<<"$info")
-            message=$(jq -er '.annotations["workers/message"]' <<<"$info")
-            [[ "$tag" =~ ^[0-9a-f]{40}$ && "$message" =~ ^([0-9a-f]{64})-([0-9]+-[0-9]+)$ ]]
+            tag=$(jq -r '.annotations["workers/tag"] // empty' <<<"$info")
+            message=$(jq -r '.annotations["workers/message"] // empty' <<<"$info")
+            problems=()
+            if [[ -z "$tag" ]]; then
+              problems+=("missing workers/tag")
+            elif ! [[ "$tag" =~ ^[0-9a-f]{40}$ ]]; then
+              problems+=("invalid workers/tag")
+            fi
+            if [[ -z "$message" ]]; then
+              problems+=("missing workers/message")
+            elif ! [[ "$message" =~ ^([0-9a-f]{64})-([0-9]+-[0-9]+)$ ]]; then
+              problems+=("invalid workers/message")
+            fi
+            if (( ${#problems[@]} )); then
+              detail=$(IFS=,; echo "${problems[*]}")
+              echo "::error::Live web Worker version $live has $detail. Deploy with PROTECTED_PLAYER_PRODUCTION set to off, then turn the player back on and deploy again."
+              exit 1
+            fi
             echo "snapshot=$tag-${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
             echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           fi
