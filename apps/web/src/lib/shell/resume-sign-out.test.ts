@@ -136,6 +136,23 @@ describe('resumePendingSignOut', () => {
 		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
 	});
 
+	it('does not replay a dispatched sign-out even if the session is still active after settling', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(40_000);
+		const marker: PendingSignOut = {
+			id: 'dispatched', path: '/v1/session/revoke-all', from: 'gen-a', gen: 'gen-b',
+			leftAt: 10_000, dispatched: true
+		};
+		const { entries, fetchMock, replace } = setupBrowser('/library', 'gen-b', marker);
+		fetchMock.mockResolvedValue(Response.json({ ok: true }));
+		const { resumePendingSignOut } = await import('./resume-sign-out.js');
+		expect(await resumePendingSignOut()).toBe(false);
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'GET' });
+		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(replace).not.toHaveBeenCalled();
+	});
+
 	it('waits through a 3500 ms slow logout via polling without sending a duplicate POST', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(10_000);

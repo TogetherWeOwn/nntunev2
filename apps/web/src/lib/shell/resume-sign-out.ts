@@ -9,6 +9,7 @@ import { clearSignedInEmail } from '../signed-in-email.js';
 
 const FETCH_TIMEOUT_MS = 15_000;
 const LEAVE_SETTLE_MS = 5_000;
+const DISPATCH_SETTLE_MS = 30_000;
 const LEAVE_POLL_MS = 500;
 const SW_REG_MS = 300;
 const SW_STATUS_MS = 30_000;
@@ -243,7 +244,7 @@ export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promi
 		};
 		try {
 			settle: if (marker.leftAt !== undefined) {
-				const swStatus = await querySignOutWorkerStatus(marker.id, guard.signal);
+				const swStatus = marker.dispatched ? null : await querySignOutWorkerStatus(marker.id, guard.signal);
 				if (swStatus?.handled) swHandled = true;
 				if (aborted || !matches(marker)) {
 					if (marker.binding) {
@@ -292,9 +293,15 @@ export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promi
 							await finishLocally();
 							return true;
 						}
-						if (state !== 'signed-in') return false;
-						const remaining = Math.min(LEAVE_SETTLE_MS, Math.max(0, LEAVE_SETTLE_MS - (Date.now() - marker.leftAt)));
-						if (remaining <= 0) break;
+						if (state !== 'signed-in' && !marker.dispatched) return false;
+						const settleMs = marker.dispatched ? DISPATCH_SETTLE_MS : LEAVE_SETTLE_MS;
+						const remaining = Math.min(settleMs, settleMs - (Date.now() - marker.leftAt));
+						if (remaining <= 0) {
+							if (!marker.dispatched) break;
+							// The server may have received the POST even if its response was lost.
+							clearBoth(marker.id);
+							return false;
+						}
 						await waitUnlessAborted(Math.min(LEAVE_POLL_MS, remaining), guard.signal);
 						if (aborted || !matches(marker)) {
 							if (marker.binding) {

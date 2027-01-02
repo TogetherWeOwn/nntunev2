@@ -161,12 +161,15 @@ class Site {
 			}
 			if (this.logoutFailStatus > 0) return json({ code: 'internal', message: 'boom', retryable: true }, this.logoutFailStatus);
 			this.outs.push(`${who} ${pathname.split('/').at(-1)}`);
+			const sessions = pathname.endsWith('/revoke-all') && who === 'A' && this.signedIn.has('C')
+				? ['A', 'C']
+				: [who];
 			if (this.logoutProcessSlow > 0) await new Promise<void>((done) => {
 				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutProcessSlow);
 				timer.unref?.();
 				this.timers.add(timer);
 			});
-			this.signedIn.delete(who);
+			for (const session of sessions) this.signedIn.delete(session);
 			if (this.logoutSlow > 0) await new Promise<void>((done) => {
 				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutSlow);
 				timer.unref?.();
@@ -457,6 +460,27 @@ for (const button of buttons) {
 		await page.waitForURL('**/login', { timeout: 15_000 });
 		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
 	});
+
+	for (const action of ['reload', 'close'] as const) {
+		test(`${button}: ${action} after dispatch during a 7200 ms sign-out sends one request`, async ({ context, site }) => {
+			const page = await edit(context, site, button, 2, 1500);
+			site.logoutProcessSlow = 7200;
+			page.on('dialog', (dialog) => void dialog.accept());
+			await pressAndWait(page, button);
+			await expect.poll(() => site.outs).toEqual([sent]);
+			expect(site.signedIn.has('A')).toBe(true);
+			if (button === 'Sign out everywhere') site.signedIn.add('C'); // A signs in again on a phone.
+			if (action === 'reload') await page.reload();
+			else await page.close();
+
+			await expect.poll(() => site.signedIn.has('A'), { timeout: 12_000 }).toBe(false);
+			expect(site.outs).toEqual([sent]);
+			if (action === 'reload') await expect(page).toHaveURL(/\/login$/, { timeout: 10_000 });
+			else await expectSignedOutPage(await context.newPage(), site.origin);
+			expect(site.outs).toEqual([sent]);
+			if (button === 'Sign out everywhere') expect(site.signedIn.has('C')).toBe(true);
+		});
+	}
 
 	test(`${button}: reload during a slow 3500 ms sign-out sends only one request`, async ({ context, site }) => {
 		const page = await edit(context, site, button, 2, 1500);

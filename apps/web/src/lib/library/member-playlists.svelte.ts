@@ -2232,7 +2232,7 @@ export async function afterEdits(
 		postCancel();
 		const genNow = generation();
 		if (answered && canTell && !markerWriteFailed && currentSignIn && genNow) {
-			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: genNow, leftAt: Date.now(), ...bindingField() });
+			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: genNow, leftAt: Date.now(), dispatched: true, ...bindingField() });
 		}
 		return fetch(url, init).then((response) => {
 			if (answered && (response.ok || response.status === 401)) clearPendingSignOut(watchId);
@@ -2338,7 +2338,7 @@ export async function afterEdits(
 			postCancel();
 			const rotated = sendRejected && !stale && !authPending() ? generation() : null;
 			if (answered && canTell && !markerWriteFailed && currentSignIn && rotated &&
-				writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: rotated, leftAt: Date.now(), ...bindingField() })) {
+				writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: rotated, leftAt: Date.now(), dispatched: true, ...bindingField() })) {
 				holdLive = true;
 				const cleanup = () => {
 					clearTimeout(graceTimer);

@@ -40,6 +40,7 @@ export interface PendingSignOut {
 	readonly from: string;
 	readonly gen: string;
 	readonly leftAt?: number;
+	readonly dispatched?: true;
 	readonly binding?: string;
 }
 const PENDING_SIGN_OUT_MS = 20_000;
@@ -47,13 +48,14 @@ const PENDING_SIGN_OUT_PATHS = new Set<string>(['/v1/session/logout', '/v1/sessi
 function parsePendingSignOut(raw: string | null): PendingSignOut | null {
 	if (!raw) return null;
 	try {
-		const { id, path, from, gen, leftAt, binding } = JSON.parse(raw) as Record<string, unknown>;
+		const { id, path, from, gen, leftAt, dispatched, binding } = JSON.parse(raw) as Record<string, unknown>;
 		if (
 			typeof id !== 'string' || !id ||
 			typeof path !== 'string' || !PENDING_SIGN_OUT_PATHS.has(path) ||
 			typeof from !== 'string' || !from ||
 			typeof gen !== 'string' || !gen ||
 			(leftAt !== undefined && (typeof leftAt !== 'number' || !Number.isFinite(leftAt))) ||
+			(dispatched !== undefined && (dispatched !== true || leftAt === undefined)) ||
 			(binding !== undefined && !validSessionBinding(binding))
 		) return null;
 		return {
@@ -62,6 +64,7 @@ function parsePendingSignOut(raw: string | null): PendingSignOut | null {
 			from,
 			gen,
 			...(leftAt !== undefined && { leftAt }),
+			...(dispatched === true && { dispatched }),
 			...(binding && { binding })
 		};
 	} catch { return null; }
@@ -495,7 +498,7 @@ export async function runPendingSignOut(
 			clearPendingSignOut(marker.id);
 			return 'signed-out';
 		}
-		if (state !== 'signed-in') return 'unknown';
+		if (state !== 'signed-in' || marker.dispatched) return 'unknown';
 		if (globalThis.navigator?.serviceWorker) {
 			await notifySignOutWorkerAuthMutation({ type: 'cancel', id: marker.id });
 			if (!matches()) {
