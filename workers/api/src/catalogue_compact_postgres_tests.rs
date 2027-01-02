@@ -306,14 +306,62 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     assert!(reader.compact_mirror() && search.compact_mirror());
     let release = release_on(&reader, RELEASES[0]).await.unwrap().unwrap();
     let hits = search_releases_on(&mut search, "album").await.unwrap();
+    let mut tracks = store.connect_mirror().await.unwrap();
+    let mut detail = store.connect_mirror().await.unwrap();
+    assert!(tracks.compact_mirror() && detail.compact_mirror());
+    owner
+        .batch_execute(
+            "REFRESH MATERIALIZED VIEW mb_search_album;
+             REFRESH MATERIALIZED VIEW mb_search_track;
+             INSERT INTO mb_pruned.delta_recording_display_title VALUES
+                 ('10000000-0000-0000-0000-000000000001', 'Packed only', false)",
+        )
+        .await
+        .unwrap();
+    let target = resolve_target_on(&tracks, TargetKind::Recording, RECORDINGS[0], None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.title, "Packed only");
+    let library = store.catalogue_library(MEMBER).await.unwrap();
+    assert!(format!("{library:?}").contains("Packed only"));
+
     owner
         .batch_execute(
             "GRANT SELECT ON ALL TABLES IN SCHEMA public TO compact_reader;
              REVOKE ALL ON SCHEMA mb_pruned FROM compact_reader;
+             DELETE FROM mb_pruned.delta_recording_display_title
+                 WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
              DROP TABLE mb_pruned.mb_cutover_active",
         )
         .await
         .unwrap();
+    // Each stale client must abandon its failed snapshot before probing the
+    // marker. A probe inside the transaction would fail with 25P02.
+    let query = crate::catalogue_search::parse_search_query("q=Red&type=track").unwrap();
+    let found = tracks
+        .mirror_snapshot(async |tx| crate::catalogue_search::search_mirror(tx, &query, None).await)
+        .await
+        .unwrap();
+    assert!(found.tracks.iter().any(|hit| hit.title == "Red Bar"));
+    assert!(!tracks.compact_mirror());
+    let page = detail
+        .mirror_snapshot(async |tx| {
+            tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
+            crate::catalogue_detail::read(
+                tx,
+                crate::catalogue_detail::Kind::ReleaseGroup,
+                RELEASES[0],
+                None,
+            )
+            .await
+            .map_err(|_| StoreError)
+        })
+        .await
+        .unwrap();
+    assert!(page.is_some());
+    assert!(!detail.compact_mirror());
+
     let rows_after = list
         .query_mirror("SELECT 1", "SELECT 1 FROM mb_pruned.mb_cutover_active", &[])
         .await

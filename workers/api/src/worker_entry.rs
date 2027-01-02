@@ -8062,22 +8062,28 @@ impl Store for PgStore {
                 }
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                let search = async {
-                    crate::catalogue_search::search_mirror(&tx, query, only)
-                        .await
-                        .inspect_err(|_| {
-                            self.statement_failed("api.db.statement_failed.catalogue_search");
-                        })
-                };
-                let timeout = async {
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                        .await
-                        .map_err(|_| StoreError)
-                };
-                let (_, mut found) = futures_util::future::try_join(timeout, search).await?;
-                self.attach_credits(&tx, &mut found.tracks).await;
-                drop(tx);
+                let found = mirror
+                    .mirror_snapshot(async |tx| {
+                        let search = async {
+                            crate::catalogue_search::search_mirror(tx, query, only)
+                                .await
+                                .inspect_err(|_| {
+                                    self.statement_failed(
+                                        "api.db.statement_failed.catalogue_search",
+                                    );
+                                })
+                        };
+                        let timeout = async {
+                            tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                                .await
+                                .map_err(|_| StoreError)
+                        };
+                        let (_, mut found) =
+                            futures_util::future::try_join(timeout, search).await?;
+                        self.attach_credits(tx, &mut found.tracks).await;
+                        Ok(found)
+                    })
+                    .await?;
                 let ttl = catalogue_cache::SEARCH_TTL_SECS;
                 catalogue_cache::put(key.as_deref(), ttl, &found).await;
                 Ok(found)
@@ -8142,16 +8148,19 @@ impl Store for PgStore {
             async {
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::radio_mirror::read(&tx, seeds, recordings)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.radio");
-                        StoreError
+                mirror
+                    .mirror_snapshot(async |tx| {
+                        tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                            .await
+                            .map_err(|_| StoreError)?;
+                        crate::radio_mirror::read(tx, seeds, recordings)
+                            .await
+                            .map_err(|_| {
+                                self.statement_failed("api.db.statement_failed.radio");
+                                StoreError
+                            })
                     })
+                    .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8186,16 +8195,20 @@ impl Store for PgStore {
                 }
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                let mut found = crate::catalogue_suggest::suggest_mirror(&tx, query)
-                    .await
-                    .inspect_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_suggest");
-                    })?;
-                self.attach_credits(&tx, &mut found).await;
+                let found = mirror
+                    .mirror_snapshot(async |tx| {
+                        tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
+                            .await
+                            .map_err(|_| StoreError)?;
+                        let mut found = crate::catalogue_suggest::suggest_mirror(tx, query)
+                            .await
+                            .inspect_err(|_| {
+                            self.statement_failed("api.db.statement_failed.catalogue_suggest");
+                        })?;
+                        self.attach_credits(tx, &mut found).await;
+                        Ok(found)
+                    })
+                    .await?;
                 catalogue_cache::put(cache, suggest_cache::TTL_SECONDS, &found).await;
                 Ok(found)
             },
@@ -8270,17 +8283,20 @@ impl Store for PgStore {
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
-                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                        .await
-                        .map_err(|_| StoreError)?;
-                    tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
-                    crate::catalogue_detail::read(&tx, kind, mbid, only)
-                        .await
-                        .map_err(|_| {
-                            self.statement_failed("api.db.statement_failed.catalogue_page");
-                            StoreError
+                    mirror
+                        .mirror_snapshot(async |tx| {
+                            tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                                .await
+                                .map_err(|_| StoreError)?;
+                            tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
+                            crate::catalogue_detail::read(tx, kind, mbid, only)
+                                .await
+                                .map_err(|_| {
+                                    self.statement_failed("api.db.statement_failed.catalogue_page");
+                                    StoreError
+                                })
                         })
+                        .await
                 })
                 .await
             },
@@ -8455,16 +8471,19 @@ impl Store for PgStore {
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
-                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                        .await
-                        .map_err(|_| StoreError)?;
-                    crate::catalogue_artist_extras::read_section(&tx, mbid, section)
-                        .await
-                        .map_err(|_| {
-                            self.statement_failed("api.db.statement_failed.artist_section");
-                            StoreError
+                    mirror
+                        .mirror_snapshot(async |tx| {
+                            tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                                .await
+                                .map_err(|_| StoreError)?;
+                            crate::catalogue_artist_extras::read_section(tx, mbid, section)
+                                .await
+                                .map_err(|_| {
+                                    self.statement_failed("api.db.statement_failed.artist_section");
+                                    StoreError
+                                })
                         })
+                        .await
                 })
                 .await
             },

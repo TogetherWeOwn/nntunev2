@@ -331,10 +331,11 @@ def setup(pins):
     END IF;"""
 
 
-def checkpoint(sequence, digest):
+def checkpoint(sequence, digest, *, compact=False):
     if not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("invalid placement checkpoint")
-    return (f"EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={int(sequence)} "
+    state = "mb_pruned.mb_cc0_refresh_state" if compact else STATE
+    return (f"EXISTS (SELECT FROM {state} WHERE singleton AND sequence={int(sequence)} "
             f"AND schema_sequence={SCHEMA_SEQUENCE} AND snapshot_sha256='{digest}')")
 
 
@@ -344,10 +345,11 @@ def operation(kind, sequence, digest):
     return f"{kind}:{int(sequence)}:{digest}"
 
 
-def claim(kind, before, after):
+def claim(kind: str, before: tuple[int, str], after: tuple[int, str], *, compact=False):
     # Recheck the starting checkpoint after acquiring the row. A slow contender
     # arriving after another commit must not leave a stale claim behind.
-    return _claim(operation(kind, *after), offline=False, start_at=checkpoint(*before), end_at=checkpoint(*after))
+    return _claim(operation(kind, *after), offline=False, start_at=checkpoint(*before, compact=compact),
+                  end_at=checkpoint(*after, compact=compact))
 
 
 def _claim(operation, *, offline, start_at, end_at):
@@ -440,7 +442,7 @@ COMMIT;
     return start, guard, finish
 
 
-def recover(kind, sequence, digest):
+def recover(kind, sequence, digest, *, compact=False):
     """Only an already committed atomic change can have this checkpoint. Never settle a dump here."""
     pins = authority()
     expected = operation(kind, sequence, digest)
@@ -448,7 +450,7 @@ def recover(kind, sequence, digest):
     {setup(pins)}
     UPDATE {GATE} SET writer=NULL, operation=NULL
         WHERE singleton AND installed AND {DRAINED} AND operation='{expected}'
-          AND {checkpoint(sequence, digest)};
+          AND {checkpoint(sequence, digest, compact=compact)};
     IF NOT FOUND AND EXISTS (SELECT FROM {GATE} WHERE operation='{expected}') THEN
         RAISE EXCEPTION 'placement recovery not confirmed';
     END IF;

@@ -1339,6 +1339,7 @@ jobs:
           python3 -B /src/containers/mb-import/tests/test_live_replay.py -v
           ReplayTest.test_postgres_waits_for_publication_and_blocks_new_admission
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
+          ReplayTest.test_postgres_compact_replay_shows_what_changed
           ReplayTest.test_postgres_recheck_requires_a_matching_publication
           ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links

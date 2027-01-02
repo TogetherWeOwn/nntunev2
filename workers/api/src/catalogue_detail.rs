@@ -20,7 +20,7 @@ use crate::{
     catalogue_credit::{Credit, Credited, Credits},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 const TOP_TRACKS: usize = 10;
@@ -720,7 +720,9 @@ pub(crate) fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
 pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Titles, Error> {
     static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let sql = (crate::catalogue::track_titles(db).await).shown(&RECORDED, TITLES_SQL);
-    let rows = db.query_typed(sql, &[(&wanted, Type::TEXT_ARRAY)]).await?;
+    let rows = db
+        .query_with_overlays(sql, &[(&wanted, Type::TEXT_ARRAY)])
+        .await?;
     rows.iter()
         .map(|row| {
             Ok((
@@ -969,7 +971,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
     static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let sql = (crate::catalogue::track_titles(db).await).shown(&RECORDED, GROUP_EDITIONS_SQL);
     let rows = db
-        .query_typed(sql, &[param(&hit.mbid.as_str()), param(mbid)])
+        .query_with_overlays(sql, &[param(&hit.mbid.as_str()), param(mbid)])
         .await?;
     let mut editions: Vec<Edition> = Vec::new();
     for row in &rows {

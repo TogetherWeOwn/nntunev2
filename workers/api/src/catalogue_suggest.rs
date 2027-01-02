@@ -5,7 +5,7 @@ use crate::{
     catalogue::release_art_path,
     catalogue_credit::{Credit, Credited, CreditedArtist},
     handlers::StoreError,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 pub const SUGGEST_LIMIT: usize = 8;
@@ -40,13 +40,13 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
    t.release_mbid::text, t.release_group_mbid::text, t.artist_mbid::text FROM ( \
  (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
     s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL::text AS edition \
-  FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
+  FROM mb_search_track s LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)) \
   ORDER BY score DESC, s.title, s.mbid LIMIT $7) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score, NULL \
-  FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
+  FROM public.mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
   WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)) \
     AND NOT (lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4))) \
   ORDER BY score DESC, d.title, s.mbid LIMIT $7) \
@@ -55,7 +55,7 @@ UNION ALL (SELECT 2, t.mbid::text, coalesce(/* titles:begin */to_jsonb(printed) 
     r.release_group_mbid, e.artist_mbid, similarity(e.title, $1) + 0.3 * ln(1 + e.pop) AS score, e.title AS edition \
   FROM (SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.release_mbid AS canonical \
         FROM mb_search_edition p JOIN mb_search_track s ON s.mbid = p.recording_mbid \
-        LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
+        LEFT JOIN public.mb_recording_display_title d ON d.recording_mbid = s.mbid \
         WHERE $3 >= 5 AND lower(p.title) LIKE $2 AND ($4::text IS NULL OR p.title ~* ('^' || $4)) \
           AND NOT coalesce(lower(s.title) LIKE $2 AND ($4::text IS NULL OR s.title ~* ('^' || $4)), false) \
           AND NOT coalesce(lower(d.title) LIKE $2 AND ($4::text IS NULL OR d.title ~* ('^' || $4)), false) \
@@ -233,7 +233,7 @@ pub(crate) async fn suggest_mirror(
     let editions = crate::catalogue_search::Editions::read(db).await?;
     let statement = editions.statement(&PREFIX, PREFIX_SQL);
     let rows = db
-        .query_typed(
+        .query_with_overlays(
             statement,
             &[
                 (q, Type::TEXT),

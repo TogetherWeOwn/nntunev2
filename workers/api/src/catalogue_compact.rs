@@ -1,4 +1,12 @@
-use crate::catalogue::{display_title, display_title_join, track_title, TrackTitles};
+use crate::catalogue::{display_title, track_title, TrackTitles};
+
+macro_rules! packed_display_title_join {
+    () => {
+        " LEFT JOIN mb_pruned.mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
+    };
+}
+
+pub(crate) use packed_display_title_join;
 
 // `to_regclass` would raise for a reader without USAGE on `mb_pruned`, which is every
 // reader until the marker exists.
@@ -74,7 +82,7 @@ pub(crate) const LIBRARY_ENRICHMENT: &str = concat!(
            NULL::smallint AS medium_no, NULL::smallint AS track_no,
            NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name
     FROM mb_pruned.mb_recording_lookup($2::uuid[]) rec",
-    display_title_join!(),
+    packed_display_title_join!(),
     "
     UNION ALL
     SELECT 'track', r.recording_mbid::text, NULL, NULL, r.release_mbid::text,
@@ -151,7 +159,7 @@ const RELEASE_TRACKS: &str = concat!(
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
       ON rec.mbid = t.recording_mbid",
-    display_title_join!(),
+    packed_display_title_join!(),
     "
     LEFT JOIN releases r ON true",
     performer_join!("t.recording_mbid"),
@@ -191,7 +199,7 @@ macro_rules! member_tracks {
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
       ON rec.mbid = t.recording_mbid",
-            display_title_join!(),
+            packed_display_title_join!(),
             "
     JOIN releases r ON r.mbid = t.rel",
             performer_join!("t.recording_mbid"),
