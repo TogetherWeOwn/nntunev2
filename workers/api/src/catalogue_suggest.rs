@@ -23,15 +23,15 @@ const PREFIX_SQL: &str = "\
 (WITH o AS MATERIALIZED (SELECT mark || split_part(replace($2, '%', '_'), '_', 1) AS low, \
    repeat('_', length(mark)) || $2 AS pattern, '^' || repeat('.', length(mark)) || $4 AS exact \
  FROM unnest($7::text[]) mark) \
-(SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note \
+(SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) AS score, name AS sort_name \
  FROM (SELECT mbid, name, releases FROM mb_search_artist \
        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
   UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, releases FROM mb_search_artist \
     WHERE lower(name) ~>=~ o.low AND lower(name) ~<~ (o.low || chr(1114111)) \
       AND lower(name) LIKE o.pattern AND (o.exact IS NULL OR name ~* o.exact) \
     ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) a) s \
- ORDER BY (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $5) \
-UNION ALL (SELECT 1, mbid::text, name, artist_name, type \
+ ORDER BY score DESC, name, mbid LIMIT $5) \
+UNION ALL (SELECT 1, mbid::text, name, artist_name, type, (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) AS score, name AS sort_name \
  FROM (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
        WHERE lower(name) LIKE $2 AND ($4::text IS NULL OR name ~* ('^' || $4)) \
   UNION ALL SELECT a.* FROM o CROSS JOIN LATERAL (SELECT mbid, name, artist_name, type, releases FROM mb_search_album \
@@ -110,7 +110,7 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type \
   CROSS JOIN LATERAL (SELECT count(*)::integer AS releases FROM mb_release x WHERE x.release_group_mbid = g.mbid) r \
   LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
   WHERE r.releases > 0 AND NOT EXISTS (SELECT FROM mb_search_album v WHERE v.mbid = g.mbid)) s \
- WHERE $3 >= 4 ORDER BY (CASE WHEN cardinality($7) = 0 AND lower(name) = $1 THEN 1.0 ELSE similarity(name, $1) END) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT $6))";
+ WHERE $3 >= 4 ORDER BY score DESC, name, mbid LIMIT $6))";
 
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
@@ -130,7 +130,7 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
     let (mut q, mut playable) = (None, false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
-            "q" if q.is_none() => q = Some(value.split_whitespace().collect::<Vec<_>>().join(" ")),
+            "q" if q.is_none() => q = Some(crate::catalogue_search::typed(&value)),
             "playable" if !playable && value == "1" => playable = true,
             _ => return None,
         }
@@ -151,16 +151,6 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
 }
 
 impl SuggestQuery {
-    fn like_pattern(&self) -> String {
-        use crate::catalogue_search::{like_pattern, literal_pattern, only_marks};
-        let pattern = if only_marks(&self.q) {
-            literal_pattern(&self.q)
-        } else {
-            like_pattern(&self.q)
-        };
-        format!("{pattern}%")
-    }
-
     /// Artists, albums and tracks to read: the usual few, or wider for `playable=1`.
     fn rows(&self) -> [i64; 3] {
         let widen = if self.playable { PLAYABLE_WIDEN } else { 1 };
@@ -338,29 +328,50 @@ pub(crate) async fn suggest_mirror(
     if literal < 2 {
         return Ok(Vec::new());
     }
-    let pattern = query.like_pattern();
     let [artists, albums, tracks] = query.rows();
-    let exact = crate::catalogue_search::exact_pattern(q);
     let marks = crate::catalogue_search::only_marks(q);
     let openings = match marks {
         true => Vec::new(),
         false => crate::catalogue_search::openings(&query.marks),
     };
     let prefixes = async {
-        db.query_with_overlays(
-            PREFIX_SQL,
-            &[
-                (q, Type::TEXT),
-                (&pattern, Type::TEXT),
-                (&literal, Type::INT4),
-                (&exact, Type::TEXT),
-                (&artists, Type::INT8),
-                (&albums, Type::INT8),
-                (&openings, Type::TEXT_ARRAY),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)
+        use unicode_normalization::UnicodeNormalization;
+        let other: String = q.nfd().collect();
+        let mut reads = 0;
+        let mut rows = Vec::new();
+        for text in std::iter::once(q).chain((&other != q).then_some(&other)) {
+            let exact = crate::catalogue_search::exact_pattern(text);
+            for prefix in crate::catalogue_search::prefixes(text) {
+                reads += 1;
+                let pattern = format!("{prefix}%");
+                rows.extend(
+                    db.query_with_overlays(
+                        PREFIX_SQL,
+                        &[
+                            (text, Type::TEXT),
+                            (&pattern, Type::TEXT),
+                            (&literal, Type::INT4),
+                            (&exact, Type::TEXT),
+                            (&artists, Type::INT8),
+                            (&albums, Type::INT8),
+                            (&openings, Type::TEXT_ARRAY),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?,
+                );
+            }
+        }
+        if reads == 1 {
+            rows.iter()
+                .map(suggestion)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| StoreError)
+        } else {
+            crate::catalogue_search::ranked(db, rows, suggestion, |s| s.kind as u8)
+                .await
+                .map_err(|_| StoreError)
+        }
     };
     let songs = async {
         if literal < 5 {
@@ -370,13 +381,9 @@ pub(crate) async fn suggest_mirror(
         let limit = usize::try_from(tracks).map_err(|_| StoreError)?;
         crate::catalogue_search::suggested_tracks(db, text, limit).await
     };
-    let (rows, songs) = futures_util::future::try_join(prefixes, songs).await?;
-    let mut found: Vec<Suggestion> = rows
-        .iter()
-        .map(suggestion)
-        .collect::<Result<_, _>>()
-        .map_err(|_| StoreError)?;
+    let (mut found, songs) = futures_util::future::try_join(prefixes, songs).await?;
     found.extend(songs.into_iter().map(track_suggestion));
+    limit_kinds(&mut found, [artists, albums, tracks]);
     if !marks
         && q.contains(' ')
         && q.chars().count() >= 4
@@ -395,12 +402,19 @@ pub(crate) async fn suggest_mirror(
 
 /// Cut a wide `playable=1` read back to the usual few of each kind, best ranked first.
 pub fn trim(found: &mut Vec<Suggestion>) {
+    limit_kinds(
+        found,
+        [ARTISTS_SHOWN, ALBUMS_SHOWN, SUGGEST_LIMIT].map(|n| n as i64),
+    );
+}
+
+fn limit_kinds(found: &mut Vec<Suggestion>, [artists, albums, tracks]: [i64; 3]) {
     let mut seen = [0; 3];
     found.retain(|s| {
         let (n, most) = match s.kind {
-            Kind::Artist => (&mut seen[0], ARTISTS_SHOWN),
-            Kind::Album => (&mut seen[1], ALBUMS_SHOWN),
-            Kind::Track => (&mut seen[2], SUGGEST_LIMIT),
+            Kind::Artist => (&mut seen[0], artists),
+            Kind::Album => (&mut seen[1], albums),
+            Kind::Track => (&mut seen[2], tracks),
         };
         *n += 1;
         *n <= most
@@ -561,13 +575,22 @@ mod tests {
             parse_suggest_query(raw).map(|p| p.q)
         }
         assert_eq!(q("q=%20Tayl%20%20Swift"), Some("tayl swift".into()));
+        assert_eq!(q("q=De%CC%81ja%CC%80"), Some("déjà".into()));
+        assert_eq!(q("q=I%CC%87pekli"), Some("İpekli".into()));
+        assert_eq!(q("q=i%CC%87pekli"), Some("i\u{307}pekli".into()));
         assert_eq!(q("q=t"), None);
         assert_eq!(q(&format!("q={}", "a".repeat(51))), None);
         assert_eq!(
             q(&format!("q={}", "a".repeat(50))).map(|q| q.len()),
             Some(50)
         );
-        let pattern = |q: &str| parse_suggest_query(q).unwrap().like_pattern();
+        let pattern = |q: &str| {
+            let query = parse_suggest_query(q).unwrap();
+            format!(
+                "{}%",
+                crate::catalogue_search::prefixes(&query.q).next().unwrap()
+            )
+        };
         assert_eq!(pattern("q=Anti-H"), "anti_h%");
         assert_eq!(pattern("q=short%20n%27%20sw"), "short n_ sw%");
         assert_eq!(q("q=%27%27%27%27t"), Some("t".into()));
@@ -588,7 +611,7 @@ mod tests {
         assert!(openings("q=selfie").contains(&"“".to_owned()));
         let dotted = parse_suggest_query("q=%23%C4%B0zmir").unwrap();
         assert_eq!((dotted.marks.as_str(), dotted.q.as_str()), ("#", "İzmir"));
-        assert_eq!(dotted.like_pattern(), "i%zmir%");
+        assert_eq!(pattern("q=%23%C4%B0zmir"), "i%zmir%");
         for bad in ["q=ab&limit=3", "q=ab&q=cd", "q=a%00b", ""] {
             assert_eq!(q(bad), None, "{bad}");
         }

@@ -1,8 +1,12 @@
+import { ApiError } from '../api/client.js';
+import { readTrack, type CatalogueTrack } from '../catalogue/client.js';
+import type { ListenerOwner, Owned } from '../listener/ownership.js';
 import { toLibraryItems, type LibraryItem } from './cache.js';
 
 export interface RecentPlay {
 	key: string;
 	trackId: string;
+	recordingMbid?: string;
 	playedAt: Date;
 }
 
@@ -22,7 +26,7 @@ export async function loadRecentPlays(client: {
 	if (!Array.isArray(items) || items.length > MAX_PLAYS) throw new Error('Invalid listening history');
 	const keys = new Set<string>();
 	return items.map((item: unknown) => {
-		const { play_id, track_id, played_at } = (item ?? {}) as Record<string, unknown>;
+		const { play_id, track_id, recording_mbid, played_at } = (item ?? {}) as Record<string, unknown>;
 		if (!isId(play_id) || !isId(track_id) || typeof played_at !== 'number' ||
 			!Number.isSafeInteger(played_at) || played_at < 0 || played_at > MAX_UNIX_SECONDS) {
 			throw new Error('Invalid listening history');
@@ -30,7 +34,10 @@ export async function loadRecentPlays(client: {
 		const key = `${track_id}:${play_id}`;
 		if (keys.has(key)) throw new Error('Invalid listening history');
 		keys.add(key);
-		return { key, trackId: track_id, playedAt: new Date(played_at * 1000) };
+		return {
+			key, trackId: track_id, ...(typeof recording_mbid === 'string' && { recordingMbid: recording_mbid }),
+			playedAt: new Date(played_at * 1000)
+		};
 	});
 }
 
@@ -54,6 +61,33 @@ export function recentPlayItems(payload: unknown): Map<string, LibraryItem> {
 		}
 	}
 	return new Map([...found].map(([id, { item }]) => [id, item]));
+}
+
+/** `/v1/library` lists only the newest songs. This looks up the plays it leaves out and keeps the ones that still play. */
+export async function unlistedPlayItems(
+	owner: ListenerOwner, plays: readonly RecentPlay[], listed: ReadonlyMap<string, unknown>, signal: AbortSignal
+): Promise<Map<string, Owned<LibraryItem>>> {
+	const recordings = new Map(plays.filter(({ trackId }) => !listed.has(trackId)).map((play) => [play.trackId, play.recordingMbid ?? play.trackId]));
+	const found = new Map<string, Owned<CatalogueTrack> | null>();
+	const todo = [...new Set(recordings.values())];
+	const lane = async () => {
+		for (let mbid = todo.shift(); mbid && !signal.aborted; mbid = todo.shift()) {
+			try {
+				found.set(mbid, await readTrack(owner, mbid, signal));
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 401) throw error;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: 4 }, lane));
+	return new Map([...recordings].flatMap(([trackId, recording]) => {
+		const track = found.get(recording);
+		if (!track?.available) return [];
+		const { mbid, track_id, title, artist, artist_mbid, release, release_mbid, duration_ms, art_url } = track;
+		return [[trackId, owner.own<LibraryItem>({
+			id: track_id ?? mbid, recording_mbids: [mbid], title, ...(artist && { artist }), artist_mbid, release, release_mbid, duration_ms, art_url
+		})] as const];
+	}));
 }
 
 export function recentPlayTitles(payload: unknown): Map<string, string> {

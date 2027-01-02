@@ -5,6 +5,7 @@ use tokio_postgres::{
     types::{ToSql, Type},
     Error, Row,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     catalogue::{release_art_path, Audio, Playable, ReleasePosition, TrackTitles},
@@ -59,6 +60,8 @@ macro_rules! search_statement {
 
 const ARTISTS_SQL: &str = search_statement!(include_str!("catalogue_search/artists.sql"));
 const ALBUMS_SQL: &str = search_statement!(include_str!("catalogue_search/albums.sql"));
+const UNICODE_ALBUMS_SQL: &str =
+    search_statement!(include_str!("catalogue_search/albums_unicode.sql"));
 const TRACKS_SQL: &str = search_statement!(include_str!("catalogue_search/tracks.sql"));
 /// The word similarity a row needs to match. A kind's strict rows are the answer when they fill a
 /// page, its loose ones otherwise.
@@ -121,11 +124,17 @@ impl SearchQuery {
     }
 }
 
+/// Collapse whitespace and compose accents before counting code points and parsing tags.
+pub(crate) fn typed(value: &str) -> String {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    words.join(" ").nfc().collect()
+}
+
 pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
     let (mut q, mut limit, mut types, mut playable) = (None, None, Vec::new(), false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
-            "q" if q.is_none() => q = Some(value.split_whitespace().collect::<Vec<_>>().join(" ")),
+            "q" if q.is_none() => q = Some(typed(&value)),
             "limit" if limit.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 limit = Some(value.parse().unwrap_or(0))
             }
@@ -391,15 +400,40 @@ pub(crate) fn searched(q: &str) -> String {
         .join("İ")
 }
 
-/// `q` as the LIKE pattern that finds candidates through the indexes: punctuation is `_`,
-/// any one character. [`exact_pattern`] then holds each mark to its spellings.
+/// PostgreSQL lowercases NFC names without recomposing them. For example, H plus
+/// a line below becomes two characters, while lowercase ẖ is one.
+fn lower_variant(c: char) -> Option<String> {
+    if c.is_ascii() || c.to_uppercase().count() == 1 {
+        return None;
+    }
+    // Uppercase only the base. Full uppercase turns a Greek iota subscript
+    // into a separate capital iota, which cannot compose back into the vowel.
+    let mut parts = std::iter::once(c).nfd();
+    let lower: String = parts
+        .next()?
+        .to_uppercase()
+        .chain(parts)
+        .nfc()
+        .flat_map(char::to_lowercase)
+        .collect();
+    (lower.chars().count() > 1 && lower.nfc().eq([c])).then_some(lower)
+}
+
+/// Keep the first letter literal for the prefix index. `prefixes` reads
+/// both spellings when a capital and its lowercase form compose differently.
 pub(crate) fn like_pattern(q: &str) -> String {
+    like(q, true)
+}
+
+fn like(q: &str, indexed_prefix: bool) -> String {
     let mut pattern = String::new();
     for c in searched(q).chars() {
         // lower('İ') is i on English libc and i plus a dot on English ICU.
         // LIKE has no optional character. The exact pattern checks the original name.
         if c == 'İ' {
             pattern.push_str("i%");
+        } else if (!indexed_prefix || !pattern.is_empty()) && lower_variant(c).is_some() {
+            pattern.push_str("_%");
         } else {
             pattern.push(if spellings(c).is_some() { '_' } else { c });
         }
@@ -407,33 +441,41 @@ pub(crate) fn like_pattern(q: &str) -> String {
     pattern
 }
 
-/// Check the original spelling only where the LIKE pattern uses a wildcard.
+/// Check the original spelling so wildcards cannot match unrelated letters or marks.
 pub(crate) fn exact_pattern(q: &str) -> Option<String> {
     let q = searched(q);
-    let needs_exact = q.chars().any(|c| c == 'İ' || spellings(c).is_some());
-    needs_exact.then(|| {
-        let mut pattern = String::new();
-        for c in q.chars() {
-            let Some(all) = spellings(c) else {
-                match c {
-                    'İ' => pattern.push_str("(?:İ|i\u{307}?)"),
-                    'i' => pattern.push_str("[iİ]"),
-                    _ => pattern.push(c),
-                }
-                continue;
-            };
-            pattern.push('[');
-            for spelling in all.chars() {
-                // Inside brackets a backslash keeps ASCII punctuation literal.
-                if spelling.is_ascii_punctuation() {
-                    pattern.push('\\');
-                }
-                pattern.push(spelling);
-            }
-            pattern.push(']');
+    let needs_exact = q
+        .chars()
+        .any(|c| c == 'İ' || spellings(c).is_some() || lower_variant(c).is_some());
+    needs_exact.then(|| literal_regex(&q))
+}
+
+fn literal_regex(q: &str) -> String {
+    let mut pattern = String::new();
+    for c in q.chars() {
+        if let Some(other) = lower_variant(c) {
+            pattern.push_str(&format!("(?:{c}|{other})"));
+            continue;
         }
-        pattern
-    })
+        let Some(all) = spellings(c) else {
+            match c {
+                'İ' => pattern.push_str("(?:İ|i\u{307})"),
+                'i' => pattern.push_str("[iİ]"),
+                _ => pattern.push(c),
+            }
+            continue;
+        };
+        pattern.push('[');
+        for spelling in all.chars() {
+            // Inside brackets a backslash keeps ASCII punctuation literal.
+            if spelling.is_ascii_punctuation() {
+                pattern.push('\\');
+            }
+            pattern.push(spelling);
+        }
+        pattern.push(']');
+    }
+    pattern
 }
 
 #[derive(Clone, Copy)]
@@ -445,11 +487,16 @@ enum Kind {
 }
 
 impl Kind {
-    fn statement(self, editions: Editions, pairs: Pairs) -> &'static str {
+    fn statement(self, editions: Editions, pairs: Pairs, unicode: bool) -> &'static str {
         static TRACKS: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
         static ALBUMS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        static UNICODE_ALBUMS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         match self {
             Self::Artists => ARTISTS_SQL,
+            Self::Albums if unicode && pairs == Pairs::Read => UNICODE_ALBUMS_SQL,
+            Self::Albums if unicode => {
+                UNICODE_ALBUMS.get_or_init(|| crate::catalogue::cut(UNICODE_ALBUMS_SQL, "pairs"))
+            }
             Self::Albums if pairs == Pairs::Read => ALBUMS_SQL,
             Self::Albums => ALBUMS.get_or_init(|| crate::catalogue::cut(ALBUMS_SQL, "pairs")),
             Self::Tracks | Self::SuggestedTracks => editions.statement(&TRACKS, TRACKS_SQL),
@@ -519,7 +566,7 @@ impl Pairs {
 /// (dropped it, or took the API's right to read it), or anything else, a timeout or cancellation
 /// included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     Withdrawn,
     Other,
 }
@@ -541,7 +588,7 @@ impl From<Error> for Failure {
 }
 
 fn contains(value: &str) -> String {
-    format!("%{}%", like_pattern(value))
+    format!("%{}%", like(value, false))
 }
 
 async fn run<T, E: Into<Failure>>(
@@ -555,10 +602,140 @@ async fn run<T, E: Into<Failure>>(
     if !wanted {
         return Ok(Vec::new());
     }
-    let rows = search_rows(db, statement, query, only).await?;
-    rows.iter()
-        .map(|row| hit(row).map_err(Into::into))
-        .collect()
+    let mut rows = Vec::new();
+    let mut reads = 0;
+    for spelling in std::iter::once(query).chain(query.decomposed().as_ref()) {
+        for pattern in prefixes(&spelling.text) {
+            reads += 1;
+            rows.extend(search_rows(db, statement, spelling, only, pattern).await?);
+        }
+    }
+    if reads == 1 {
+        return rows
+            .iter()
+            .map(|row| hit(row).map_err(Into::into))
+            .collect();
+    }
+    Ok(ranked(db, rows, hit, |_| 0)
+        .await?
+        .into_iter()
+        .take(query.limit)
+        .collect())
+}
+
+impl SearchQuery {
+    // Bind a second spelling only when necessary. Keep indexed columns untouched.
+    fn decomposed(&self) -> Option<Self> {
+        if self.text.is_ascii() {
+            return None;
+        }
+        let text: String = self.text.nfd().collect();
+        if text == self.text {
+            return None;
+        }
+        Some(Self {
+            text,
+            ..self.clone()
+        })
+    }
+}
+
+pub(crate) fn prefixes(text: &str) -> impl Iterator<Item = String> {
+    let pattern = if only_marks(text) {
+        literal_pattern(text)
+    } else {
+        like_pattern(text)
+    };
+    let mut chars = pattern.chars();
+    let alternate = chars.next().and_then(lower_variant).map(|mut other| {
+        other.push_str(chars.as_str());
+        other
+    });
+    std::iter::once(pattern).chain(alternate)
+}
+
+// Merge in SQL order, including the title before printed-title substitution. Keep the highest
+// scoring edition of each recording before applying the caller's limits.
+pub(crate) async fn ranked<T, E: Into<Failure>>(
+    db: &impl PgQuery,
+    rows: Vec<Row>,
+    hit: fn(&Row) -> Result<T, E>,
+    kind: fn(&T) -> u8,
+) -> Result<Vec<T>, Failure> {
+    let mut ranked = Vec::new();
+    for row in &rows {
+        let item = hit(row).map_err(Into::into)?;
+        ranked.push((
+            kind(&item),
+            row.try_get::<_, f64>("score")?,
+            row.try_get::<_, String>("sort_name")?,
+            row.try_get::<_, String>("mbid")?,
+            item,
+        ));
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+    // Rust byte order can disagree with the mirror's collation. Only ask for
+    // collation ranks if equal scores actually need distinct names compared.
+    let mut order = std::collections::HashMap::new();
+    if ranked
+        .windows(2)
+        .any(|w| w[0].0 == w[1].0 && w[0].1.total_cmp(&w[1].1).is_eq() && w[0].2 != w[1].2)
+    {
+        let names: Vec<_> = ranked.iter().map(|r| r.2.as_str()).collect();
+        let sql =
+            "SELECT name, dense_rank() OVER (ORDER BY name) FROM unnest($1::text[]) AS names(name)";
+        for row in db.query_typed(sql, &[(&names, Type::TEXT_ARRAY)]).await? {
+            order.insert(row.try_get::<_, String>(0)?, row.try_get::<_, i64>(1)?);
+        }
+    }
+    for tied in ranked.chunk_by_mut(|a, b| a.0 == b.0 && a.1.total_cmp(&b.1).is_eq()) {
+        tied.sort_by(|a, b| {
+            order
+                .get(&a.2)
+                .cmp(&order.get(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    Ok(ranked
+        .into_iter()
+        .filter_map(|(kind, _, _, id, item)| seen.insert((kind, id)).then_some(item))
+        .collect())
+}
+
+// A tag can have a different normalization from every other field in the row.
+// Keep both patterns on the parameter side so the planner can use the indexes.
+#[derive(Default)]
+struct Tag {
+    pattern: Option<String>,
+    alternate: Option<String>,
+    exact: Option<String>,
+}
+
+impl Tag {
+    fn new(value: Option<&str>, pattern: fn(&str) -> String) -> Self {
+        let Some(value) = value else {
+            return Self::default();
+        };
+        let other: String = value.nfd().collect();
+        let alternate = (other != value).then(|| pattern(&other));
+        let exact = if alternate.is_some()
+            && (exact_pattern(value).is_some() || exact_pattern(&other).is_some())
+        {
+            Some(format!(
+                "(?:{}|{})",
+                literal_regex(&searched(value)),
+                literal_regex(&searched(&other))
+            ))
+        } else {
+            exact_pattern(value)
+        };
+        Self {
+            pattern: Some(pattern(value)),
+            alternate,
+            exact,
+        }
+    }
 }
 
 // Share parameter construction and the overlay query across all three hit types.
@@ -567,39 +744,29 @@ async fn search_rows(
     (kind, editions, pairs): (Kind, Editions, Pairs),
     query: &SearchQuery,
     only: Option<&[String]>,
+    pattern: String,
 ) -> Result<Vec<Row>, Failure> {
     let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
     let filters = &query.filters;
     let marks = filters.is_empty() && only_marks(&query.text);
-    let (text, pattern) = if marks {
-        ("", literal_pattern(&query.text))
-    } else {
-        (query.text.as_str(), like_pattern(&query.text))
-    };
+    let text = if marks { "" } else { query.text.as_str() };
     // With a tag the text already matches anywhere (`wide`).
     let openings = if filters.is_empty() && !marks {
         openings(&query.text)
     } else {
         Vec::new()
     };
-    let [artist, album, track] = [&filters.artist, &filters.album, &filters.track]
-        .map(|value| value.as_deref().map(contains));
+    let artist = Tag::new(filters.artist.as_deref(), contains);
+    let album = Tag::new(filters.album.as_deref(), contains);
+    let track = Tag::new(filters.track.as_deref(), contains);
+    let genre = Tag::new(filters.genre.as_deref(), |q| like(q, false));
+    let label = Tag::new(filters.label.as_deref(), |q| like(q, false));
     let (from, to) = filters.years.map_or((None, None), |(from, to)| {
         (Some(i32::from(from)), Some(i32::from(to)))
     });
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
-    let [genre, label] =
-        [&filters.genre, &filters.label].map(|value| value.as_deref().map(like_pattern));
     let text_exact = exact_pattern(&query.text);
-    let [artist_exact, album_exact, track_exact, genre_exact, label_exact] = [
-        &filters.artist,
-        &filters.album,
-        &filters.track,
-        &filters.genre,
-        &filters.label,
-    ]
-    .map(|value| value.as_deref().and_then(exact_pattern));
     let base = [
         (&text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
@@ -607,54 +774,78 @@ async fn search_rows(
         (&only, Type::TEXT_ARRAY),
     ];
     let prefix = matches!(kind, Kind::SuggestedTracks);
+    let artist_text;
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
-        Kind::Artists => vec![
-            (&artist, Type::TEXT),
-            (&wide, Type::TEXT),
-            (&genre, Type::TEXT),
-            (&text_exact, Type::TEXT),
-            (&artist_exact, Type::TEXT),
-            (&genre_exact, Type::TEXT),
-            (&openings, Type::TEXT_ARRAY),
-        ],
+        Kind::Artists => {
+            artist_text = searched(&query.text);
+            vec![
+                (&artist.pattern, Type::TEXT),
+                (&wide, Type::TEXT),
+                (&genre.pattern, Type::TEXT),
+                (&text_exact, Type::TEXT),
+                (&artist.exact, Type::TEXT),
+                (&genre.exact, Type::TEXT),
+                (&artist_text, Type::TEXT),
+                (&artist.alternate, Type::TEXT),
+                (&genre.alternate, Type::TEXT),
+            ]
+        }
         Kind::Albums => vec![
-            (&artist, Type::TEXT),
-            (&album, Type::TEXT),
+            (&artist.pattern, Type::TEXT),
+            (&album.pattern, Type::TEXT),
             (&from, Type::INT4),
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
-            (&genre, Type::TEXT),
-            (&label, Type::TEXT),
+            (&genre.pattern, Type::TEXT),
+            (&label.pattern, Type::TEXT),
             (&text_exact, Type::TEXT),
-            (&artist_exact, Type::TEXT),
-            (&album_exact, Type::TEXT),
-            (&genre_exact, Type::TEXT),
-            (&label_exact, Type::TEXT),
-            (&openings, Type::TEXT_ARRAY),
+            (&artist.exact, Type::TEXT),
+            (&album.exact, Type::TEXT),
+            (&genre.exact, Type::TEXT),
+            (&label.exact, Type::TEXT),
+            (&artist.alternate, Type::TEXT),
+            (&album.alternate, Type::TEXT),
+            (&genre.alternate, Type::TEXT),
+            (&label.alternate, Type::TEXT),
         ],
         Kind::Tracks | Kind::SuggestedTracks => vec![
-            (&artist, Type::TEXT),
-            (&album, Type::TEXT),
-            (&track, Type::TEXT),
+            (&artist.pattern, Type::TEXT),
+            (&album.pattern, Type::TEXT),
+            (&track.pattern, Type::TEXT),
             (&from, Type::INT4),
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
-            (&genre, Type::TEXT),
-            (&label, Type::TEXT),
+            (&genre.pattern, Type::TEXT),
+            (&label.pattern, Type::TEXT),
             (&text_exact, Type::TEXT),
-            (&artist_exact, Type::TEXT),
-            (&album_exact, Type::TEXT),
-            (&track_exact, Type::TEXT),
-            (&genre_exact, Type::TEXT),
-            (&label_exact, Type::TEXT),
-            (&openings, Type::TEXT_ARRAY),
-            (&prefix, Type::BOOL),
+            (&artist.exact, Type::TEXT),
+            (&album.exact, Type::TEXT),
+            (&track.exact, Type::TEXT),
+            (&genre.exact, Type::TEXT),
+            (&label.exact, Type::TEXT),
+            (&artist.alternate, Type::TEXT),
+            (&album.alternate, Type::TEXT),
+            (&track.alternate, Type::TEXT),
+            (&genre.alternate, Type::TEXT),
+            (&label.alternate, Type::TEXT),
         ],
     };
-    let params: Vec<_> = base.into_iter().chain(own).collect();
-    db.query_with_overlays(kind.statement(editions, pairs), &params)
+    // Ordinary album reads need neither cross-spelling rank columns nor extra tag bindings.
+    let unicode = !query.text.is_ascii()
+        || [&artist, &album, &genre, &label]
+            .iter()
+            .any(|tag| tag.alternate.is_some());
+    let mut params: Vec<_> = base.into_iter().chain(own).collect();
+    if matches!(kind, Kind::Albums) && !unicode {
+        params.truncate(17);
+    }
+    params.push((&openings, Type::TEXT_ARRAY));
+    if matches!(kind, Kind::Tracks | Kind::SuggestedTracks) {
+        params.push((&prefix, Type::BOOL));
+    }
+    db.query_with_overlays(kind.statement(editions, pairs, unicode), &params)
         .await
         .map_err(Failure::from)
 }

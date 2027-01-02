@@ -1,6 +1,6 @@
 use crate::client::{decode, encode};
 use crate::link::WireFileList;
-use crate::record::{standing, Line, Record, Said, Standing, AFTER_A_LOSS, UNRECORDED};
+use crate::record::{Line, Record, Said, Standing, AFTER_A_LOSS, UNRECORDED};
 use crate::wire::{WireJob, WireMatch};
 use crate::{
     config, FetchJob, FetchRequest, FileId, HttpMusicSource, HttpResponse, HttpTransport, JobId,
@@ -59,7 +59,7 @@ impl<T: HttpTransport, R: Record> HttpMusicSource<T, R> {
         path: &str,
         body: Option<Vec<u8>>,
         allow: impl FnOnce(&Standing) -> Result<(), MusicSourceError>,
-    ) -> Result<(HttpResponse, Vec<Line>), MusicSourceError> {
+    ) -> Result<(HttpResponse, Standing), MusicSourceError> {
         let label = self.own_label().await?;
         let verb = match method {
             Method::Get => "GET",
@@ -72,9 +72,8 @@ impl<T: HttpTransport, R: Record> HttpMusicSource<T, R> {
         let mut n = 0;
         let number = &mut n;
         self.record
-            .append(|lines| {
-                let standing = standing(lines);
-                allow(&standing)?;
+            .append(|standing| {
+                allow(standing)?;
                 *number = standing.next;
                 Ok(Line::Sent {
                     n: *number,
@@ -98,8 +97,8 @@ impl<T: HttpTransport, R: Record> HttpMusicSource<T, R> {
             status: response.status,
             said: said(&response),
         };
-        let lines = self.record.append(|_| Ok(answer)).await;
-        Ok((response, lines.map_err(|_| MusicSourceError::Transport)?))
+        let now = self.record.append(|_| Ok(answer)).await;
+        Ok((response, now.map_err(|_| MusicSourceError::Transport)?))
     }
 }
 
@@ -138,7 +137,11 @@ impl<T: HttpTransport, R: Record> MusicSource for HttpMusicSource<T, R> {
 
     async fn open_start(&self, limit: u32) -> Result<Option<StartId>, MusicSourceError> {
         // Nothing is asked of the source while no answer could give a slot.
-        standing(&self.record.lines().await?).room(limit, Some(0), self.record.now())?;
+        let now = self.record.standing().await?;
+        now.room(limit, Some(0), self.record.now())?;
+        if !self.record.is_whole().await? {
+            return Err(MusicSourceError::NoSlot("source_record_incomplete"));
+        }
         // The source refuses what NNTune cannot see only while its own cap is NNTune's limit.
         let own = self.own_key().await?;
         if own.max_jobs_in_flight != limit {
@@ -149,7 +152,7 @@ impl<T: HttpTransport, R: Record> MusicSource for HttpMusicSource<T, R> {
         let opened = self
             .recorded(Method::Post, "/v1/starts", None, room)
             .await?;
-        let (response, lines) = opened;
+        let (response, now) = opened;
         let start = match decode::<serde_json::Value>(&response) {
             Err(MusicSourceError::NotFound) => {
                 return Err(MusicSourceError::NoSlot("source_has_no_starts"));
@@ -160,7 +163,7 @@ impl<T: HttpTransport, R: Record> MusicSource for HttpMusicSource<T, R> {
                 .and_then(|id| StartId::parse(&id).ok()),
         };
         let start = start.ok_or(MusicSourceError::BadResponse("no start id"))?;
-        if !standing(&lines).holds_slot(&start, limit) {
+        if !now.holds_slot(&start, limit) {
             self.close_start(&start).await;
             return Err(MusicSourceError::NoSlot("waiting_for_slot"));
         }
@@ -171,18 +174,15 @@ impl<T: HttpTransport, R: Record> MusicSource for HttpMusicSource<T, R> {
         let path = format!("/v1/starts/{start}");
         let any = |_: &Standing| Ok(());
         let asked = self.recorded(Method::Delete, &path, None, any).await;
-        asked.is_ok_and(|(_, lines)| {
-            let now = standing(&lines);
-            now.knows(start) && now.open.iter().all(|open| &open.id != start)
-        })
+        asked
+            .is_ok_and(|(_, now)| now.knows(start) && now.open.iter().all(|open| &open.id != start))
     }
 
     async fn settle_starts(&self, held: &[StartId]) {
-        let Ok(lines) = self.record.lines().await else {
+        let Ok(now) = self.record.standing().await else {
             return;
         };
-        let now = standing(&lines);
-        if now.starts_known && held.iter().any(|start| !now.knows(start)) {
+        if now.starts_known && self.record.has_opened(held).await == Ok(false) {
             let begins = AFTER_A_LOSS.to_owned();
             let at = self.record.now();
             let _ = self
@@ -299,7 +299,7 @@ mod tests {
 
     use super::*;
     use crate::client::tests::{client, reply, run, script, Reply, Script};
-    use crate::record::{MemoryRecord, BEFORE_THE_STARTS, FROM_THE_FIRST};
+    use crate::record::{standing, MemoryRecord, BEFORE_THE_STARTS, FROM_THE_FIRST};
     use crate::{FetchKind, HttpRequest, JobState, SourceId};
 
     const JOB: &str =

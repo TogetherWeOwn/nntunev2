@@ -157,11 +157,11 @@ const READ_PUBLIC: &str = concat!(
 );
 const SEARCH_PUBLIC: &str = concat!(
     "SELECT COALESCE(jsonb_agg(s.summary ORDER BY s.prefix DESC, s.updated_at DESC, s.id), '[]'::jsonb)::text \
-     FROM (SELECT p.id, p.updated_at, starts_with(lower(p.name), $2) AS prefix, (",
+     FROM (SELECT p.id, p.updated_at, starts_with(lower(normalize(p.name)), $2) AS prefix, (",
     summary!(),
     " - 'folder_id' - 'daylist' - 'cover_version') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.is_public AND u.deleting_at IS NULL \
-       AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE position(w IN lower(p.name)) = 0) \
+       AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE position(w IN lower(normalize(p.name))) = 0) \
      ORDER BY prefix DESC, p.updated_at DESC, p.id LIMIT $3) s"
 );
 const READ_COVER: &str = "SELECT p.cover FROM public.member_playlists p \

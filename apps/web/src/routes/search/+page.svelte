@@ -53,6 +53,8 @@
 	];
 	const RECHECK_MS = 3000;
 	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10, PLAYLISTS_PREVIEW = 8, PLAYLISTS_PAGE = 25;
+	/** How long All still waits for lyrics and playlists once the catalogue has answered. */
+	const EXTRAS_MS = 1_000;
 
 	const player = getAppPlayer();
 	const local = browserStorage('local');
@@ -129,10 +131,13 @@
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
-	const query = $derived(applied.trim().slice(0, QUERY_MAX));
-	// Count NFC for the hint, but preserve the exact spelling for playlist matches.
-	// Also respect the API's raw scalar minimum when NFC expands a single code point.
-	const searchable = $derived([...query].length >= QUERY_MIN && [...query.normalize('NFC')].length >= QUERY_MIN);
+	// Keep the pasted spelling in links and requests. Count composed code points for hints.
+	const query = $derived(applied.replace(/\p{White_Space}+/gu, ' ').trim());
+	const length = $derived([...query.normalize('NFC')].length);
+	const lengthHint = $derived(length < QUERY_MIN || [...query].length < QUERY_MIN
+		? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		: length > QUERY_MAX ? `Shorten your search to ${QUERY_MAX} characters or fewer.` : '');
+	const searchable = $derived(!lengthHint);
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
 	const TAGS = ['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new'];
@@ -213,10 +218,12 @@
 				const lyricsRows = lyricsWanted ? searchLyrics(owner, q, signal, lyricsTab ? LYRICS_PAGE : LYRICS_PREVIEW, playableOnly) : Promise.resolve<OwnedListedTrack[]>([]);
 				const playlistRows = playlistsTab || active.id === 'all' ? client.searchPublicPlaylists(q, playlistsTab ? PLAYLISTS_PAGE : PLAYLISTS_PREVIEW, signal) : Promise.resolve<PlaylistSummary[]>([]);
 				const none: SearchResults<OwnedListedTrack> = { query: q, artists: [], albums: [], tracks: [] };
+				const catalogue = lyricsTab || playlistsTab ? Promise.resolve(none) : searchCatalogue(owner, q, active.api, signal, active.api ? 25 : 10, playableOnly);
+				const late = () => catalogue.then(() => new Promise<never>((_, reject) => setTimeout(reject, EXTRAS_MS)));
+				const extra = <T,>(rows: Promise<T[]>) => Promise.race([rows, late()]).catch((): T[] => { complete = false; return []; });
 				const found: Found = lyricsTab || playlistsTab
 					? { results: none, lyrics: lyricsTab ? await lyricsRows : [], playlists: playlistsTab ? await playlistRows : [] }
-					: await Promise.all([searchCatalogue(owner, q, active.api, signal, active.api ? 25 : 10, playableOnly), lyricsRows.catch(() => { complete = false; return [] as OwnedListedTrack[]; }), playlistRows.catch(() => { complete = false; return [] as PlaylistSummary[]; })])
-						.then(([results, lyrics, playlists]) => ({ results, lyrics, playlists }));
+					: await Promise.all([catalogue, extra(lyricsRows), extra(playlistRows)]).then(([results, lyrics, playlists]) => ({ results, lyrics, playlists }));
 				if (signal.aborted || !owner.ensureCurrent()) return;
 				if (complete) remember(owner, key, found);
 				shown = { tab: active.id, q, ...found };
@@ -257,7 +264,7 @@
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
-		query === '' ? '' : !searchable ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		query === '' ? '' : !searchable ? lengthHint
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
 	);
 	function keepRecent() {
@@ -318,7 +325,7 @@
 			{/if}
 		</div>
 	{:else if query && !searchable}
-		<p class="notice">Keep typing: search needs at least {QUERY_MIN} characters.</p>
+		<p class="notice">{lengthHint}</p>
 	{:else if query}
 		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
 	{:else if !query}

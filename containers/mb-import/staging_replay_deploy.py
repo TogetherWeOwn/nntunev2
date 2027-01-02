@@ -130,6 +130,7 @@ EVIDENCE_LAG = 300
 QUIET = "quiet.json"
 # A dispatch's marker, from its start until a stop removes it, and the mirror steps' plan receipt.
 ARMED = "armed"
+STOP_EPOCH = "stop.epoch"
 MIRROR_RECEIPT = "mirror-plan.json"
 VOLUME = {"database": "nntunev2-mb", "branch": "main"}
 MIRROR_METRICS = """SELECT json_build_object(
@@ -161,6 +162,25 @@ SELF = "containers/mb-import/staging_replay_deploy.py"
 MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply", "titles-clear")
 COMPACT_WRITES = ("compact-activate", "compact-resume", "compact-retire", "compact-undo")
 COMPACT_MODES = ("compact-pause", "compact-build", "compact-status", *COMPACT_WRITES)
+ALL_LAYOUTS = frozenset(("row", "compact", "retired"))
+ROW_ONLY = frozenset(("row",))
+BEFORE_RETIRE = frozenset(("row", "compact"))
+PACKED_ONLY = frozenset(("compact", "retired"))
+COMMANDS: dict[str, tuple[bool, frozenset[str]]] = {
+    "plan": (False, ROW_ONLY),
+    "apply": (True, ROW_ONLY),
+    "mirror-plan": (False, BEFORE_RETIRE),
+    "mirror-record": (True, ROW_ONLY),
+    "mirror-apply": (True, ROW_ONLY),
+    "titles-clear": (True, BEFORE_RETIRE),
+    "compact-pause": (False, ALL_LAYOUTS),
+    "compact-status": (False, ALL_LAYOUTS),
+    "compact-build": (False, ROW_ONLY),
+    "compact-activate": (True, BEFORE_RETIRE),
+    "compact-retire": (True, PACKED_ONLY),
+    "compact-undo": (True, BEFORE_RETIRE),
+    "compact-resume": (True, ALL_LAYOUTS),
+}
 COMPACT_STATE = "mb_pruned.mb_cc0_refresh_state"
 COMPACT_MARKER = "mb_pruned.mb_cutover_active"
 COMPACT_ARTIFACT = "mb_pruned.mb_build_artifact"
@@ -306,7 +326,8 @@ def require(condition, reason):
         raise Refused(reason)
 
 
-def command(*args, env=ENV, data=None, timeout=30, cwd=None, begin: AbstractContextManager[None] = nullcontext()):
+def command(*args: str, env: dict[str, str] = ENV, data: bytes | None = None, timeout: int = 30,
+            cwd: Path | None = None, begin: AbstractContextManager[None] = nullcontext()) -> bytes:
     """Run a command and return its output. A write passes `begin=unstopped(...)`, held while the command starts."""
     with begin:
         process = subprocess.Popen(args, stdin=None if data is None else subprocess.PIPE, stdout=subprocess.PIPE,
@@ -329,12 +350,11 @@ def finish(process, data, timeout):
 
 def parse(request: str):
     parts = request.split()
-    require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES, *COMPACT_MODES),
-            "invalid_request")
+    require(len(parts) in (2, 3) and (parts[0] == "rollback" or parts[0] in COMMANDS), "invalid_request")
     mode, ref, *proof = parts
     require(re.fullmatch(r"[a-f0-9]{40}", ref), "invalid_ref")
-    unproved = ("plan", "rollback", "mirror-plan", "compact-pause", "compact-build", "compact-status")
-    require((mode not in unproved) == bool(proof), "incorrect_plan_argument")
+    needs_plan = False if mode == "rollback" else COMMANDS[mode][0]
+    require(needs_plan == bool(proof), "incorrect_plan_argument")
     if proof:
         require(re.fullmatch(r"[a-f0-9]{64}", proof[0]), "invalid_plan_digest")
     return mode, ref, proof[0] if proof else None
@@ -359,7 +379,8 @@ def connection(config, role) -> dict[str, str]:
             "PGGSSENCMODE": "disable"}
 
 
-def sql(env, statement, *, variables=(), begin: AbstractContextManager[None] = nullcontext(), timeout=30):
+def sql(env: dict[str, str], statement: str, *, variables: tuple[str, ...] = (),
+        begin: AbstractContextManager[None] = nullcontext(), timeout: int = 30) -> str:
     return command("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", *variables, env=env,
                    data=statement.encode(), begin=begin, timeout=timeout).decode().strip()
 
@@ -457,7 +478,7 @@ def titles_confirmed(env):
     return sql(env, f"SELECT titles_sequence=sequence FROM {CHECKPOINT} WHERE singleton;") == "t"
 
 
-def pending_titles(local, env):
+def pending_titles(local: str, env: dict[str, str]) -> dict[str, str | int] | None:
     with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='track_title'").fetchone():
@@ -698,7 +719,7 @@ def seed(env):
         COMMIT;""", begin=unstopped("stopped_during_mirror_step"))
 
 
-def publish(path, content, mode=0o644):
+def publish(path: Path, content: bytes, mode: int = 0o644):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as target:
         temporary = Path(target.name)
         try:
@@ -926,23 +947,25 @@ def applier_locks():
     return stack
 
 
-def mirror(mode, ref, proof, read, migrator):
+def mirror(mode, ref: str, proof, read, migrator: dict[str, str], epoch: str = "", *, compact_active: bool = False):
     receipt = DEPLOY / MIRROR_RECEIPT
     issued = {"nonce": os.urandom(16).hex(), "ref": ref}
     if mode != "mirror-plan":
-        # Read and used under the stop lock, as apply reads its plan, so a stop withdraws it before or after.
-        with stopping():
-            require(receipt.is_file(), "stale_plan")
-            issued = json.loads(receipt.read_text())
-            require(proof == issued["plan"], "stale_plan")
+        with unstopped("stopped_during_mirror_step"):
+            require(receipt.is_file(), "stale_plan: run mirror-plan")
+            issued = cast(dict[str, str], json.loads(receipt.read_text()))
+            require(issued.get("epoch") == epoch and proof == issued["plan"], "stale_plan: run mirror-plan")
             receipt.unlink()
         # These steps write, so a later capacity report must wait for the mirror to settle again.
         (DEPLOY / QUIET).unlink(missing_ok=True)
     with applier_locks():
-        locked_mirror(mode, ref, read, migrator, issued, receipt)
+        if compact_active:
+            active, original, candidate = compact_status(migrator)
+            require(active and original is not None and original == candidate, "checkpoints_differ")
+        locked_mirror(mode, ref, read, migrator, issued, receipt, epoch)
 
 
-def locked_mirror(mode, ref, read, migrator, issued, receipt):
+def locked_mirror(mode, ref, read, migrator: dict[str, str], issued: dict[str, str], receipt, epoch: str):
     entries = mirror_entries(read)
     quiet(migrator, None, entries)
     remote = mirror_state(migrator, entries)
@@ -964,14 +987,13 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
     state = {key: value for key, value in plan.items() if key not in sizes}
     code = [hashlib.sha256(read(path)).hexdigest() for path in (*RUNNER, SELF)]
     branch = [migrator["PGHOST"], migrator["PGUSER"]]
-    digest = hashlib.sha256(json.dumps(
-        ["mirror", issued["nonce"], issued["ref"], branch, code, entries, state, remote, owner]).encode()).hexdigest()
+    digest = plan_digest(epoch, "mirror", issued["nonce"], issued["ref"], branch, code, cast(object, entries), cast(object, state), remote, owner)
     if mode == "mirror-plan":
         with unstopped("stopped_during_plan"):
-            publish(receipt, json.dumps({**issued, "plan": digest}).encode(), 0o600)
+            publish(receipt, json.dumps({**issued, "epoch": epoch, "plan": digest}).encode(), 0o600)
         print(json.dumps({"plan": digest, "ref": ref, **plan}))
         return
-    require(digest == issued["plan"], "stale_plan")
+    require(digest == issued["plan"], "stale_plan: run mirror-plan")
     require(approved(read, mode, digest, issued["ref"]), "plan_not_approved_on_main")
     if mode == "titles-clear":
         clear_titles(migrator, remote)
@@ -1127,13 +1149,49 @@ def stopping():
 
 
 @contextmanager
-def unstopped(reason):
+def unstopped(reason: str):
     """The stop lock, held only while a plan is issued or a write starts, and only while no stop has come since
     this dispatch armed. A stop so finds each write refused or under way, and one under way runs to its end.
     Callers may refuse earlier, before preparing a write; this check is the one a stop cannot slip past."""
     with stopping():
         require((DEPLOY / ARMED).exists(), reason)
         yield
+
+
+def stop_epoch() -> str:
+    path = DEPLOY / STOP_EPOCH
+    return path.read_text().strip() if path.is_file() else ""
+
+
+def plan_digest(epoch: str, *parts: object) -> str:
+    return hashlib.sha256(json.dumps([epoch, *parts]).encode()).hexdigest()
+
+
+def layout_state(active: bool, has_rows: bool) -> str:
+    return ("compact" if has_rows else "retired") if active else "row"
+
+
+def mirror_layout(migrator: dict[str, str]) -> str:
+    active, has_rows = sql(migrator, """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SET LOCAL search_path = pg_catalog;
+        SELECT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                       WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_cutover_active'),
+               EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                       WHERE n.nspname = 'public' AND c.relname = 'mb_cc0_refresh_state');
+        ROLLBACK;""").split("|")
+    require(active in ("t", "f") and has_rows in ("t", "f"), "unexpected_mirror_database")
+    return layout_state(active == "t", has_rows == "t")
+
+
+def require_layout(mode: str, layout: str):
+    if layout in COMMANDS[mode][1]:
+        return
+    if layout == "row":
+        raise Refused("compact_layout_inactive: run compact-activate")
+    if layout == "retired":
+        raise Refused("compact_layout_retired: run compact-resume")
+    recovery = "compact-resume or compact-undo" if mode in ("plan", "apply") else "compact-undo"
+    raise Refused(f"compact_layout_active: run {recovery}")
 
 
 def check_compact_identity(migrator: dict[str, str]):
@@ -1160,9 +1218,8 @@ def compact_status(migrator: dict[str, str]):
     return active == "t", checkpoint(original, CHECKPOINT), checkpoint(candidate, COMPACT_STATE)
 
 
-def compact_receipt(ref: str, active: bool, original: str | None, candidate: str | None, migrator: dict[str, str]):
-    return hashlib.sha256(json.dumps(
-        [ref, active, original, candidate, migrator["PGHOST"], migrator["PGUSER"]]).encode()).hexdigest()
+def compact_receipt(ref: str, active: bool, original: str | None, candidate: str | None, migrator: dict[str, str], epoch: str = ""):
+    return plan_digest(epoch, "compact", ref, active, original, candidate, migrator["PGHOST"], migrator["PGUSER"])
 
 
 def compact_sql(migrator: dict[str, str], source: bytes, checkpoint: str, artifact: str):
@@ -1284,7 +1341,7 @@ def undo_compact(migrator: dict[str, str]):
 
 
 def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes], migrator: dict[str, str],
-            runtime: dict[str, str] | None, api_reader: object = None):
+            runtime: dict[str, str] | None, api_reader: object = None, epoch: str = ""):
     require(Path(__file__).read_bytes() == read(SELF), "installed_command_differs_from_main")
     if mode == "compact-pause":
         command("systemctl", "disable", "--now", TIMER)
@@ -1295,25 +1352,28 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
     scripts = [read(f"containers/mb-import/{name}") for name in COMPACT_SQL]
     digest = hashlib.sha256(b"\0".join(scripts)).hexdigest()
 
-    def status():
+    def read_status():
         active, original, candidate = compact_status(migrator)
-        receipt = compact_receipt(ref, active, original, candidate, migrator)
+        receipt = compact_receipt(ref, active, original, candidate, migrator, epoch)
         size = sql(migrator, """SELECT coalesce(sum(pg_total_relation_size(c.oid)),0)
             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='mb_pruned' AND c.relkind='r';""")
-        print(json.dumps({"active": active, "row_sequence": original.split("|")[0] if original else None,
-                          "compact_sequence": candidate.split("|")[0] if candidate else None,
-                          "compact_bytes": int(size), "plan": receipt, "ref": ref}))
-        return active, original, candidate, receipt, int(size)
+        payload = json.dumps({"active": active, "row_sequence": original.split("|")[0] if original else None,
+                              "compact_sequence": candidate.split("|")[0] if candidate else None,
+                              "compact_bytes": int(size), "plan": receipt, "ref": ref})
+        return active, original, candidate, receipt, int(size), payload
 
     if mode == "compact-status":
-        status()
+        *_, payload = read_status()
+        with unstopped("stopped_during_plan"):
+            print(payload)
         return
     with applier_locks():
         quiet(migrator, None, None)
-        active, original, candidate, receipt, size = status()
+        active, original, candidate, receipt, size, _ = read_status()
+        require_layout(mode, layout_state(active, original is not None))
         if mode == "compact-build":
-            if active or not original or source_state(original) != original:
+            if not original or source_state(original) != original:
                 raise Refused("compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
             # Reserve the packed relation budget plus an equal allowance for temporary build files.
@@ -1343,9 +1403,9 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
             if not compact_artifact(migrator, digest):
                 compact_sql(migrator, scripts[1], original, digest)
             require(compact_status(migrator) == (False, original, original), "compact_build_readback_mismatch")
-            status()
+            print(read_status()[-1])
             return
-        require(proof == receipt, "stale_compact_plan")
+        require(proof == receipt, "stale_compact_plan: run compact-status")
         if mode == "compact-activate":
             require(original and candidate == original and source_state(original) == original,
                     "compact_cutover_checkpoint_moved")
@@ -1362,7 +1422,7 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
             activate_compact(migrator, role, api_reader)
             require(compact_status(migrator) == (True, original, candidate), "compact_activation_readback_mismatch")
         elif mode == "compact-retire":
-            if not active or not candidate or source_state(candidate) != candidate:
+            if not candidate or source_state(candidate) != candidate:
                 raise Refused("compact_retire_checkpoint_moved")
             require(size < COMPACT_RELATION_CAP, "compact_candidate_exceeds_disk_budget")
             if original:
@@ -1390,18 +1450,17 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
             command("systemctl", "enable", "--now", TIMER)
         print("replay timer enabled")
         return
-    status()
+    print(read_status()[-1])
 
 
-def run(request):
+def run(request: str):
     mode, ref, proof = parse(request)
     armed = DEPLOY / ARMED
     receipt = DEPLOY / "plan.sha256"
     if mode == "rollback":
-        # A stop never waits for a running dispatch. It disarms that dispatch, which then starts no write, and
-        # withdraws both plans, so none issued before the stop, or while it ran, authorizes a write after it.
         with stopping():
             armed.unlink(missing_ok=True)
+            publish(DEPLOY / STOP_EPOCH, os.urandom(16).hex().encode(), 0o600)
             for plan in (receipt, DEPLOY / MIRROR_RECEIPT):
                 plan.unlink(missing_ok=True)
             stop()
@@ -1409,9 +1468,8 @@ def run(request):
         return
     with (DEPLOY / "deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # One dispatch runs at a time, so the marker is this one's until a stop removes it. A plan read after
-        # arming was issued after any earlier stop.
         with stopping():
+            epoch = stop_epoch()
             issued = receipt.read_text().split() if mode == "apply" and receipt.is_file() else []
             publish(armed, b"", 0o600)
         read = revision(ref)
@@ -1421,11 +1479,14 @@ def run(request):
         config: dict[str, object] = json.loads(CONFIG.read_bytes())
         migrator, runtime = (connection(config, role) for role in ("migrator", "replay"))
         require(migrator["PGUSER"] != runtime["PGUSER"], "shared_database_identity")
-        if mode in MIRROR_MODES:
-            mirror(mode, ref, proof, read, migrator)
-            return
+        if COMMANDS[mode][1] != ALL_LAYOUTS:
+            layout = mirror_layout(migrator)
+            require_layout(mode, layout)
+            if mode in MIRROR_MODES:
+                mirror(mode, ref, proof, read, migrator, epoch, compact_active=layout == "compact")
+                return
         if mode in COMPACT_MODES:
-            compact(mode, ref, proof, read, migrator, runtime, config.get("api_reader"))
+            compact(mode, ref, proof, read, migrator, runtime, config.get("api_reader"), epoch)
             return
         for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
             require(unit_off(unit), "competing_service_active")
@@ -1447,9 +1508,8 @@ def run(request):
             owner = sql(migrator, "SELECT current_user;")
             role = runtime_role(runtime, owner)
             settled_at = settled(migrator, role)
-            # Each plan draws a nonce, so only the last plan since a stop can authorize an apply.
             nonce = issued[0] if issued else os.urandom(16).hex()
-            plan = hashlib.sha256(json.dumps([nonce, ref, remote, local, owner, role, titles]).encode()).hexdigest()
+            plan = plan_digest(epoch, "apply", nonce, ref, remote, local, owner, role, titles)
             if mode == "plan":
                 with unstopped("stopped_during_plan"):
                     publish(receipt, f"{nonce} {plan}".encode(), 0o600)
@@ -1457,7 +1517,7 @@ def run(request):
                     print(json.dumps(titles))
                 print(f"staging mirror 0064 and timer plan {plan}")
                 return
-            require(len(issued) == 2 and proof == plan == issued[1], "stale_plan")
+            require(len(issued) == 2 and proof == plan == issued[1], "stale_plan: run plan")
             if titles:
                 require(approved(read, "titles", titles["title_digest"], None), "titles_not_approved_on_main")
                 planned = capacity(read, migrator, titles, settled_at, config.get("volume_identity"))

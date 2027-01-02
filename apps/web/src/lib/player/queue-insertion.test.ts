@@ -195,6 +195,15 @@ describe('playing next a song already queued without its recording or artist', (
 		expect(queued.tracks[2]).toEqual(track('library', { album: 'Kept' }));
 	});
 
+	it('keeps both inserted copies and skips both when the playing copy is a repeat', () => {
+		const state = { tracks: [track('current'), ...queued.tracks], currentIndex: 1 };
+		const result = insertTracksNext(state, [again, again]);
+		expect(ids(result)).toEqual(['current', 'current', 'library', 'library', 'visible']);
+		expect(result.currentIndex).toBe(1);
+		expect(afterEnd(result, known.recordingMbid)).toEqual(['play', 'visible']);
+		expect(afterEnd(result, known.artistMbid)).toEqual(['play', 'visible']);
+	});
+
 	it('fills the identity of an entry that is already next', () => {
 		const next: QueueState = { tracks: [track('current'), older, track('visible')], currentIndex: 0 };
 		const result = insertTracksNext(next, [again]);
