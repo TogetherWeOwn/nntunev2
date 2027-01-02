@@ -308,8 +308,8 @@ async function expectSignedOutPage(page: Page, origin: string, timeout = 10_000)
 	expect(status).toBe(401);
 }
 
-async function fillLocalStorage(page: Page) {
-	const failure = await page.evaluate(() => {
+async function fillLocalStorage(page: Page, headroom = 0) {
+	const writes = await page.evaluate((headroom) => {
 		const key = 'quota-filler';
 		const data = 'x'.repeat(8 * 1024 * 1024);
 		let fits = 0, tooLarge = data.length;
@@ -323,46 +323,61 @@ async function fillLocalStorage(page: Page) {
 				tooLarge = size;
 			}
 		}
-		try {
-			localStorage.setItem('nntune.probe', '');
-			return null;
-		} catch (error) {
-			return (error as DOMException).name;
-		}
-	});
-	expect(failure).toBe('QuotaExceededError');
+		localStorage.setItem(key, data.slice(0, fits - headroom));
+		const attempt = (name: string, value: string) => {
+			try {
+				localStorage.setItem(name, value);
+				localStorage.removeItem(name);
+				return 'ok';
+			} catch (error) {
+				if (!(error instanceof DOMException)) throw error;
+				return error.name;
+			}
+		};
+		return {
+			probe: attempt('nntune.probe', ''),
+			marker: attempt('nntune.auth.pending-signout.v1', JSON.stringify({
+				id: crypto.randomUUID(), path: '/v1/session/logout',
+				from: crypto.randomUUID(), gen: crypto.randomUUID()
+			}))
+		};
+	}, headroom);
+	expect(writes).toEqual({ probe: headroom ? 'ok' : 'QuotaExceededError', marker: 'QuotaExceededError' });
 }
 
 for (const button of ['the account menu', 'Sign out everywhere'] as const) {
 	const { press, sent } = BUTTONS[button];
 
-	test(`${button}: full storage still saves delayed playlist edits before signing out`, async ({ context, site }) => {
-		const release = site.holdEdits();
-		const page = await edit(context, site, button, 3, 400);
-		await fillLocalStorage(page);
-		page.on('dialog', (dialog) => void dialog.accept());
-		await press(page);
-		await sleep(350);
-		expect([site.songs(), site.outs]).toEqual([5, []]);
-		release();
-		await page.waitForURL('**/login', { timeout: 5000 });
-		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
-	});
+	for (const [storage, headroom] of [['full storage', 0], ['tight storage quota', 32]] as const) {
+		test(`${button}: ${storage} still saves delayed playlist edits before signing out`, async ({ context, site }) => {
+			const release = site.holdEdits();
+			const page = await edit(context, site, button, 3, 400);
+			await fillLocalStorage(page, headroom);
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			await sleep(350);
+			expect([site.songs(), site.outs]).toEqual([5, []]);
+			release();
+			await page.waitForURL('**/login', { timeout: 5000 });
+			expect([site.songs(), site.outs]).toEqual([2, [sent]]);
+		});
 
-	test(`${button}: full storage warns when delayed playlist edits exceed the sign-out wait`, async ({ context, site }) => {
-		const release = site.holdEdits();
-		const page = await edit(context, site, button, 1, 0);
-		await fillLocalStorage(page);
-		page.on('dialog', (dialog) => void dialog.accept());
-		await press(page);
-		await expect(page.getByText('Some playlist changes couldn’t be confirmed. Try signing out again.')).toBeVisible({ timeout: 5500 });
-		expect([site.songs(), site.outs]).toEqual([5, []]);
-		release();
-		await expect.poll(site.songs).toBe(4);
-		await press(page);
-		await page.waitForURL('**/login', { timeout: 5000 });
-		expect(site.outs).toEqual([sent]);
-	});
+		test(`${button}: ${storage} warns when delayed playlist edits exceed the sign-out wait`, async ({ context, site }) => {
+			const release = site.holdEdits();
+			const page = await edit(context, site, button, 1, 0);
+			await fillLocalStorage(page, headroom);
+			page.on('dialog', (dialog) => void dialog.accept());
+			await press(page);
+			await expect(page.getByText('Some playlist changes couldn’t be confirmed. Try signing out again.')).toBeVisible({ timeout: 7000 });
+			expect([site.songs(), site.outs]).toEqual([5, []]);
+			expect(site.signedIn.has('A')).toBe(true);
+			release();
+			await expect.poll(site.songs).toBe(4);
+			await press(page);
+			await page.waitForURL('**/login', { timeout: 5000 });
+			expect(site.outs).toEqual([sent]);
+		});
+	}
 }
 
 for (const button of buttons) {

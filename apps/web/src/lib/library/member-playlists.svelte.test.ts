@@ -2176,16 +2176,26 @@ it.each(['/v1/session/logout', '/v1/session/revoke-all'] as const)('waits for qu
 	expect(swMessages.some(({ type }) => type === 'arm')).toBe(false);
 });
 
-it.each(['/v1/session/logout', '/v1/session/revoke-all'] as const)('warns at the 5-second edit wait bound with storage writes denied before %s', async (path) => {
+it.each((['/v1/session/logout', '/v1/session/revoke-all'] as const).flatMap((path) =>
+	(['storage writes denied', 'tight storage quota'] as const).map((storage) => ({ path, storage }))
+))('warns at the edit wait bound with $storage before $path', async ({ path, storage }) => {
 	const store = await loaded([row('a', 'Mix')]);
 	const { afterEdits } = await import('./member-playlists.svelte.js');
 	const reply = Promise.withResolvers<Response>();
 	fetchMock.mockReturnValue(reply.promise);
 	const edit = store.removeTrack('a', MBID(1));
 	await vi.waitFor(() => expect(calls()).toContain('DELETE /v1/me/playlists/a/tracks/' + MBID(1)));
-	vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
-		throw new DOMException('Storage unavailable', 'SecurityError');
+	const setItem = window.localStorage.setItem;
+	const write = vi.spyOn(window.localStorage, 'setItem').mockImplementation((key, value) => {
+		if (storage === 'storage writes denied') throw new DOMException('Storage unavailable', 'SecurityError');
+		const growth = kept.has(key) ? value.length - kept.get(key)!.length : key.length + value.length;
+		if (growth > 32) throw new DOMException('Storage full', 'QuotaExceededError');
+		setItem(key, value);
 	});
+	if (storage === 'tight storage quota') {
+		window.localStorage.setItem('nntune.probe', '');
+		window.localStorage.removeItem('nntune.probe');
+	}
 	const send = vi.fn(async () => true);
 	vi.useFakeTimers();
 	try {
@@ -2199,6 +2209,13 @@ it.each(['/v1/session/logout', '/v1/session/revoke-all'] as const)('warns at the
 			message: 'Some playlist changes couldn’t be confirmed. Try signing out again.'
 		}));
 		expect(send).not.toHaveBeenCalled();
+		expect(write).toHaveBeenCalledWith(PENDING_SIGN_OUT_KEY, expect.any(String));
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(swMessages.some(({ type }) => type === 'arm')).toBe(false);
+		reply.resolve(new Response(null, { status: 204 }));
+		expect(await edit).toBe(true);
+		expect(await afterEdits(path, send)).toBe(true);
+		expect(send).toHaveBeenCalledOnce();
 	} finally {
 		(await import('../shell/toasts.js')).clearToasts();
 		vi.useRealTimers();
