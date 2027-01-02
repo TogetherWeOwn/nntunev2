@@ -180,6 +180,16 @@ impl Candidates {
             };
             let edition = if song.matches_placement(audio) {
                 song.clone()
+            } else if audio.release.is_none() || audio.position.is_none() {
+                // The recording plays, but we cannot attribute this copy to the
+                // representative release or its track list.
+                Song {
+                    release_mbid: None,
+                    release: None,
+                    medium_no: None,
+                    track_no: None,
+                    ..song.clone()
+                }
             } else {
                 // A known release that does not list the song there is a stale mirror, not a
                 // missing song, and a like of that place would not open again.
@@ -1020,6 +1030,33 @@ mod tests {
             release: Some(format!("Album {}", n / 6)),
             year: Some(year),
             ..Song::default()
+        }
+    }
+
+    #[test]
+    fn unplaced_audio_plays_without_borrowing_the_representative_release() {
+        let song = placed(1, 1, 2001);
+        for release in [None, song.release_mbid.clone()] {
+            let mut candidates = Candidates::default();
+            candidates.add_songs([song.clone()]);
+            let mut found = crate::catalogue::Playable::default();
+            found.add(
+                song.mbid.clone(),
+                crate::catalogue::Audio {
+                    release,
+                    position: None,
+                    track_id: Some("playable".into()),
+                },
+            );
+            assert!(candidates.editions(&found).is_empty());
+            let playable = candidates.resolve(&found, HashMap::new());
+            let track = Track::new(&song, playable.get(&song.mbid));
+            assert_eq!(track.track_id.as_deref(), Some("playable"));
+            assert_eq!(
+                (track.release_mbid, track.release, track.art_url),
+                (None, None, None)
+            );
+            assert_eq!((track.medium_no, track.track_no), (None, None));
         }
     }
 
