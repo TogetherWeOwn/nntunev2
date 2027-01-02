@@ -13225,7 +13225,7 @@ pub(crate) mod tests {
             owner_user_id: &str,
             invite_ids: &[i64],
         ) -> Result<bool, StoreError> {
-            let access = self.member_access(user_id).await?;
+            let mut access = self.member_access(user_id).await?;
             let users = self.users.borrow();
             let Some(user) = users.get(user_id) else {
                 return Ok(false);
@@ -13234,7 +13234,11 @@ pub(crate) mod tests {
                 return Ok(true);
             }
             if let Some(term) = self.owner_assignments.borrow().get(user_id) {
-                return Ok(term.active(NOW));
+                if term.active(NOW) {
+                    return Ok(true);
+                }
+                // An ended term needs current payment even for a listed admin.
+                access.admin = false;
             }
             if access.browse_refusal(NOW as i64).is_some() {
                 return Ok(false);
@@ -27799,6 +27803,7 @@ pub(crate) mod tests {
             .with_qa_code_seam(true)
             .with_qa_auth_token(QA_TOKEN)
             .with_play_grant_secret(PLAY_SECRET.to_vec());
+        h.config.track_requests_owner = Some("u_request_owner".into());
         h
     }
 
@@ -27888,8 +27893,7 @@ pub(crate) mod tests {
         assert_eq!(refused.status, 404);
         assert!(unarmed.store.user_roles.borrow().is_empty());
 
-        let mut configured = owner_harness();
-        configured.config.track_requests_owner = Some("u_request_owner".into());
+        let configured = owner_harness();
         let admin = |email: &str| {
             configured.call_mint_seam(
                 serde_json::json!({"email": email, "role": "admin"}),
@@ -27903,6 +27907,50 @@ pub(crate) mod tests {
             .borrow()
             .contains_key("u_request_owner"));
         assert_eq!(admin("b@example.test").status, 422);
+    }
+
+    #[test]
+    fn only_the_configured_admin_can_manage_plans_and_terms() {
+        let mut h = owner_harness();
+        let owner = mint_cookie(&h, "owner@example.test", Some("admin"));
+        let configured = h.config.track_requests_owner.take();
+        let admin = mint_cookie(&h, "admin@example.test", Some("admin"));
+        let member = block_on(h.store.user_by_email("admin@example.test"))
+            .unwrap()
+            .unwrap();
+        let routes = [
+            ("GET", "/v1/admin/plans", None),
+            ("PUT", "/v1/admin/plans/vip", Some(vip_body(0, true, true))),
+            (
+                "PUT",
+                "/v1/admin/members/plan",
+                Some(serde_json::json!({"email": member.email, "planId": "vip"})),
+            ),
+            (
+                "POST",
+                "/v1/admin/members/plan/end",
+                Some(serde_json::json!({"userId": member.id})),
+            ),
+        ];
+        for (method, path, body) in &routes {
+            assert_eq!(
+                owner_call(&h, method, path, &owner, body.clone()).status,
+                404
+            );
+        }
+        h.config.track_requests_owner = configured;
+        for (method, path, body) in routes {
+            assert_eq!(
+                owner_call(&h, method, path, &admin, body.clone()).status,
+                404,
+                "{method} {path}"
+            );
+            assert_eq!(
+                owner_call(&h, method, path, &owner, body).status,
+                200,
+                "{method} {path}"
+            );
+        }
     }
 
     #[test]

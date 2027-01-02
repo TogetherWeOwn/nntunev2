@@ -37,6 +37,29 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
     parse_body::<T>(req)
 }
 
+async fn authenticate_owner<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    mutation: bool,
+) -> Result<SessionClaims, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let owner = ctx
+        .cfg
+        .track_requests_owner
+        .as_deref()
+        .ok_or_else(not_found)?;
+    let claims = ctx.authenticate_admin(req, mutation).await?;
+    if claims.user_id != owner {
+        return Err(not_found());
+    }
+    Ok(claims)
+}
+
 pub(super) async fn list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -44,7 +67,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    if let Err(resp) = ctx.authenticate_admin(req, false).await {
+    if let Err(resp) = authenticate_owner(ctx, req, false).await {
         return resp;
     }
     match ctx.store.owner_plans(ctx.now).await {
@@ -60,7 +83,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let claims = match ctx.authenticate_admin(req, true).await {
+    let claims = match authenticate_owner(ctx, req, true).await {
         Ok(claims) => claims,
         Err(resp) => return resp,
     };
@@ -105,7 +128,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let claims = match ctx.authenticate_admin(req, true).await {
+    let claims = match authenticate_owner(ctx, req, true).await {
         Ok(claims) => claims,
         Err(resp) => return resp,
     };
@@ -149,7 +172,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let claims = match ctx.authenticate_admin(req, true).await {
+    let claims = match authenticate_owner(ctx, req, true).await {
         Ok(claims) => claims,
         Err(resp) => return resp,
     };

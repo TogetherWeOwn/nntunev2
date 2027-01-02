@@ -636,8 +636,8 @@ mod owner_term {
                     }
                 }
 
-                // The owner ending a term overrides a listed invite, even a paying member's or an admin's.
-                let admits = !case.closes && case.term != ENDED;
+                // An ended term blocks invite-only access, but current paid access wins.
+                let admits = !case.closes && (case.term != ENDED || case.answer[0] == Some(ACTIVE));
                 let admitted = store
                     .private_listening_access(&user, "term-owner", &[invite])
                     .await
