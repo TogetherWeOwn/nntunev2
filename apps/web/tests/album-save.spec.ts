@@ -195,6 +195,11 @@ for (const before of ['unsaved', 'saved'] as const) for (const leave of [false, 
 		if (leave) await page.getByRole('main').getByRole('link', { name: artist.name, exact: true }).first().click();
 		release();
 		await expect(leave ? card(page, original.title) : heart(page)).toHaveAttribute(...pressed(true));
+		// The heart is optimistic. Reloading mid-PUT deliberately retries an interrupted save.
+		if (before === 'unsaved') {
+			await expect.poll(() => sent).toEqual([`PUT ${original.mbid}`]);
+			await page.waitForFunction(() => sessionStorage.getItem('nntune.library.saved-owed.v1') === null);
+		}
 		await page.goto(`/artist/${artist.mbid}`);
 		await expect(card(page, original.title)).toHaveAttribute(...pressed(true));
 		expect(sent).toEqual(before === 'saved' ? [] : [`PUT ${original.mbid}`]);
