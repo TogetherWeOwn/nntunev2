@@ -2147,6 +2147,66 @@ it('warms captureSessionBinding() from write() when LIBRARY_OWNER_KEY does not m
 	expect(await out).toBe(true);
 });
 
+it.each(['/v1/session/logout', '/v1/session/revoke-all'] as const)('waits for queued edits with full storage before %s', async (path) => {
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const replies: Array<ReturnType<typeof Promise.withResolvers<Response>>> = [];
+	fetchMock.mockImplementation(() => {
+		const reply = Promise.withResolvers<Response>();
+		replies.push(reply);
+		return reply.promise;
+	});
+	const edits = [store.removeTrack('a', MBID(1)), store.removeTrack('a', MBID(2))];
+	await vi.waitFor(() => expect(replies).toHaveLength(1));
+	vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+		throw new DOMException('Storage full', 'QuotaExceededError');
+	});
+	const send = vi.fn(async () => true);
+	const out = afterEdits(path, send);
+	await turn();
+	expect(send).not.toHaveBeenCalled();
+	replies[0]!.resolve(new Response(null, { status: 204 }));
+	await vi.waitFor(() => expect(replies).toHaveLength(2));
+	expect(send).not.toHaveBeenCalled();
+	replies[1]!.resolve(new Response(null, { status: 204 }));
+	expect(await Promise.all(edits)).toEqual([true, true]);
+	expect(await out).toBe(true);
+	expect(send).toHaveBeenCalledOnce();
+	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(swMessages.some(({ type }) => type === 'arm')).toBe(false);
+});
+
+it.each(['/v1/session/logout', '/v1/session/revoke-all'] as const)('warns at the 5-second edit wait bound with storage writes denied before %s', async (path) => {
+	const store = await loaded([row('a', 'Mix')]);
+	const { afterEdits } = await import('./member-playlists.svelte.js');
+	const reply = Promise.withResolvers<Response>();
+	fetchMock.mockReturnValue(reply.promise);
+	const edit = store.removeTrack('a', MBID(1));
+	await vi.waitFor(() => expect(calls()).toContain('DELETE /v1/me/playlists/a/tracks/' + MBID(1)));
+	vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+		throw new DOMException('Storage unavailable', 'SecurityError');
+	});
+	const send = vi.fn(async () => true);
+	vi.useFakeTimers();
+	try {
+		const out = afterEdits(path, send);
+		await vi.advanceTimersByTimeAsync(4999);
+		expect(await toasts()).toEqual([]);
+		expect(send).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(await out).toBe(false);
+		expect(await toasts()).toContainEqual(expect.objectContaining({
+			message: 'Some playlist changes couldn’t be confirmed. Try signing out again.'
+		}));
+		expect(send).not.toHaveBeenCalled();
+	} finally {
+		(await import('../shell/toasts.js')).clearToasts();
+		vi.useRealTimers();
+		reply.resolve(new Response(null, { status: 204 }));
+		await edit;
+	}
+});
+
 it.each(['absent', 'rejected'] as const)('does not wait for edits or send an unlocked keepalive fetch when service workers are blocked or unavailable (%s)', async (mode) => {
 	vi.stubGlobal('navigator', {
 		locks: { request: async (name: string, optsOrCb: unknown, maybeCb?: unknown) => ((typeof optsOrCb === 'function' ? optsOrCb : maybeCb) as (lock: object) => unknown)({ name, mode: 'exclusive' }) },

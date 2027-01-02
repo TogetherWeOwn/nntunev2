@@ -325,6 +325,7 @@ function createMemberPlaylists() {
 	let pendingWrites = 0;
 	let activeWrites: PendingWriteEntry[] = [];
 	let writeFailureEpoch = 0;
+	let writeRejections = 0;
 	/** The edits of this member without an answer. Those that still wait to be sent exist only in this page, so the browser asks before it leaves. */
 	let unanswered = 0;
 	const setUnanswered = (count: number) => guardPage((unanswered = count) > 0);
@@ -860,6 +861,7 @@ function createMemberPlaylists() {
 				if (at === epoch) {
 					if (pendingWrites > 0) pendingWrites -= 1;
 					activeWrites = activeWrites.filter((item) => item !== entry);
+					writeRejections += 1;
 					if (isTransportFailure(cause)) writeFailureEpoch += 1;
 				}
 			}
@@ -1004,6 +1006,7 @@ function createMemberPlaylists() {
 		/** Settles once every outstanding edit has an answer, also one made meanwhile. Undefined if no edit is in flight. */
 		answered: () => pendingWrites > 0 && edits ? (async () => { for (let last; last !== edits;) await (last = edits); })() : undefined,
 		writeFailures: () => writeFailureEpoch,
+		writeRejections: () => writeRejections,
 		tracksOf: (id: string): readonly string[] | undefined => tracks.get(id),
 		holds: (id: string, mbid: RecordingId) => tracks.get(id)?.includes(mbid) ?? false,
 
@@ -1354,6 +1357,47 @@ const isTransportFailure = (cause: unknown) =>
 
 let activeSignOut = false;
 
+/** With no durable sign-out marker, only the live page can wait and then dispatch. */
+async function signOutWithoutStorage(
+	answered: Promise<void>,
+	signIn: string | null,
+	signOut: (send: typeof fetch) => Promise<boolean>,
+	onWait?: () => void
+): Promise<boolean> {
+	if (activeSignOut) return false;
+	const owner = heldAccountSession();
+	const before = memberPlaylists.writeRejections();
+	let left = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const { promise: interrupted, resolve: wake } = Promise.withResolvers<boolean>();
+	const leave = () => {
+		left = true;
+		wake(false);
+	};
+
+	activeSignOut = true;
+	window.addEventListener('pagehide', leave, { once: true });
+	try {
+		onWait?.();
+		timer = setTimeout(wake, SIGN_OUT_MS, false);
+		const settled = await Promise.race([answered.then(() => true), interrupted]);
+		if (left || generation() !== signIn) return false;
+		if (!settled || memberPlaylists.writeRejections() !== before || !owner) {
+			pushToast('Some playlist changes couldn’t be confirmed. Try signing out again.');
+			return false;
+		}
+		// Start the request while the original account is current, then release
+		// the shared lock so the request can take the exclusive auth lock.
+		const result = await owner.run(() => left ? undefined : { request: signOut(fetch) });
+		if (!result && !left && generation() === signIn) throw new Error('Could not verify session for sign-out');
+		return result ? await result.request : false;
+	} finally {
+		clearTimeout(timer);
+		window.removeEventListener('pagehide', leave);
+		activeSignOut = false;
+	}
+}
+
 async function drainInterruptedWrites(
 	hold: SignOutHold,
 	getExpectedGen: () => string | null,
@@ -1443,7 +1487,8 @@ export async function afterEdits(
 	if (currentSignIn && generation() !== currentSignIn) return false;
 	const pending = memberPlaylists.answered();
 	const swBlocked = !globalThis.navigator?.serviceWorker?.register || signOutSwUnavailable;
-	const canTell = Boolean(pending) && storageWrites() && Boolean(globalThis.navigator?.locks) && !swBlocked;
+	if (pending && !storageWrites()) return signOutWithoutStorage(pending, currentSignIn, signOut, onWait);
+	const canTell = Boolean(pending) && Boolean(globalThis.navigator?.locks) && !swBlocked;
 	const answered = canTell ? pending : undefined;
 	if (answered && activeSignOut) return false;
 	const ownsActive = Boolean(answered);
