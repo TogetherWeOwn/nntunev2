@@ -273,6 +273,8 @@ class ReplayTest(unittest.TestCase):
         steady, first, added = "88888888-8888-4888-8888-888888888888", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "abababab-abab-4bab-8bab-abababababab"
         sql("""INSERT INTO mb_recording_credit SELECT mbid, n, mbid, 'Old', '' FROM mb_recording, generate_series(0, 2, 2) n;
             INSERT INTO mb_recording_display_title SELECT mbid, 'Old' FROM mb_recording""")
+        packed = "55555555-5555-4555-8555-555555555555"
+        sql(f"INSERT INTO mb_release_barcode VALUES ('{packed}', '{9:014}')")
         for script in ("prune-mirror.sql", "compact-delta.sql"):
             sql((TESTS.parent / script).read_text())
         self.db.execute("VACUUM INTO ?", (str(self.work / "rows.sqlite"),))
@@ -371,6 +373,27 @@ class ReplayTest(unittest.TestCase):
             replay.stage_packet(rows_store, step, self.work)
             replay.publish(rows_store, self.work)
         self.assertEqual(shown("public"), without_first)
+
+        source = self.work / "barcodes.tsv"
+        source.write_text(f"{packed}\t{1:014}\n{added}\t{2:014}\n")
+        new_release = {"id": "39", "gid": added, "name": "Added", "artist_credit": "300", "release_group": "40"}
+        barcodes = "SELECT string_agg(ltrim(barcode, '0'), ',' ORDER BY barcode) FROM mb_pruned.mb_release_barcode"
+        for step, (edit, replayed, loaded) in enumerate((
+            (change("release", "i", {}, new_release), "9", "1,2"),
+            (change("release", "d", {"id": "39"}, {}), "1", "1"),
+            (change("release", "i", {}, new_release), "1", "1,2"),
+            (change("release", "d", {"id": "30"}, {}), "2", "2"),
+        ), 1):
+            before = replay.local_state(self.db)
+            replay.stage_packet(self.db, packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64,
+                                                (edit,)), self.work, True)
+            replay.publish(self.db, self.work, True)
+            self.assertEqual(sql(barcodes), replayed)
+            subprocess.run([sys.executable, "-I", "-B", str(TESTS.parent / "release_barcode_load.py"),
+                            "load", str(source), "--pause", "0"], check=True, timeout=30)
+            self.assertEqual(sql(barcodes), loaded)
+        with self.assertRaises(subprocess.CalledProcessError):
+            sql(f"INSERT INTO mb_pruned.mb_release_barcode VALUES ('{packed}', '{3:014}')")
 
         with self.db:
             self.db.execute("UPDATE track_title SET state='published'")
