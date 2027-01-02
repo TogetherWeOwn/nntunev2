@@ -31,6 +31,8 @@ pub struct PrivateReceipt {
     accepted_seq: i64,
     music: ResolvedMusic,
     pub(crate) slot: u32,
+    /// The plan has a free stream for this start beside the devices that play.
+    pub(crate) room: bool,
 }
 
 #[derive(Clone)]
@@ -260,6 +262,7 @@ impl PrivatePlayback<'_> {
                 accepted_seq: pins.accepted_seq,
                 music,
                 slot: 0,
+                room: false,
             };
             tx.commit().await.map_err(|_| StoreError)?;
             Ok((now() < deadline).then_some(receipt))

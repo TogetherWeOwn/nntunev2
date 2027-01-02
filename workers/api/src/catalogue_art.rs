@@ -439,7 +439,7 @@ pub(super) async fn decorate(
     response.body = body.to_string();
 }
 
-async fn mirror_releases(
+pub(super) async fn mirror_releases(
     store: &PgStore,
     ids: &[String],
 ) -> Vec<crate::catalogue::LibraryReleaseHit> {
@@ -450,8 +450,9 @@ async fn mirror_releases(
         return Vec::new();
     };
     let Ok(rows) = db
-        .query_typed(
+        .query_mirror(
             crate::catalogue::library_releases_statement(),
+            crate::catalogue_compact::LIBRARY_RELEASES,
             &[(&ids, Type::TEXT_ARRAY)],
         )
         .await
@@ -474,7 +475,8 @@ pub(super) async fn enrich_private_entries(
     ids.sort();
     ids.dedup();
     let env = store.env.as_ref();
-    let key = |id: &str| catalogue_cache::key(env, &format!("release/{id}"));
+    // Art names no title, so a moved checkpoint keeps its entries.
+    let key = |id: &str| catalogue_cache::key(env, None, &format!("release/{id}"));
     let cached = futures_util::future::join_all(ids.iter().map(|id| async move {
         catalogue_cache::get::<crate::catalogue::LibraryReleaseHit>(key(id).as_deref()).await
     }))

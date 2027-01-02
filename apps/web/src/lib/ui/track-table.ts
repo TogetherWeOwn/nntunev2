@@ -1,4 +1,4 @@
-import type { PlayId, RecordingId } from '../catalogue/ids.js';
+import type { PickedId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { span } from '../catalogue/play.js';
 
 export interface TrackRow {
@@ -16,7 +16,11 @@ export interface TrackRow {
 	plays?: number;
 	addedAt?: number;
 	recordingMbid?: RecordingId;
+	releaseMbid?: string;
+	place?: { medium_no: number; track_no: number };
 	artistMbid?: string;
+	/** The API credits this song itself with `artistMbid`. Without it, that can be the release's artist. */
+	ownArtist?: true;
 	likeTargetId?: string;
 	group?: string;
 	number?: number;
@@ -24,6 +28,9 @@ export interface TrackRow {
 	playable: boolean;
 	unlinkable?: boolean;
 }
+
+/** The row a member pressed. Only TrackTable makes one. */
+export type PickedRow = TrackRow & { id: PickedId };
 
 export type SortId = 'custom' | 'title' | 'artist' | 'album' | 'added' | 'duration';
 

@@ -6,18 +6,16 @@
 -- `label:` LIKE pattern, a whole label name, kept when the album has a release on it (both NULL when
 -- absent). $13 to $17 are regular expressions that hold the punctuation of the free text, `artist:`,
 -- `album:`, `genre:` and `label:` to its own spellings, where the LIKE patterns take any character;
--- each is NULL when its value has no punctuation. Empty text matches every
--- title and ranks by release count alone. Candidates are the 300 most released titles that
--- start with the query, read from the covering prefix index (migration 0078) without visiting
--- the heap, so a short prefix costs the same as a long one. Several words add what `<%` finds
--- inside "title artist" (either order), which is how "taylor swift" reaches her albums past the
--- karaoke titles that start with it; a single word never does: it would score tens of thousands
--- of rows ("lover"). Nor does a query whose words are all under 4 characters ("the w", "the we":
--- ~11,000 heap blocks, a tenth of the view) while the prefix list fills the page ("u2 war" has
--- none, so it still searches). Score is the best of the title,
--- whole-text and in-text similarities, bonuses for a prefix and an exact title, and the log of
--- the release count. The tag filters appear twice, once before the 300 cut.
-WITH labelled AS MATERIALIZED (
+-- each is NULL when its value has no punctuation.
+--
+-- A title prefix can match on its own. Several words can also match inside "title artist"
+-- by word similarity. A single word uses the prefix path. For groups outside the search
+-- view, the title and artist/title indexes supply live candidates. Ordinary searches rank
+-- all of those matches by similarity, title bonuses and log release count before the limit.
+WITH tagged AS NOT MATERIALIZED (
+    SELECT $5::text IS NOT NULL OR $6::text IS NOT NULL OR $7::int IS NOT NULL OR $9::bool
+           OR $10::text IS NOT NULL OR $11::text IS NOT NULL OR $12::text IS NOT NULL AS value),
+labelled AS MATERIALIZED (
     -- Read through `= ANY(ARRAY(..))`, not `IN (SELECT ..)`: under the parameter OR the planner cannot pull
     -- an `IN` up into a join, so it scanned all of mb_search_album (17,000 pages) for a label of 600 albums.
     -- `label:` reads at most the label's first 2000 releases (by id): a big label has tens of thousands, and
@@ -29,12 +27,120 @@ WITH labelled AS MATERIALIZED (
             AND ($17::text IS NULL OR l.name ~* ('^' || $17 || '$'))
           ORDER BY rl.release_mbid LIMIT 2000) held
     JOIN public.mb_release r ON r.mbid = held.release_mbid),
+named AS MATERIALIZED (
+    -- Artist and title start pairs the search names, for albums of one release by that artist: its leading
+    -- words as an artist's whole name with the rest starting the title ("rac hits world vud"), its trailing
+    -- words as the start of an artist's name, the last perhaps half typed, with the leading words starting the
+    -- title ("world vud rac hi"), and an `artist:` tag's start or a `genre:` tag's artists with the text starting
+    -- the title. Explicit tag searches still use bounded lookups. Each row keeps the
+    -- words it read as the artist (null for a genre).
+    SELECT a.mbid, s.title, s.artist, true AS whole
+    FROM (SELECT regexp_split_to_array(lower(btrim($1)), '\s+') AS w) q
+    CROSS JOIN LATERAL generate_series(1, cardinality(q.w) - 1) k
+    CROSS JOIN LATERAL (SELECT array_to_string(q.w[1:k], ' ') AS artist, array_to_string(q.w[k + 1:], ' ') AS title) s
+    CROSS JOIN LATERAL (SELECT mbid FROM public.mb_artist
+                        WHERE lower(left(name, 200)) COLLATE "C" = s.artist
+                        LIMIT CASE WHEN (SELECT value FROM tagged) THEN 20 END) a
+    UNION ALL
+    SELECT a.mbid, s.title, s.artist, false
+    FROM (SELECT regexp_split_to_array(lower(btrim($1)), '\s+') AS w) q
+    CROSS JOIN LATERAL generate_series(2, cardinality(q.w)) k
+    CROSS JOIN LATERAL (SELECT array_to_string(q.w[k:], ' ') AS artist, array_to_string(q.w[1:k - 1], ' ') AS title) s
+    CROSS JOIN LATERAL (SELECT mbid FROM public.mb_artist
+                        WHERE lower(left(name, 200)) COLLATE "C" >= s.artist
+                          AND lower(left(name, 200)) COLLATE "C" < s.artist || chr(1114111)
+                        ORDER BY lower(left(name, 200)) COLLATE "C"
+                        LIMIT CASE WHEN (SELECT value FROM tagged) THEN 20 END) a
+    UNION ALL
+    (SELECT mbid, lower(btrim($1)), substr($5, 2, length($5) - 2), false FROM public.mb_artist
+     WHERE $5::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($5, 2, length($5) - 2) || '%'
+     ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 20)
+    UNION ALL
+    (SELECT ag.artist_mbid, lower(btrim($1)), NULL, false FROM public.mb_genre g
+     JOIN public.mb_artist_genre ag ON ag.genre_mbid = g.mbid
+     WHERE $11::text IS NOT NULL AND lower(g.name) LIKE $11
+       AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))
+     LIMIT 20)),
+crowded AS MATERIALIZED (
+    -- Pairs whose artist read stopped at 20 names, so the artist may be past them ("and caberoz the", with
+    -- thousands of artists named The): their albums are read by the whole title instead, below, and, where more
+    -- than 20 albums share that title too, from 0117's view of such albums by title and artist name.
+    SELECT title, artist, whole FROM named
+    WHERE (SELECT value FROM tagged) AND artist IS NOT NULL AND title <> ''
+    GROUP BY title, artist, whole HAVING count(*) = 20),
+live_groups AS MATERIALIZED (
+    -- Exclude view rows before UNION deduplicates the live candidates. Keep the
+    -- ordinary title prefix unbounded and visible to the anti join planner.
+    SELECT g.mbid, g.name, g."type", g.artist_mbid
+    FROM public.mb_release_group g CROSS JOIN tagged t
+    WHERE NOT t.value AND $1 <> '' AND lower(left(g.name, 200)) COLLATE "C" LIKE $3 || '%'
+      AND ($4::text[] IS NULL OR g.mbid = ANY($4::text[]::uuid[]))
+      AND NOT EXISTS (SELECT FROM public.mb_search_album v WHERE v.mbid = g.mbid)
+    UNION
+    SELECT g.mbid, g.name, g."type", g.artist_mbid
+    FROM ((SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group CROSS JOIN tagged t
+           WHERE t.value AND $1 <> '' AND lower(left(name, 200)) COLLATE "C" LIKE $3 || '%'
+             AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+           ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
+          UNION
+          (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+           WHERE $6::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($6, 2, length($6) - 2) || '%'
+           ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
+          UNION
+          (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM (SELECT DISTINCT mbid, title FROM named) n CROSS JOIN tagged t
+           CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+                               WHERE artist_mbid = n.mbid AND lower(left(name, 200)) COLLATE "C" >= n.title
+                                 AND lower(left(name, 200)) COLLATE "C" < n.title || chr(1114111)
+                               ORDER BY lower(left(name, 200)) COLLATE "C"
+                               LIMIT CASE WHEN (SELECT value FROM tagged) THEN 20 END) x
+           ORDER BY CASE WHEN t.value THEN n.title = '' END
+           LIMIT CASE WHEN (SELECT value FROM tagged) THEN 100 END)
+          UNION
+          SELECT g.mbid, g.name, g."type", g.artist_mbid FROM crowded c
+          CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+                              WHERE lower(left(name, 200)) COLLATE "C" = c.title LIMIT 20) g
+          JOIN public.mb_artist a ON a.mbid = g.artist_mbid
+          WHERE CASE WHEN c.whole THEN lower(left(a.name, 200)) = c.artist
+                     ELSE lower(left(a.name, 200)) LIKE c.artist || '%' END
+          UNION
+          /* pairs:begin */SELECT g.mbid, g.name, g."type", g.artist_mbid FROM crowded c
+          CROSS JOIN LATERAL (SELECT p.mbid FROM public.mb_search_album_pair p
+                              WHERE p.title = c.title COLLATE "C" AND p.artist >= c.artist COLLATE "C"
+                                AND p.artist < (CASE WHEN c.whole THEN c.artist || chr(1) ELSE c.artist || chr(1114111) END) COLLATE "C"
+                              LIMIT 20) p
+          JOIN public.mb_release_group g ON g.mbid = p.mbid
+          UNION
+          /* pairs:end */SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+          WHERE mbid = ANY(ARRAY(SELECT mbid FROM labelled))) g
+    WHERE ($4::text[] IS NULL OR g.mbid = ANY($4::text[]::uuid[]))
+      -- Keep the indexed membership probe correlated. With stale statistics a join
+      -- can put the whole view on the inside of a nested loop.
+      AND NOT EXISTS (SELECT FROM public.mb_search_album v WHERE v.mbid = g.mbid OFFSET 0)),
+single AS MATERIALIZED (
+    SELECT g.mbid, g.name, g."type", g.artist_mbid, a.name AS artist_name, r.year, r.releases,
+           g.name || ' ' || coalesce(a.name, '') AS search_text
+    FROM live_groups g
+    CROSS JOIN LATERAL (
+        SELECT count(*)::integer AS releases,
+               CASE WHEN $7::int IS NOT NULL OR $9::bool THEN min(x.year) END AS year
+        -- Express the UUID probe as a point range so an obsolete count of
+        -- distinct groups cannot turn this per-group read into a table scan.
+        FROM public.mb_release x WHERE x.release_group_mbid BETWEEN g.mbid AND g.mbid
+    ) r
+    LEFT JOIN LATERAL (SELECT name FROM public.mb_artist a WHERE a.mbid = g.artist_mbid LIMIT 1) a ON true
+    WHERE r.releases > 0),
+album AS NOT MATERIALIZED (
+    SELECT mbid, name, type, artist_mbid, artist_name, year, releases, search_text, false AS live
+    FROM public.mb_search_album
+    UNION ALL
+    SELECT mbid, name, type, artist_mbid, artist_name, year, releases, search_text, true FROM single),
 starts AS MATERIALIZED (
     SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
     FROM (SELECT mbid, name, artist_mbid, artist_name, releases, year,
                  name || ' ' || coalesce(artist_name, '') AS search_text
-          FROM public.mb_search_album) s
-    WHERE lower(s.name) LIKE $3 || '%'
+          FROM album) s
+    CROSS JOIN tagged t
+    WHERE t.value AND lower(s.name) LIKE $3 || '%'
       AND ($13::text IS NULL OR s.name ~* ('^' || $13))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
@@ -48,13 +154,16 @@ starts AS MATERIALIZED (
                                         WHERE lower(g.name) LIKE $11
                                           AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
       AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled)))
-    ORDER BY lower(s.name) LIKE $3 DESC, s.releases DESC, s.mbid ASC LIMIT 300),
-cand AS (
+    ORDER BY lower(s.name) LIKE $3 DESC, s.releases DESC, s.mbid ASC
+    LIMIT 300),
+tagged_cand AS (
     SELECT mbid, name, artist_name, releases, search_text FROM starts
     UNION
     SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
-    FROM public.mb_search_album s
-    WHERE ((position(' ' in $1) > 0 AND ($1 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
+    FROM album s
+    CROSS JOIN tagged t
+    WHERE t.value
+      AND ((position(' ' in $1) > 0 AND ($1 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
             AND $1 <% s.search_text)
            OR (s.search_text ILIKE $10 AND ($13::text IS NULL OR s.search_text ~* $13)))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
@@ -68,16 +177,54 @@ cand AS (
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $11
                                           AND ($16::text IS NULL OR g.name ~* ('^' || $16 || '$'))))
-      AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled))))
+      AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled)))),
+cand AS (
+    SELECT mbid, name, artist_name, releases, search_text FROM tagged_cand
+    UNION ALL
+    -- The ordinary predicates can use the prefix and trigram indexes together.
+    -- Each album is scored once even if both predicates match.
+    SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
+    FROM album s
+    CROSS JOIN tagged t
+    WHERE NOT t.value
+      AND ((lower(s.name) LIKE $3 || '%' AND ($13::text IS NULL OR s.name ~* ('^' || $13)))
+           OR (position(' ' in $1) > 0 AND $1 <% s.search_text))
+      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[])))
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
        a.artist_mbid::text AS artist_mbid, h.artist_name AS artist
 FROM (SELECT c.mbid, c.name, c.artist_name,
-             greatest(similarity(c.name, $1), similarity(c.search_text, $1),
-                      0.8 * word_similarity($1, c.search_text))
-             + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END
-             + CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END
+             -- An unfinished ASCII word of k = 2 or 3 characters shares its first k
+             -- padded trigrams with the title. If the last pair never occurs again,
+             -- the query's final (space-padded) trigram is absent even in the artist.
+             -- Word similarity is exactly k/(k+1). The next letter and the first
+             -- word's ending add two distinct non-query trigrams, so both whole
+             -- similarities are <= k/(k+3) <= 0.8*k/(k+1). Keep pg_trgm's real
+             -- precision before weighting, and include only the prefix bonus.
+             CASE WHEN $1 COLLATE "C" ~ '^[A-Za-z0-9]{2,3}$' AND $3 = lower($1) AND lower('I') = 'i'
+                       AND lower(left(c.name, length($1))) = $3
+                       AND substr(c.name, length($1) + 1, 1) COLLATE "C" ~ '^[A-Za-z0-9]$'
+                       AND octet_length(c.search_text) = length(c.search_text)
+                       AND strpos(substr(lower(c.search_text COLLATE "C"), length($1)), right($3, 2)) = 0
+                  THEN 0.8 * (length($1)::real / (length($1) + 1)::real) + 0.35
+                  ELSE
+                    -- A complete leading word sequence already has word similarity 1.
+                    CASE WHEN $1 COLLATE "C" ~ '^[A-Za-z0-9 ]+$' AND starts_with(lower(c.name), lower($1) || ' ')
+                         THEN greatest(similarity(c.name, $1), 0.8::double precision)
+                         ELSE greatest(similarity(c.name, $1), similarity(c.search_text, $1),
+                                       0.8 * word_similarity($1, c.search_text))
+                    END
+                    + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END
+                    + CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END
+             END
              + 0.3 * ln(1 + c.releases) AS score
       FROM cand c
       ORDER BY score DESC, c.name ASC, c.mbid ASC LIMIT $2) h
-JOIN public.mb_search_album a ON a.mbid = h.mbid
+-- One lookup per shown album: a join against the whole union is planned as a hash over every row of the view.
+CROSS JOIN LATERAL (
+    SELECT "type", artist_mbid,
+           CASE WHEN x.live AND $7::int IS NULL AND NOT $9::bool
+                THEN (SELECT min(r.year) FROM public.mb_release r WHERE r.release_group_mbid = x.mbid)
+                ELSE x.year END AS year
+    FROM album x WHERE x.mbid = h.mbid LIMIT 1
+) a
 ORDER BY h.score DESC, h.name ASC, h.mbid ASC

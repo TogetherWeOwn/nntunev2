@@ -3,13 +3,18 @@ import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
 import {
 	captureAuthFence,
+	currentListener,
+	generation,
+	isSameListener,
+	signingIn,
+	signInMarks,
 	signInSettled,
 	subscribeAuthFenceInvalidation,
 	type AccountSession
 } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { LIBRARY_AUTH_TRANSITION_KEY } from '../library/storage-keys.js';
-import { clearToasts } from '../shell/toasts.js';
+import { clearToasts, pushToast } from '../shell/toasts.js';
 import { clearSignedInEmail } from '../signed-in-email.js';
 import {
 	createListenerOwner,
@@ -48,7 +53,11 @@ function createListenerHost() {
 			'storage',
 			({ key, oldValue, newValue }) => {
 				if (key === LIBRARY_AUTH_TRANSITION_KEY && !(oldValue != null && newValue === null)) {
-					retire(undefined, typeof newValue === 'string' && newValue.startsWith('signin:') ? 'signin' : 'transition');
+					const reason = typeof newValue === 'string' && newValue.startsWith('signin:') ? 'signin' : 'transition';
+					const held = peek();
+					// A refused library read (403) sends the same word as a sign-out, but the generation stays.
+					if (reason === 'transition' && held?.isCurrent()) notifySwitch(reason, held);
+					else retire(undefined, reason);
 				}
 			},
 			{ signal: watcher.signal }
@@ -137,6 +146,28 @@ function createListenerHost() {
 		return undefined;
 	}
 
+	/** A load can wait for the next listener. A press belongs only to the listener at the instant of the press.
+	 * null means the change interrupted the press and we already told the member. */
+	async function forPress(signal?: AbortSignal, options?: Parameters<typeof captureAuthFence>[0]) {
+		if (signal?.aborted || (options?.readOnly && !generation())) return;
+		const pressed = currentListener();
+		const [interrupted, marks] = await Promise.all([pressed.interrupted ?? signingIn(), signInMarks()]).catch(() => [true, undefined] as const);
+		const dropped = () => {
+			// A page that reloaded during the sign-in found nobody. Now it can load for whoever is signed in.
+			const held = peek();
+			if (held) held.ensureCurrent();
+			else notifySwitch('stale', null);
+			pushToast('We couldn’t do that. Try again.');
+			return null;
+		};
+		if (interrupted) return dropped();
+		if (signal?.aborted) return;
+		const owner = await acquire(signal, options);
+		if (!owner) return;
+		// The browser may have given the same sign-in a generation after storage recovered.
+		return owner.isCurrent() && (pressed.isCurrent() || (marks && isSameListener(owner.session, pressed.generation, marks))) ? owner : dropped();
+	}
+
 	function fromSession(session: AccountSession): ListenerOwner {
 		ensureWatched();
 		const existing = peek();
@@ -182,6 +213,7 @@ function createListenerHost() {
 			return revision;
 		},
 		acquire,
+		forPress,
 		fromSession,
 		fixtureOwner,
 		reset(): void {
@@ -252,6 +284,7 @@ export function useListenerLoad<K, T>(
 		missingOnNull?: boolean;
 		missingOn404?: boolean;
 		unsupportedWithoutLocks?: boolean;
+		retryNoOwnerMs?: number;
 		probeUnauthorizedOnNoOwner?: boolean;
 		skip?: (current: K) => 'missing' | 'idle' | false;
 	} = {}
@@ -283,6 +316,10 @@ export function useListenerLoad<K, T>(
 			if (signal.aborted) return;
 			if (!owner) {
 				const fallback = await probeNoOwner(signal);
+				if (!signal.aborted && options.retryNoOwnerMs && fallback.kind === 'error') {
+					const retry = setTimeout(() => void load(currentKey, true), options.retryNoOwnerMs);
+					signal.addEventListener('abort', () => clearTimeout(retry), { once: true });
+				}
 				if (!signal.aborted && (!quiet || fallback.kind === 'signin')) view = fallback;
 				return;
 			}

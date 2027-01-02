@@ -3,7 +3,7 @@ import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 
 type Request =
 	| { kind: 'edit'; id: string; owner: ListenerOwner }
-	| { kind: 'delete'; id: string; owner: ListenerOwner; then?: () => void }
+	| { kind: 'delete'; id: string; owner: ListenerOwner; then?: () => void | Promise<void> }
 	| { kind: 'folder'; title: string; label: string; initial: string; owner: ListenerOwner; submit: (name: string, owner: ListenerOwner) => void }
 	| { kind: 'delete-folder'; id: string; owner: ListenerOwner };
 
@@ -13,8 +13,8 @@ let watched = false;
 function ensureWatched() {
 	if (watched) return;
 	watched = true;
-	listener.onSwitch((reason) => {
-		if (reason !== 'expired') request = null;
+	listener.onSwitch((reason, told) => {
+		if (reason !== 'expired' && !told?.isCurrent()) request = null;
 	});
 }
 
@@ -34,7 +34,7 @@ export const playlistDialogs = {
 		const scope = resolveOwner(owner);
 		if (scope) request = { kind: 'edit', id, owner: scope };
 	},
-	remove: (id: string, then?: () => void, owner?: ListenerOwner | null) => {
+	remove: (id: string, then?: () => void | Promise<void>, owner?: ListenerOwner | null) => {
 		const scope = resolveOwner(owner);
 		if (scope) request = { kind: 'delete', id, owner: scope, then };
 	},

@@ -450,7 +450,7 @@ test('cross-tab sign-out clears A’s saved albums on /library before any new li
 
 	await expect(main(page).getByText('A Saved Album')).toHaveCount(0);
 	await expect(page.getByTestId('library-sidebar').getByText('A Saved Album')).toHaveCount(0);
-	await expect(main(page).getByText('Save something to start your library')).toBeVisible();
+	await expect(main(page).getByText('Sign in to see your playlists.')).toBeVisible();
 });
 
 for (const firstFailed of [false, true]) {

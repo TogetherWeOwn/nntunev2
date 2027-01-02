@@ -31,14 +31,12 @@ export function resolveArtwork(
 	options: ResolveArtworkOptions = {}
 ): ResolvedArtwork {
 	const fallbackSrc = options.fallbackSrc ?? ARTWORK_PLACEHOLDER_SRC;
-	const alt =
-		typeof options.alt === 'string' && options.alt.trim() !== ''
-			? options.alt
-			: ARTWORK_FALLBACK_ALT;
-	if (isUsableArtworkSrc(src)) {
-		return { src: src.trim(), alt, isFallback: false };
-	}
-	return { src: fallbackSrc, alt, isFallback: true };
+	const source = isUsableArtworkSrc(src) ? src.trim() : fallbackSrc;
+	const isFallback = source === fallbackSrc;
+	const { alt: label } = options;
+	const alt = typeof label === 'string' && (label.trim() !== '' || (label === '' && !isFallback))
+		? label : ARTWORK_FALLBACK_ALT;
+	return { src: source, alt, isFallback };
 }
 
 export function nextArtworkSrcAfterError(

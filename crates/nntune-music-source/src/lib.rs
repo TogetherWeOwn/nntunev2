@@ -8,17 +8,19 @@ pub mod ids;
 pub mod link;
 pub mod live;
 pub mod matching;
+pub mod record;
 pub mod transport;
 pub mod wire;
 
 pub use callback::verify_callback;
 pub use client::HttpMusicSource;
 pub use config::{ApiKey, MusicSourceConfig};
-pub use ids::{FileId, Isrc, JobId, SourceId, Upc};
+pub use ids::{FileId, Isrc, JobId, SourceId, StartId, Upc};
 pub use link::SignedLink;
 pub use matching::{
-    match_track, track_of_recording, tracklist_confirms, without_edition, MatchBasis, MatchOutcome,
-    MbEvidence, MbListedTrack, MbRecording, MbRelease, MbReleaseTrack, MbTracklist, ReviewReason,
+    exact_title, match_track, same_title, track_of_recording, tracklist_confirms, without_edition,
+    Heard, HeardTrack, MatchBasis, MatchOutcome, MbEvidence, MbListedTrack, MbRecording, MbRelease,
+    MbReleaseTrack, MbTracklist, ReviewReason,
 };
 pub use transport::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};
 pub use wire::{FetchJob, FetchKind, FetchRequest, JobFile, JobState, SearchQuery, SourceTrack};
@@ -54,16 +56,20 @@ pub enum MusicSourceError {
     },
     /// A 2xx body did not match the wire contract.
     BadResponse(&'static str),
+    /// A signed link was past its expiry. Asking again returns a fresh one.
+    LinkExpired,
+    /// Nothing was sent, because no source slot can be taken for this reason.
+    NoSlot(&'static str),
 }
 
 impl MusicSourceError {
     /// Transient failures worth retrying with backoff: timeouts, network
-    /// errors and 500/502/503/504. Any other status is permanent. A capped
-    /// or rate-limited key is not retried inline: the fulfilment queue
-    /// waits for `retry_after_s` instead of holding a request open.
+    /// errors, expired links and 500/502/503/504. A capped or rate-limited
+    /// key is not retried inline: the fulfilment queue waits for
+    /// `retry_after_s` instead of holding a request open.
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Timeout | Self::Transport => true,
+            Self::Timeout | Self::Transport | Self::LinkExpired => true,
             Self::Server { status } => matches!(status, 500 | 502 | 503 | 504),
             _ => false,
         }
@@ -86,23 +92,46 @@ impl std::fmt::Display for MusicSourceError {
             Self::Transport => f.write_str("music source: transport failure"),
             Self::Server { status } => write!(f, "music source: unexpected status {status}"),
             Self::BadResponse(why) => write!(f, "music source: bad response: {why}"),
+            Self::LinkExpired => f.write_str("music source: signed link expired"),
+            Self::NoSlot(why) => write!(f, "music source: nothing was sent: {why}"),
         }
     }
 }
 
 impl std::error::Error for MusicSourceError {}
 
-#[allow(async_fn_in_trait)] // single-threaded Workers runtime: no Send bound wanted
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait MusicSource {
     /// Search the source catalogue. An empty list is a normal "no hit".
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError>;
-    /// Start a track or album fetch job. The contract has no idempotency
-    /// key, so the start is sent once: after a lost reply a job may exist.
+    /// Starts a job of a source that runs none outside NNTune.
     async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError>;
+    /// Takes one of `limit` source slots, which only a final close gives back. `None` is a source
+    /// that runs no job outside NNTune.
+    async fn open_start(&self, _limit: u32) -> Result<Option<StartId>, MusicSourceError> {
+        Ok(None)
+    }
+    /// Sends the one job request of `start`. After a lost reply its job may run.
+    async fn start_as(
+        &self,
+        request: &FetchRequest,
+        _start: Option<&StartId>,
+    ) -> Result<FetchJob, MusicSourceError> {
+        self.start_fetch(request).await
+    }
+    /// Refuses every later use of `start`. `true` is final: nothing of it runs or ever will.
+    async fn close_start(&self, _start: &StartId) -> bool {
+        false
+    }
+    /// Closes the starts that nobody waits for. `held` are those the app's own rows name.
+    async fn settle_starts(&self, _held: &[StartId]) {}
     async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError>;
     /// Fetch a file's signed link. Read the trusted clock `now_unix` on receipt
     /// to reject expired or overlong grants. Check
-    /// [`SignedLink::is_usable`] again before each download.
+    /// [`SignedLink::check`] again before each download.
     async fn signed_link(
         &self,
         job: &JobId,

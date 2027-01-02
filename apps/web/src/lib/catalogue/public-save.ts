@@ -14,15 +14,15 @@ export async function togglePublicSave({
 	revalidate: (nextOwner: ListenerOwner) => Promise<SavedTarget | null>;
 }): Promise<boolean> {
 	const current = owner ?? untrack(() => listener.current);
-	if (current?.isCurrent()) {
-		return wasSaved
-			? saved.removeFor(current, target.kind, target.id)
-			: saved.saveFor(current, target);
+	const same = current?.ensureCurrent();
+	const nextOwner = await listener.forPress();
+	if (!nextOwner?.isCurrent()) return false;
+	if (same && current === nextOwner) {
+		saved.sync();
+		if (saved.has(target.kind, target.id) === wasSaved) saved.toggle(target);
+		return true;
 	}
-	current?.ensureCurrent();
 	if (wasSaved) return false;
-	const nextOwner = await listener.acquire();
-	if (!nextOwner || !nextOwner.isCurrent()) return false;
 	let fresh: SavedTarget | null;
 	try {
 		fresh = await revalidate(nextOwner);
@@ -30,5 +30,13 @@ export async function togglePublicSave({
 		return false;
 	}
 	if (!fresh || !nextOwner.isCurrent()) return false;
-	return saved.saveFor(nextOwner, fresh);
+	const { confirmSignIn } = await import('../library/scope.js');
+	const binding = await confirmSignIn();
+	if (!binding || !nextOwner.isCurrent()) return false;
+	saved.sync();
+	// Finish importing this listener’s local library before adding a new item to it.
+	await saved.settled();
+	if (!nextOwner.isCurrent() || saved.signIn !== binding) return false;
+	if (!saved.has(fresh.kind, fresh.id)) saved.upsert(fresh);
+	return true;
 }

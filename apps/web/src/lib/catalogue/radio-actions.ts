@@ -1,3 +1,4 @@
+import { claimPlay } from '../latest.js';
 import type { MenuAction } from '../interactions/context-menu.js';
 import { deriveOwned, ownerOf, ownerOfItem, type ListenerOwner, type Owned } from '../listener/ownership.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
@@ -21,8 +22,9 @@ export const radioAction = (player: AppPlayer, label: string, seeds: readonly Ow
 	run: () => {
 		const owner = ownerOf(seeds);
 		if (!owner || !owner.ensureCurrent()) return;
+		const current = claimPlay();
 		void import('./radio.js').then((radio) => {
-			if (owner.isCurrent()) void radio.startRadio(player, seeds, name);
+			if (current() && owner.isCurrent()) void radio.startRadio(player, seeds, name, current);
 		});
 	}
 });
@@ -32,8 +34,9 @@ export const smartShuffleAction = (player: AppPlayer, songs: readonly OwnedTrack
 	run: () => {
 		const owner = ownerOf(songs);
 		if (!owner || !owner.ensureCurrent()) return;
+		const current = claimPlay();
 		void import('./radio.js').then((radio) => {
-			if (owner.isCurrent()) void radio.smartShuffle(player, songs);
+			if (current() && owner.isCurrent()) void radio.smartShuffle(player, songs, current);
 		});
 	}
 });
@@ -53,8 +56,9 @@ export const playlistRadioAction = (player: AppPlayer, songs: readonly OwnedTrac
 	run: () => {
 		const owner = ownerOf(songs);
 		if (!owner || !owner.ensureCurrent()) return;
+		const current = claimPlay();
 		void import('./radio.js').then((radio) => {
-			if (owner.isCurrent()) void radio.startRadio(player, radio.trackSeeds(songs), name);
+			if (current() && owner.isCurrent()) void radio.startRadio(player, radio.trackSeeds(songs), name, current);
 		});
 	}
 });
@@ -65,7 +69,8 @@ export const songRadio = (player: AppPlayer) => (row: Owned<TrackRow>) => {
 	const [mbid] = recordingIds([row]);
 	if (!mbid) return;
 	const seed = deriveOwned(row, { kind: 'track' as const, mbid });
+	const current = claimPlay();
 	void import('./radio.js').then((radio) => {
-		if (owner.isCurrent()) void radio.startRadio(player, [seed], row.title);
+		if (current() && owner.isCurrent()) void radio.startRadio(player, [seed], row.title, current);
 	});
 };

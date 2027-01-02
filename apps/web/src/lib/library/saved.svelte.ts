@@ -1,14 +1,21 @@
 import { untrack } from 'svelte';
-import { ApiError, type ApiClient, type MemberLibraryItem, type MemberLibraryWrite } from '../api/client.js';
-import { currentSignIn, generation as knownSignIn } from '../auth-fence.js';
-import { listener, type ListenerOwner } from '../listener/index.svelte.js';
+import type { ApiClient, MemberLibrary, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
+import {
+	AUTH_GENERATION_KEY, AUTH_LOCK, currentListener, currentSignIn, generation, heldAccountSession, isSameListener, observeAccountSession, signInMarks, storageOwner
+} from '../auth-fence.js';
+import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
-	clearSnapshot,
+	LIBRARY_AUTH_TRANSITION_KEY,
 	LIBRARY_SAVED_CHOICES_KEY,
 	LIBRARY_SAVED_KEY,
-	libraryContextKey
+	libraryContextKey,
+	libraryScopeBinding,
+	ownerInDoubt,
+	parseLegacy,
+	storedLegacy,
+	type LegacyPlaylist
 } from './cache.js';
 
 export type SavedKind = 'album' | 'artist';
@@ -23,13 +30,8 @@ export interface SavedItem {
 	pinnedAt?: number;
 }
 
-export interface LegacyPlaylist {
-	id: string;
-	title: string;
-	trackIds: string[];
-}
-
-export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
+/** `alias` is another ID the same entry may have been saved under. Unsaving removes both. */
+export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'> & { alias?: string };
 
 export const MAX_SAVED_ITEMS = 500;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
@@ -45,13 +47,6 @@ function parseItem(value: unknown): SavedItem | null {
 	if (typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return null;
 	if (pinnedAt !== undefined && (typeof pinnedAt !== 'number' || !Number.isFinite(pinnedAt))) return null;
 	return { kind: kind as SavedKind, id, title, subtitle, artPath, savedAt, ...(pinnedAt && { pinnedAt }) };
-}
-
-function parseLegacy(value: unknown): LegacyPlaylist | null {
-	if (!value || typeof value !== 'object') return null;
-	const { kind, id, title, trackIds } = value as Record<string, unknown>;
-	if (kind !== 'playlist' || !isText(id) || !id || !isText(title)) return null;
-	return { id, title, trackIds: Array.isArray(trackIds) ? trackIds.filter(isText) : [] };
 }
 
 function parseStored(raw: string | null): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
@@ -86,7 +81,7 @@ const SIGN_IN_KEY = 'nntune.library.saved-sign-in.v1';
 /** What a tab still owes the account, by `kind:id`. True once a request has gone out, because its answer may never be heard. A page left too soon hands this to the tab's next page. */
 const OWED_KEY = 'nntune.library.saved-owed.v1';
 /** The latest choice about an item from any tab of this browser. `pinned` is there only when the member chose it: a page that has not read the library cannot know. `done` once the account has it. */
-type Choice = { id: string; item: SavedItem | null; pinned?: boolean; done?: true };
+type Choice = { id: string; item: SavedItem | null; pinned?: boolean; binding?: string; done?: true };
 const RETRY_MS = 250;
 /** How long a page may take to go once it says that it is being left. WebKit refuses its requests until then. */
 const LEAVING_MS = 4000;
@@ -138,6 +133,7 @@ const toWire = (item: SavedItem): MemberLibraryWrite => ({
 const importable = (item: SavedItem) => item.title !== '' && item.title.length <= 300 && UUID.test(item.id);
 
 const LIBRARY_FULL = 'Your library is full. Remove something to save more.';
+const otherSignIn = (cause: unknown) => (cause as { status?: unknown } | null)?.status === 412;
 const failure = (cause: unknown) =>
 	(cause as { code?: unknown } | null)?.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
 
@@ -159,13 +155,27 @@ function importBatches<T>(rows: readonly T[]): T[][] {
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
 
+/** Who made a change that no sign-in could be named for yet: the generation of that moment, and the marks of sign-ins that storage had refused by then. */
+type Maker = { from: string | null; marks?: string; known: Promise<void> };
+function makerNow(): Maker {
+	const maker: Maker = { from: currentListener().generation, known: signInMarks().then((marks) => void (maker.marks = marks)) };
+	return maker;
+}
+function stillHere({ from, marks }: Maker): boolean {
+	const session = heldAccountSession();
+	return from === generation() || (!!session && marks !== undefined && isSameListener(session, from, marks));
+}
+
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
 	let legacy = $state.raw<LegacyPlaylist[]>([]);
 	let loadedKey: string | null = null;
-	let watching = false;
-	/** The sign-in that `items` and every change to them belong to. The tab's key outlives it when someone signs in from another tab. */
+	/** The sign-in that what is loaded belongs to. */
 	let signIn: string | null = null;
+	let byGeneration: string | null = null;
+	let watching = false;
+	/** Of the first change that waits for a key. */
+	let unsavedBy: Maker | undefined;
 	let hydratedKey: string | null = null;
 	let resentKey: string | null = null;
 	let leaves = 0;
@@ -177,19 +187,27 @@ function createSavedStore() {
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
 	let touched = false;
+	const account = observeAccountSession(() => (hydratedKey = null));
 
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
-		const unsaved = adopt && !loadedKey && !signedInAgain() ? items : [];
+		const unsaved = adopt && !loadedKey && (!unsavedBy || stillHere(unsavedBy)) ? items : [];
+		if (loadedKey !== currentKey() || signedInAgain()) hydratedKey = resentKey = null;
+		byGeneration = generation();
 		loadedKey = currentKey();
-		items = [];
-		legacy = [];
+		signIn = loadedKey && libraryScopeBinding(browserStorage('session'));
+		unsavedBy = undefined;
 		try {
-			const madeBy = browserStorage('session')?.getItem(SIGN_IN_KEY) ?? knownSignIn();
-			if (loadedKey && madeBy === knownSignIn()) ({ items, legacy } = parseStored(browserStorage('local')?.getItem(loadedKey) ?? null));
-		} catch {}
-		if (signedInAgain()) hydratedKey = null;
-		signIn = currentSignIn();
+			const stored = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] };
+			const madeBy = browserStorage('session')?.getItem(SIGN_IN_KEY);
+			items = !madeBy || madeBy === (signIn ?? byGeneration) ? stored.items : [];
+			legacy = stored.legacy;
+		} catch {
+			items = [];
+			legacy = [];
+		}
+		legacy = legacy.filter((playlist) => !playlist.signIn || playlist.signIn === signIn);
+		if (legacy.length) store(false);
 		if (unsaved.length && loadedKey) {
 			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
@@ -199,26 +217,17 @@ function createSavedStore() {
 		hydrate();
 	}
 
-	function clearAtBoundary(purgeStorage: boolean) {
-		const previousKey = loadedKey ?? currentKey();
-		hydratedKey = resentKey = null;
-		loadedKey = null;
-		attempted = false;
-		items = [];
-		legacy = [];
-		if (purgeStorage) {
-			if (previousKey) {
-				try { browserStorage('local')?.removeItem(previousKey); } catch {}
-			}
-			clearSnapshot(browserStorage('session'));
-		}
-	}
-
 	function watch() {
 		if (watching || typeof window === 'undefined') return;
 		watching = true;
-		listener.onSwitch((reason) => {
-			clearAtBoundary(reason !== 'fence');
+		subscribeLocalAuthTransition(() => reload());
+		window.addEventListener?.('storage', (event) => {
+			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) reload();
+			else if (event.key === AUTH_GENERATION_KEY) {
+				reload(true);
+				// A sign-in holds the lock until it has ended, also when its tab is closed. Only then can the server say whose the items are.
+				void navigator.locks?.request(AUTH_LOCK, { mode: 'shared' }, () => {}).then(sync);
+			}
 		});
 		window.addEventListener?.('beforeunload', () => {
 			leavingUntil = Date.now() + LEAVING_MS;
@@ -238,7 +247,7 @@ function createSavedStore() {
 		window.addEventListener?.('online', () => sync());
 	}
 
-	const signedInAgain = () => signIn !== knownSignIn();
+	const signedInAgain = () => byGeneration !== generation();
 
 	let scoping: Promise<string | undefined> | undefined;
 	const ensureScope = () =>
@@ -246,31 +255,40 @@ function createSavedStore() {
 
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
-		if (!loadedKey) return void ensureScope().then(sync, () => {});
+		if (!loadedKey) {
+			// Someone else can sign in before the server says whose this is, so who made it is kept now.
+			const { known } = (unsavedBy ??= makerNow());
+			return void Promise.all([ensureScope(), known]).then(sync, () => {});
+		}
 		store();
 	}
 
-	function store() {
+	function store(name = true) {
 		if (!loadedKey) return;
+		const local = browserStorage('local'), playlists = legacy.map((playlist) => storedLegacy({ ...playlist, ...(signIn && { signIn }) }, 'playlist'));
 		try {
-			const stored = [...items, ...legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds }))];
-			browserStorage('local')?.setItem(loadedKey, JSON.stringify(stored));
-			if (signIn) browserStorage('session')?.setItem(SIGN_IN_KEY, signIn);
-		} catch {}
+			local?.setItem(loadedKey, JSON.stringify([...items, ...playlists]));
+			const named = signIn ?? byGeneration;
+			if (name && named) browserStorage('session')?.setItem(SIGN_IN_KEY, named);
+		} catch {
+			// The storage is full. Once the items went to the server, only the playlists can be nowhere else, and one without its sign-in does not outlast that.
+			try {
+				if (playlists.length && browserStorage('session')?.getItem(`${IMPORTED_KEY}.${loadedKey}`)) local?.setItem(loadedKey, JSON.stringify(playlists));
+			} catch {}
+		}
 	}
 
 	function dropLegacy(ids: readonly string[]) {
 		sync();
 		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
 		store();
-		const key = loadedKey;
-		const by = signIn;
+		const key = loadedKey, mine = signIn;
 		const gate = ready;
 		writes = writes.then(() => gate).then(async () => {
 			if (!key || loadedKey !== key) return;
 			try {
-				const api = await client(by);
-				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id);
+				const api = await client();
+				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id, mine);
 			} catch {
 				hydratedKey = null;
 			}
@@ -284,6 +302,9 @@ function createSavedStore() {
 			resend();
 			hydrate();
 		}
+		if (!ownerInDoubt()) return;
+		attempted = false;
+		acquire();
 	}
 
 	let attempted = false;
@@ -294,13 +315,18 @@ function createSavedStore() {
 		void ensureScope().then(() => (currentKey() ? sync() : retry()), retry);
 	}
 
-	/** Speaks for the member who signed in as `by`, or not at all. */
-	async function client(by: string | null): Promise<ApiClient> {
-		const owner = listener.current?.isCurrent() ? listener.current : await listener.acquire();
-		if (knownSignIn() !== by) throw new Error('Another sign-in');
-		// The browser took too long to tell whether anyone is signing in. Nothing was refused, so this counts as no answer.
+	/** The server refused or answered for someone else, whose cookie can have come without any other sign of it. */
+	async function recheck() {
+		await (await import('./scope.js')).confirmSignIn();
+		if (currentKey() !== loadedKey) reload(true);
+	}
+
+	async function client(by = generation()) {
+		account.prepare();
+		const owner = await account.capture();
+		if (by !== generation()) throw new Error('Another sign-in');
 		if (!owner) throw new TypeError('No account session');
-		return owner.api;
+		return (await import('../api/client.js')).accountApi(owner);
 	}
 
 	function hydrate() {
@@ -308,41 +334,45 @@ function createSavedStore() {
 		if (!key || key === hydratedKey || typeof window === 'undefined') return;
 		hydratedKey = key;
 		touched = false;
-		const by = signIn;
-		const queued = writes;
+		const by = (byGeneration ??= currentSignIn());
+		const queued = writes, mine = signIn;
+		const deviceItems = untrack(() => items);
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
+		/** Only the answer itself can tell whose rows it has: the cookie of someone else can have come before it and be gone again. */
+		const own = (answer: MemberLibrary) => {
+			if (mine && answer.signIn && answer.signIn !== mine) throw Object.assign(new Error('The library of another sign-in'), { status: 412 });
+			return answer;
+		};
 		ready = (async () => {
 			try {
 				await queued;
 				const api = await client(by);
-				let rows = await api.getMemberLibrary();
+				let { items: rows, signIn: of } = own(await api.getMemberLibrary());
 				if (!session?.getItem(imported)) {
 					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
 					const choices = readChoices(by);
-					const missing = items.map((entry) => ({ ...entry, id: norm(entry.id) }))
-						.filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`) && choices[`${entry.kind}:${entry.id}`]?.item !== null);
+					const missing = deviceItems.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`) && choices[`${entry.kind}:${entry.id}`]?.item !== null);
 					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
-						rows = await api.importMemberLibrary(batch);
+						if (!mine) throw new Error('No proof of whose these are');
+						({ items: rows, signIn: of } = own(await api.importMemberLibrary(batch, mine)));
 					}
 					session?.setItem(imported, '1');
 				}
-				if (loadedKey !== key || signIn !== by) return;
+				if (loadedKey !== key || signIn !== mine || currentKey() !== key || generation() !== by) return;
 				if (touched) {
 					hydratedKey = null;
 					hydrate();
 				} else {
 					const list = fromWire(rows);
 					const synced = new Set(list.legacy.map((playlist) => playlist.id));
-					legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
+					// They get the name of this sign-in and are sent as its own. If the answer does not say whose they are, they stay where they are, on the server.
+					if (of && of === mine) legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
 					commit(list.items);
 				}
 			} catch (cause) {
-				if (cause instanceof ApiError && cause.status === 401 && loadedKey === key) {
-					clearAtBoundary(true);
-					return;
-				}
 				if (hydratedKey === key) hydratedKey = null;
+				if (otherSignIn(cause)) await recheck();
 			}
 		})();
 	}
@@ -356,30 +386,30 @@ function createSavedStore() {
 	function resend() {
 		if (resentKey === (loadedKey ?? '')) return;
 		resentKey = loadedKey ?? '';
-		const choices = readChoices(signIn);
-		for (const [name, sent] of Object.entries(readOwed(signIn))) {
+		const choices = readChoices(byGeneration);
+		for (const [name, sent] of Object.entries(readOwed(byGeneration))) {
 			const [kind, id = ''] = name.split(':') as [SavedKind, string?];
 			const choice = choices[name];
-			if (!choice || !KINDS.includes(kind) || !UUID.test(id) || (choice.done && !sent)) {
-				owe(signIn, name);
+			if (!choice || (choice.binding && signIn && choice.binding !== signIn) || !KINDS.includes(kind) || !UUID.test(id) || (choice.done && !sent)) {
+				owe(byGeneration, name);
 				continue;
 			}
 			show(kind, id, choice.item);
-			push(kind, id, choice, (api) => sendChoice(api, kind, id, choice));
+			push(kind, id, choice, (api, mine) => sendChoice(api, kind, id, choice, mine));
 		}
 	}
 
-	async function sendChoice(api: ApiClient, kind: SavedKind, id: string, { item, pinned }: Choice) {
-		if (!item) return api.deleteMemberLibraryItem(kind, id);
-		await api.putMemberLibraryItem(kind, id, toWire(item));
-		if (pinned !== undefined) await api.pinMemberLibraryItem(kind, id, pinned);
+	async function sendChoice(api: ApiClient, kind: SavedKind, id: string, { item, pinned }: Choice, mine: string | null) {
+		if (!item) return api.deleteMemberLibraryItem(kind, id, mine);
+		await api.putMemberLibraryItem(kind, id, toWire(item), mine);
+		if (pinned !== undefined) await api.pinMemberLibraryItem(kind, id, pinned, mine);
 	}
 
 	/** Browsers cancel requests when a page is left, some before they tell the page. So one that got no answer is sent once more, and for as long as the page may be going. */
-	async function deliver(by: string | null, visit: number, send: (api: ApiClient) => Promise<unknown>) {
+	async function deliver(by: string | null, mine: string | null, visit: number, send: (api: ApiClient, mine: string | null) => Promise<unknown>) {
 		for (let again = false; ; again = true) {
 			try {
-				return await send(await client(by));
+				return await send(await client(by), mine);
 			} catch (cause) {
 				if (!(cause instanceof TypeError)) throw cause;
 				await pause();
@@ -395,22 +425,29 @@ function createSavedStore() {
 	}
 
 	/** Keeps the member's choice for every tab of this browser, and sends it. */
-	function choose(kind: SavedKind, id: string, item: SavedItem | null, pinned: boolean | undefined, before: SavedItem | undefined, send: (api: ApiClient) => Promise<unknown>) {
+	function choose(kind: SavedKind, id: string, item: SavedItem | null, pinned: boolean | undefined, before: SavedItem | undefined, send: (api: ApiClient, mine: string | null) => Promise<unknown>) {
+		byGeneration ??= currentSignIn();
 		const name = `${kind}:${id}`;
-		const last = readChoices(signIn)[name];
-		const choice: Choice = { id: `${page}.${++chosen}`, item, pinned: pinned ?? (last?.done ? undefined : last?.pinned) };
-		keepChoice(signIn, name, choice);
+		const [checked, named] = storageOwner();
+		const binding = signIn ?? (checked === byGeneration ? named : undefined);
+		const previous = readChoices(byGeneration)[name];
+		const last = previous?.binding && binding && previous.binding !== binding ? undefined : previous;
+		const choice: Choice = { id: `${page}.${++chosen}`, item, pinned: pinned ?? (last?.done ? undefined : last?.pinned), binding };
+		keepChoice(byGeneration, name, choice);
 		push(kind, id, choice, send, before, last?.id.startsWith(page) ? undefined : last);
 	}
 
 	/** Brings the account to the latest choice about an item: `own`, or one that another tab makes meanwhile. A refused `own` gives way to `before` and `last`. */
-	function push(kind: SavedKind, id: string, own: Choice, send: (api: ApiClient) => Promise<unknown>, before?: SavedItem, last?: Choice) {
+	function push(kind: SavedKind, id: string, own: Choice, send: (api: ApiClient, mine: string | null) => Promise<unknown>, before?: SavedItem, last?: Choice) {
 		const key = loadedKey;
-		const by = signIn;
+		const by = byGeneration, mine = signIn;
 		const visit = leaves;
 		const name = `${kind}:${id}`;
 		const applied = items.find(sameItem(kind, id));
-		const latest = () => readChoices(by)[name] ?? own;
+		const latest = () => {
+			const newer = readChoices(by)[name];
+			return newer && !(newer.binding && own.binding && newer.binding !== own.binding) ? newer : own;
+		};
 		const elsewhere = (choice: Choice) => choice.id !== own.id && !choice.id.startsWith(page);
 		owe(by, name, !!readOwed(by)[name]);
 		touched = true;
@@ -420,18 +457,18 @@ function createSavedStore() {
 			let settled = '';
 			let refused = false;
 			while (!refused) {
-				if (loadedKey !== key || leaves !== visit) return;
+				if (loadedKey !== key || signIn !== mine || generation() !== by || leaves !== visit) return;
 				const choice = latest();
 				const other = elsewhere(choice);
 				if (other ? choice.id === settled || (choice.done && !readOwed(by)[name]) : settled) break;
 				const sending = other ? choice : own;
 				owe(by, name, true);
 				try {
-					await deliver(by, visit, other ? (api) => sendChoice(api, kind, id, choice) : send);
+					await deliver(by, sending.binding ?? mine, visit, other ? (api, mine) => sendChoice(api, kind, id, choice, mine) : send);
 					settled = sending.id;
 				} catch (cause) {
 					const here = await stays(visit);
-					if (loadedKey !== key || by !== knownSignIn()) return sync();
+					if (loadedKey !== key || by !== generation()) return sync();
 					if (!here) return;
 					// This one may have arrived all the same, and last. So a newer choice goes again.
 					const now = latest();
@@ -449,11 +486,12 @@ function createSavedStore() {
 					const previous = other ? undefined : last;
 					if (now.id === sending.id) keepChoice(by, name, previous);
 					if (now.id === sending.id && cause instanceof TypeError) unanswered.unshift({ at: Date.now(), restore: () => {
-						if (by !== knownSignIn() || readChoices(by)[name]?.id !== previous?.id) return;
+						if (by !== generation() || readChoices(by)[name]?.id !== previous?.id) return;
 						keepChoice(by, name, sending);
 						owe(by, name, true);
 					} });
 					pushToast(failure(cause));
+					if (otherSignIn(cause)) await recheck();
 				}
 			}
 			const choice = latest();
@@ -475,20 +513,17 @@ function createSavedStore() {
 			savedAt: existing?.savedAt ?? Date.now(), ...(existing?.pinnedAt && { pinnedAt: existing.pinnedAt })
 		};
 		commit(existing ? items.map((entry) => (entry === existing ? item : entry)) : [item, ...items]);
-		choose(item.kind, id, item, item.pinnedAt ? true : undefined, existing, (api) => api.putMemberLibraryItem(item.kind, id, toWire(item)));
+		choose(item.kind, id, item, undefined, existing, (api, mine) => api.putMemberLibraryItem(item.kind, id, toWire(item), mine));
 	}
-
 	function remove(kind: SavedKind, rawId: string) {
 		sync();
 		const id = norm(rawId);
 		const existing = items.find(sameItem(kind, id));
 		commit(items.filter((entry) => !sameItem(kind, id)(entry)));
-		if (existing) choose(kind, id, null, false, existing, (api) => api.deleteMemberLibraryItem(kind, id));
+		if (existing) choose(kind, id, null, false, existing, (api, mine) => api.deleteMemberLibraryItem(kind, id, mine));
 	}
 
-	function pin(kind: SavedKind, rawId: string, pinned: boolean, explicitOwner?: ListenerOwner | null) {
-		const owner = explicitOwner ?? untrack(() => listener.current);
-		if (owner && !owner.ensureCurrent()) return;
+	function pin(kind: SavedKind, rawId: string, pinned: boolean) {
 		sync();
 		const id = norm(rawId);
 		const existing = items.find(sameItem(kind, id));
@@ -496,34 +531,7 @@ function createSavedStore() {
 		const { pinnedAt: _, ...rest } = existing;
 		const item: SavedItem = { ...rest, ...(pinned && { pinnedAt: Date.now() }) };
 		commit(items.map((entry) => (entry === existing ? item : entry)));
-		choose(kind, id, item, pinned, existing, (api) => api.pinMemberLibraryItem(kind, id, pinned));
-	}
-
-	/** Whether the account ends up with the member's choice. */
-	async function arrives(kind: SavedKind, id: string, kept: boolean): Promise<boolean> {
-		const by = signIn;
-		if (!loadedKey) await ensureScope().then(sync, () => {});
-		await writes;
-		const choice = readChoices(by)[`${kind}:${id}`];
-		return !!choice?.done && !!choice.item === kept;
-	}
-
-	async function saveFor(owner: ListenerOwner, target: SavedTarget): Promise<boolean> {
-		if (!owner.isCurrent()) return false;
-		sync();
-		const id = norm(target.id);
-		if (items.some(sameItem(target.kind, id))) return true;
-		upsert(target);
-		return arrives(target.kind, id, true);
-	}
-
-	async function removeFor(owner: ListenerOwner, kind: SavedKind, rawId: string): Promise<boolean> {
-		if (!owner.ensureCurrent()) return false;
-		sync();
-		const id = norm(rawId);
-		if (!items.some(sameItem(kind, id))) return true;
-		remove(kind, id);
-		return arrives(kind, id, false);
+		choose(kind, id, item, pinned, existing, (api, mine) => api.pinMemberLibraryItem(kind, id, pinned, mine));
 	}
 
 	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(id)));
@@ -537,6 +545,18 @@ function createSavedStore() {
 		get legacyPlaylists(): readonly LegacyPlaylist[] {
 			return legacy;
 		},
+		/** Whose the playlists above are. */
+		get signIn() {
+			return signIn;
+		},
+		/** Where they are stored. */
+		get key() {
+			return loadedKey;
+		},
+		/** `unsent.ts` has locked them. */
+		locked(ids: readonly string[]) {
+			legacy = legacy.map((playlist) => ids.includes(playlist.id) ? { ...playlist, locked: true } : playlist);
+		},
 		dropLegacy,
 		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
@@ -545,13 +565,12 @@ function createSavedStore() {
 			sync();
 			if (has(item.kind, item.id)) {
 				remove(item.kind, item.id);
+				if (item.alias && has(item.kind, item.alias)) remove(item.kind, item.alias);
 				return false;
 			}
 			upsert(item);
 			return true;
 		},
-		saveFor,
-		removeFor,
 		remove,
 		upsert,
 		pin,

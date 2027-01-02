@@ -74,7 +74,7 @@
 					owner.storage,
 					local,
 					owner.key,
-					(latest) => ((applied = current()) ? apply(latest) : latest),
+					(latest) => ((applied = canEdit(owner, id) && edit === attempt) ? apply(latest) : latest),
 					undefined,
 					owner.run
 				).catch(() => null);
