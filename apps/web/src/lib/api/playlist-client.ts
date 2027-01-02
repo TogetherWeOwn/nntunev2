@@ -71,10 +71,18 @@ async function orderHash(mbids: readonly string[]): Promise<string> {
 const PLAYLISTS = '/v1/me/playlists';
 const PLAYLIST_FOLDERS = '/v1/me/playlist-folders';
 const SESSION = '/v1/me/likes/session';
+export class EditionRejected extends ApiError {}
+
 export class PlaylistClient extends ApiClient {
 	private async playlistJson<T>(path: string, method: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method, headers } : {
 			method, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
+		}).catch((cause) => {
+			// Older APIs reject the entire body. Retrying with MBIDs would lose the chosen copy.
+			if (record(body)?.tracks && cause instanceof ApiError && cause.code === 'validation_failed' && cause.message === 'invalid request body') {
+				throw Object.assign(new EditionRejected(cause.status, cause.code, cause.message), cause);
+			}
+			throw cause;
 		});
 	}
 

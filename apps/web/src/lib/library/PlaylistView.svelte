@@ -33,7 +33,7 @@
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { createSongLikes } from './song-likes.svelte.js';
-	import { moved, requestedPlace, savedSongs, trackRow, unavailable } from './playlist-rows.js';
+	import { retainedSongs, moved, requestedPlace, savedSongs, trackRow, unavailable } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	const TRACK_CACHE = Symbol('nntune.playlist.tracks');
@@ -71,11 +71,14 @@
 	const trackIds = $derived((last = known ?? last));
 	const editions = (from?: PlaylistDetail) => new Map(from?.entries?.map((row) => [row.track_mbid, row]));
 	const selections = $derived(editions(read?.playlist));
+	const readIds = $derived(new Set(read?.playlist.track_mbids));
 	function selected(mbid: RecordingId, from = selections): SavedSong {
 		const entry = from.get(mbid);
 		return entry ? { mbid, release_mbid: entry.release_mbid, place: entry.place } : { mbid };
 	}
 	const listed = $derived(loadedOwner ? trackIds.map((mbid) => {
+		// A cached default copy may be a different edition. Wait for the saved selection.
+		if (!readIds.has(mbid)) return { mbid, track: unavailable(mbid, loadedOwner!, 'Loading…') };
 		const key = songKey(selected(mbid));
 		return { mbid, track: resolved.get(key) ?? unavailable(mbid, loadedOwner!, resolved.has(key) ? undefined : 'Loading…') };
 	}) : []);
@@ -155,9 +158,15 @@
 		return off;
 	});
 
+	$effect(() => {
+		if (!read?.own || !known) return;
+		const playlist = retainedSongs(read.playlist, known);
+		if (playlist !== read.playlist) read = { ...read, playlist };
+	});
+
 	/** What only another read can tell: the editions of new songs or, after a doubtful edit, the list itself. */
 	const unread = $derived(!own || status.kind !== 'ready' ? '' : !known ? 'list'
-		: known.filter((mbid) => !read!.playlist.track_mbids.includes(mbid)).sort().join());
+		: known.filter((mbid) => !readIds.has(mbid)).sort().join());
 	$effect(() => {
 		if (unread) untrack(() => void reread());
 	});
@@ -165,7 +174,7 @@
 	$effect(() => {
 		const scope = loadedOwner;
 		const cache = scope ? cacheOf(scope) : undefined;
-		const missing = cache ? trackIds.map((mbid) => selected(mbid)).filter((song) => !cache.has(songKey(song))) : [];
+		const missing = cache ? trackIds.filter((mbid) => readIds.has(mbid)).map((mbid) => selected(mbid)).filter((song) => !cache.has(songKey(song))) : [];
 		if (scope && cache && status.kind === 'ready' && missing.length) untrack(() => void resolve(scope, cache, missing));
 	});
 
@@ -197,7 +206,7 @@
 			read = found;
 			if (!suggested.length) void recommend();
 		} catch (cause) {
-			if (!signal.aborted && !known) status = failed(cause);
+			if (!signal.aborted && unread) status = failed(cause);
 		}
 	}
 

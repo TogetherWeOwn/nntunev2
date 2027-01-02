@@ -1,4 +1,4 @@
-import type { NewSong, Place } from '../api/playlist-client.js';
+import type { NewSong, Place, PlaylistDetail } from '../api/playlist-client.js';
 import { isMbid, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { creditFields, playId } from '../catalogue/play.js';
@@ -72,4 +72,15 @@ export function moved<T>(list: readonly T[], from: number, to: number): T[] {
 	const next = [...list];
 	next.splice(to, 0, ...next.splice(from, 1));
 	return next;
+}
+
+/** An edition belongs to a continuous membership, even when the song moves. */
+export function retainedSongs(playlist: PlaylistDetail, known: readonly string[]): PlaylistDetail {
+	const present = new Set(known);
+	if (playlist.track_mbids.every((id) => present.has(id))) return playlist;
+	return {
+		...playlist,
+		track_mbids: playlist.track_mbids.filter((id) => present.has(id)),
+		entries: playlist.entries?.filter(({ track_mbid }) => present.has(track_mbid))
+	};
 }

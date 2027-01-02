@@ -4770,3 +4770,15 @@ it('keeps a saved mix discoverable by name after the library fails to load', asy
 	expect(store.state).toMatchObject({ kind: 'failed', reason: 'error' });
 	expect(store.playlists.find((playlist) => playlist.name === mix.name)).toEqual(mix);
 });
+
+it.each([{ release_mbid: MBID(3) }, { track_id: MBID(4) }])('reports a rejected edition without retrying as a recording %o', async (edition) => {
+	const store = await loaded([row('a', 'Mix')]);
+	const tracks = [{ track_mbid: MBID(2), ...edition }];
+	const first = calls().length;
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'validation_failed', message: 'invalid request body' }, { status: 422 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	expect(await store.add('a', tracks)).toBe(false);
+	expect(bodyOf(first)).toEqual({ tracks });
+	expect(calls().slice(first).filter((call) => call.startsWith('POST'))).toHaveLength(1);
+	expect((await toasts()).at(-1)?.message).toBe('This edition couldn’t be saved. Please try again later.');
+});

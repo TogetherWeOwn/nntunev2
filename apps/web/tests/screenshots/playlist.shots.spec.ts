@@ -621,3 +621,30 @@ for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 },
 		await context.close();
 	});
 }
+
+test('re-adding a removed recording reads the new edition in the open playlist', async ({ page, origin }) => {
+	const api = seed(), song = tracks[0]!, oldRelease = tracks[3]!.release_mbid;
+	const detail = api.detail;
+	api.detail = (row) => ({
+		...detail(row),
+		entries: row.track_mbids.map((id, index) => ({
+			id, track_mbid: id, place: null,
+			release_mbid: id === song.mbid ? (index === 0 ? oldRelease : song.release_mbid) : null
+		}))
+	});
+	await installCatalogueMocks(page);
+	await installPlaylistMocks(page, api);
+	await page.route(`**/v1/tracks/${song.mbid}?*`, (route) => {
+		const release = new URL(route.request().url()).searchParams.get('release');
+		return route.fulfill({ json: { ...song, release_mbid: release, title: release === oldRelease ? 'Old edition' : 'New edition' } });
+	});
+	await page.goto(`${origin}/playlist/mix`);
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	await list.getByRole('button', { name: 'More options for Old edition' }).click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids).toEqual(mixed.slice(1));
+	await page.getByRole('button', { name: 'Refresh recommended songs' }).click();
+	await page.getByRole('button', { name: `Add ${song.title} to this playlist` }).click();
+	await expect(list.getByRole('button', { name: 'Play New edition' })).toBeVisible();
+	await expect(list.getByText('Old edition')).toHaveCount(0);
+});

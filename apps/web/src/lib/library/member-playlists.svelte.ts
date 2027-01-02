@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	pendingPlaylistClient, type PlaylistClient, type NewSong, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
+	EditionRejected, pendingPlaylistClient, type PlaylistClient, type NewSong, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import {
 	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
@@ -611,7 +611,7 @@ function createMemberPlaylists() {
 	function fail(cause: unknown, message: string) {
 		if (cause instanceof DOMException && cause.name === 'AbortError') return;
 		const requestId = cause instanceof ApiError && cause.status < 500 ? cause.requestId : undefined;
-		return pushToast(message, { requestId });
+		return pushToast(cause instanceof EditionRejected ? 'This edition couldn’t be saved. Please try again later.' : message, { requestId });
 	}
 
 	/** `takeBack` removes the message that says so, once the Daylist is saved after all. */

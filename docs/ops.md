@@ -1524,6 +1524,11 @@ listener.
 The web app also sends the edition of each song it saves, and an API from before that change
 refuses such a request. So first revert the merge that added saved song editions, which takes
 that part back in the web app and the API together. Saved editions stay in the database.
+A cached page can still save recordings alone through `track_mbids`. When a save names a
+release or a published copy (`track_id` can identify the release on its own), the old API
+rejects the whole `tracks` request with 422. The page asks the member to try again later.
+Do not retry that batch as recordings alone. To preserve the selection, retry when the API
+supports editions again.
 
 ## MusicBrainz mirror releases
 
