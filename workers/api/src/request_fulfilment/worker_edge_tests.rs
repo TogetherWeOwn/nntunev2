@@ -670,6 +670,25 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
 }
 
 #[test]
+fn a_refused_link_drops_the_sibling_staged_in_the_same_step() {
+    for error in [
+        MusicSourceError::Unauthorized,
+        MusicSourceError::BadResponse("unsafe url"),
+    ] {
+        let mut d = album_deps();
+        d.ingest.stage_submissions = true;
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        d.source.link_errors.borrow_mut().insert("f2".into(), error);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        assert_eq!(&*d.ingest.unstaged.borrow(), &["r1:f1"]);
+        assert!(d.ingest.released.borrow().is_empty());
+    }
+}
+
+#[test]
 fn a_malformed_or_disallowed_link_ends_the_job_and_publishes_none_of_the_release() {
     // Refused while the files are checked, and once one of them is stored.
     for (passes, stored) in [(0, 0), (1, 1)] {

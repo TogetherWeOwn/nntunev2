@@ -125,6 +125,8 @@ impl<T: HttpTransport, R> HttpMusicSource<T, R> {
     }
 }
 
+pub(crate) const INVALID_JSON: MusicSourceError = MusicSourceError::BadResponse("invalid JSON");
+
 pub(crate) fn decode<R: DeserializeOwned>(response: &HttpResponse) -> Result<R, MusicSourceError> {
     let fits = response.body.len() <= MAX_RESPONSE_BYTES;
     let retry_after_s = response
@@ -132,8 +134,7 @@ pub(crate) fn decode<R: DeserializeOwned>(response: &HttpResponse) -> Result<R, 
         .and_then(|v| v.trim().parse::<u32>().ok());
     match response.status {
         200..=299 if !fits => Err(MusicSourceError::BadResponse("response too large")),
-        200..=299 => serde_json::from_slice(&response.body)
-            .map_err(|_| MusicSourceError::BadResponse("invalid JSON")),
+        200..=299 => serde_json::from_slice(&response.body).map_err(|_| INVALID_JSON),
         400 | 422 => Err(MusicSourceError::BadRequest),
         401 | 403 => Err(MusicSourceError::Unauthorized),
         404 => Err(MusicSourceError::NotFound),

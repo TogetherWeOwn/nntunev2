@@ -432,6 +432,8 @@ impl FulfilmentStore for MemoryStore {
 #[derive(Default)]
 pub struct FakeIngest {
     pub submitted: RefCell<Vec<PulledFile>>,
+    pub stage_submissions: bool,
+    pub unstaged: RefCell<Vec<String>>,
     pub outcome: Option<IngestStatus>,
     pub pending: Vec<String>,
     pub broken: Vec<String>,
@@ -563,7 +565,16 @@ impl IngestHandoff for FakeIngest {
         if !submitted.iter().any(|f| ticket(f) == ticket(file)) {
             submitted.push(file.clone());
         }
-        Ok((ticket(file), None))
+        let staged = self.stage_submissions.then(|| super::Staged {
+            import: ticket(file),
+            covers: Vec::new(),
+        });
+        Ok((ticket(file), staged))
+    }
+
+    async fn unstage(&self, tickets: &[String]) -> Result<(), HandoffError> {
+        self.unstaged.borrow_mut().extend_from_slice(tickets);
+        Ok(())
     }
 
     async fn poll(&self, ticket_id: &str) -> Result<IngestStatus, HandoffError> {
