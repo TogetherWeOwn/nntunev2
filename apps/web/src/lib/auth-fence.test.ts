@@ -569,6 +569,19 @@ it.each(['', '?source=settings'])('fences sign-in and does not retry after dispa
 	await expect(api.post(`/v1/auth/magic/finish${suffix}`, {})).rejects.toThrow('network');
 	expect(send).toHaveBeenCalledTimes(1);
 });
+it.each([false, true])('waits for shared readers before revocation and rechecks the generation (changed=%s)', async (changed) => {
+	const { api, send, write } = setup();
+	const unlock = Promise.withResolvers<void>();
+	const reader = navigator.locks.request(AUTH_LOCK, { mode: 'shared' }, () => unlock.promise);
+	const result = api.revokeAllSessions(() => true).catch((error: unknown) => error);
+	try {
+		await vi.waitFor(async () => expect((await navigator.locks.query()).pending).toContainEqual(exclusive));
+		expect(send).not.toHaveBeenCalled();
+		if (changed) write(AUTH_GENERATION_KEY, 'new-generation');
+	} finally { unlock.resolve(); await reader; }
+	expect(await result).toEqual(changed ? expect.objectContaining({ code: 'conflict' }) : {});
+	expect(send).toHaveBeenCalledTimes(changed ? 0 : 1);
+});
 it.each(['busy', 'changed', 'missing', 'unchanged', 'cancelled'])('checks revocation at admission (%s)', async (state) => {
 	const { api, send, read, write, remove } = setup();
 	const unlock = Promise.withResolvers<void>(), confirmed = Promise.withResolvers<void>();
