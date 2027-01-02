@@ -36,7 +36,7 @@ export type MediaSelection = {
 	commit: (queue: QueueState, grant?: BrowserPlaybackSource) => boolean;
 	streamFor?: (track: Track | null) => string;
 	prepare?: (trackId: string, isCurrent: () => boolean, publish: (source: BrowserPlaybackSource) => void,
-		options?: { retry?: boolean; autoAdvance?: boolean; retireSuperseded?: (retire: () => void) => void; onMissing?: (reason: MissingGrantReason) => void; onOffline?: () => void }) => Promise<boolean>;
+		options?: { resume?: boolean; retry?: boolean; autoAdvance?: boolean; retireSuperseded?: (retire: () => void) => void; onMissing?: (reason: MissingGrantReason) => void; onOffline?: () => void }) => Promise<boolean>;
 	canResumeOffline?: () => boolean;
 	retireSuperseded?: () => boolean;
 	flush: () => Promise<void>;
@@ -674,7 +674,7 @@ export function createMediaController(
 				if (retry && pendingGrant === request) pendingGrant = undefined;
 				playback = publish(grant);
 			}, {
-				retry, autoAdvance, onMissing: (reason) => { missing = reason; },
+				resume: retry && fromPlay, retry, autoAdvance, onMissing: (reason) => { missing = reason; },
 				onOffline: offline ? () => { unreachable = true; } : undefined,
 				retireSuperseded: retireSuperseded || advisory ? (retire) => {
 					const own = pendingGrant === request && !request.advisory;

@@ -8903,7 +8903,8 @@ where
     };
     use crate::protected_player::{LEGACY_PROTOCOL, PROTOCOL};
     let protocol = input.protocol.unwrap_or(LEGACY_PROTOCOL);
-    if let Some(key) = input.client_pub.as_deref() {
+    // A protected resume names the existing play and protocol without rotating its key.
+    if input.client_pub.is_some() || (input.play_id.is_some() && input.protocol.is_some()) {
         if !ctx
             .cfg
             .protected_player
@@ -8913,7 +8914,10 @@ where
             return not_found();
         }
         if !(PROTOCOL - 1..=PROTOCOL).contains(&protocol)
-            || !crate::protected_player::is_public_key_hex(key)
+            || input
+                .client_pub
+                .as_deref()
+                .is_some_and(|key| !crate::protected_player::is_public_key_hex(key))
         {
             return invalid_request();
         }

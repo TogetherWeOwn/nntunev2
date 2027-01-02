@@ -26,11 +26,11 @@ export function createBrowserPlaybackSession(
 	}
 	// The next song's play is opened before the current one ends, and from then on the API knows only that one.
 	let newest: { trackId: string; playId: string } | undefined;
-	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance, beside }, signal) => {
+	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, resume, autoAdvance, beside }, signal) => {
 		const post = (clientPub?: string, protocol?: number) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
-			auto_advance: autoAdvance, ...(beside && { beside: true as const }), ...(clientPub && { client_pub: clientPub, protocol }) }, signal);
+			auto_advance: autoAdvance, ...(beside && { beside: true as const }), client_pub: clientPub, protocol }, signal);
 		const starter = protectedStarter && await protectedStarter;
-		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
+		const started = starter && await starter.start({ trackId, playbackSessionId, playId, resume }, post);
 		const { status, data } = started?.reply ?? await post();
 		if (status !== 200) return void started?.discard?.();
 		newest = receiptFor(data, { sessionBinding: binding, playbackSessionId, trackId, playId }) ?? newest;
@@ -110,14 +110,14 @@ export function createBrowserPlaybackSession(
 		},
 		open(
 			trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void,
-			{ playId, autoAdvance, beside, onDispatched, onIssued, onDiscarded, onMissing, onOffline }:
-				{ playId?: string; autoAdvance?: boolean; beside?: boolean } & GrantOpenHooks = {}
+			{ playId, resume, autoAdvance, beside, onDispatched, onIssued, onDiscarded, onMissing, onOffline }:
+				{ playId?: string; resume?: boolean; autoAdvance?: boolean; beside?: boolean } & GrantOpenHooks = {}
 		) {
 			opens += 1;
 			clearTimeout(releasing);
 			let under = true;
 			const settle = () => { if (under) opens -= 1; under = false; };
-			return serialize(() => grant.open({ trackId, playId, autoAdvance, beside }, signal, () => {
+			return serialize(() => grant.open({ trackId, playId, resume, autoAdvance, beside }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
 			}, (source) => {

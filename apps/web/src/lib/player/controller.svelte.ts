@@ -134,7 +134,7 @@ export function createPlayerController(
 		reclaim: (reason, play, next) => reclaim?.(reason, play, next),
 		retireSuperseded: browserPlayback ? retireSupersededGrant : undefined,
 		canResumeOffline: () => !activeGrant?.protectedPlay && (offlineResume?.() ?? true),
-		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing, onOffline } = {}) => {
+		prepare: browserPlayback ? async (id, current, publish, { resume, retry, autoAdvance, retireSuperseded, onMissing, onOffline } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
 			const held = lease;
@@ -154,7 +154,7 @@ export function createPlayerController(
 				if (retry && lease.kind === 'contested' && lease.source === before) lease = { kind: 'current', source: lease.source };
 				publish(source);
 			}, {
-				playId, autoAdvance, beside: besides,
+				playId, resume, autoAdvance, beside: besides,
 				onDispatched: before ? () => {
 					if (lease.kind === 'current' && lease.source === before) lease = { kind: 'contested', source: lease.source };
 				} : undefined,

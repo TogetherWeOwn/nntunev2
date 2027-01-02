@@ -600,3 +600,51 @@ test.each(['engine refusal', 'invalid receipt', 'accepted'])('a choice after set
 		destroy();
 	}
 });
+
+test('Play after Pause confirms ownership once and keeps the buffered decoder in place', async () => {
+	const { media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	const playback = playbacks()[0]!;
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+	playback.position = 11_000;
+	playback.emit('timeupdate');
+	media.pauseCurrent();
+	await Promise.resolve();
+	await media.playCurrent();
+	await vi.waitFor(() => expect(bodies).toHaveLength(2));
+	expect(bodies[1]).toMatchObject({ play_id: 'play-1', protocol: ENGINE_PROTOCOL });
+	expect(bodies[1]).not.toHaveProperty('client_pub');
+	expect(engine.opened).toHaveLength(1);
+	expect(playback.close).not.toHaveBeenCalled();
+	expect(playback.seek).not.toHaveBeenCalled();
+	expect(playback.play).toHaveBeenCalledTimes(2);
+	destroy();
+});
+
+test('a refused protected resume leaves buffered audio paused', async () => {
+	const { media, destroy } = await setup(true, (key) => key ? undefined : new Response(null, { status: 403 }));
+	await media.playCurrent();
+	const playback = playbacks()[0]!;
+	media.pauseCurrent();
+	await Promise.resolve();
+	await media.playCurrent();
+	expect(playback.play).toHaveBeenCalledOnce();
+	expect(media.audio?.paused).toBe(true);
+	destroy();
+});
+
+test('a protected resume after key expiry opens a fresh decoder', async () => {
+	const { media, destroy } = await setup(true);
+	await media.playCurrent();
+	media.pauseCurrent();
+	await Promise.resolve();
+	const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+	try {
+		await media.playCurrent();
+		expect(engine.opened).toHaveLength(2);
+		expect(playbacks()[1]!.play).toHaveBeenCalledOnce();
+	} finally {
+		clock.mockRestore();
+		destroy();
+	}
+});

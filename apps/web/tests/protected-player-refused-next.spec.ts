@@ -88,20 +88,22 @@ test('a refused protected Next silences playback and leaves Play available for t
 		headers: { 'x-nntune-session-binding': binding }, json: [first, next]
 	}));
 	const grants: string[] = [];
+	let resumes = 0;
 	let activePlayId: string | undefined;
 	await page.route(origin + player.plays, (route) => {
 		const input = route.request().postDataJSON();
 		if (input?.check) return route.fulfill({ json: { playing: false } });
 		const track = [first, next].find(({ id }) => id === input?.track_id);
-		if (!track || !input.client_pub) return route.fulfill({ status: 400 });
+		if (!track || (!input.client_pub && (!input.play_id || input.protocol !== protocol))) return route.fulfill({ status: 400 });
 		if (input.play_id && input.play_id !== activePlayId) {
 			return route.fulfill({ status: 404, json: { code: 'not_found', message: 'Playback expired', retryable: false } });
 		}
-		grants.push(track.id);
+		if (input.client_pub) grants.push(track.id);
+		else resumes += 1;
 		activePlayId = input.play_id ?? `protected_browser_${String(grants.length).padStart(22, 'a')}`;
-		return route.fulfill({ json: {
+		return route.fulfill({ headers: { 'x-nntune-playback-ttl': '60' }, json: {
 			trackId: track.id, playbackSessionId: input.session_id, sessionBinding: binding,
-			playId: activePlayId, durationMs: track.duration_ms, protocol, serverPub
+			playId: activePlayId, durationMs: track.duration_ms, ...(input.client_pub && { protocol, serverPub })
 		} });
 	});
 	await page.route(`${origin}/v1/plays/pieces/**`, (route) => route.fulfill({ body: 'fixture piece', contentType: 'application/octet-stream' }));
@@ -140,6 +142,13 @@ test('a refused protected Next silences playback and leaves Play available for t
 	await expect(page.getByTestId(player.audio)).toHaveAttribute('data-protected', '');
 	await expect(pause).toBeVisible();
 	await expect.poll(peak).toBeGreaterThan(0.1);
+
+	// A second decoder open would be refused by the worklet. Resume must keep the first one.
+	await pause.click();
+	await expect.poll(peak).toBeLessThan(0.001);
+	await play.click();
+	await expect.poll(peak).toBeGreaterThan(0.1);
+	expect(resumes).toBe(1);
 
 	await nextButton(page).click();
 	await expectPlaybackRefusal(page);
