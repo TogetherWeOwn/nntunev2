@@ -244,9 +244,16 @@ class LoginCheck(unittest.TestCase):
                 unread.append(table)
             self.doCleanups()
         # The Worker reads the checkpoint of the row layout, and no lookup reads this copy of it.
-        # The loader overlays back views outside the lookup functions.
+        # The packed views read the overlays with their owner’s privileges. Revoking the
+        # login’s access to the underlying tables leaves those view reads available.
         self.assertEqual(unread, ["delta_recording_credit", "delta_recording_display_title",
                                   "delta_release_barcode", "mb_cc0_refresh_state"])
+        for view in ("mb_recording_display_title", "mb_release_barcode"):
+            self.change(self.mirror, f"REVOKE SELECT ON mb_pruned.{view} FROM {login.MIRROR_ROLE}",
+                        login.PACKED_GRANTS[1])
+            self.assertTrue(any(f"has no privilege for view {view}" in failure
+                                for failure in self.refused()[1]))
+            self.doCleanups()
 
 
 if __name__ == "__main__":
