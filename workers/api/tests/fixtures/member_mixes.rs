@@ -69,3 +69,46 @@ fn member_mixes_are_session_only_checked_and_never_cached() {
     };
     assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 404);
 }
+
+#[test]
+fn a_first_save_keeps_the_starter_mix_and_a_full_one_reads_no_starters() {
+    use crate::mixes::{Candidates, Mark, Song, MIN_TRACKS};
+    let (mut h, cookie, _) = play_bearer_harness("library:read", false);
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        r#"{"owner_user_id":"user-plays-1","invite_ids":[1],"expires_at":1800000000}"#,
+    );
+    h.store.browser_playback_armed.set(true);
+    let song = |n: usize| Song {
+        mbid: format!("00000000-0000-4000-8000-{n:012}"),
+        title: format!("Song {n}"),
+        artist_mbid: Some(format!("a0000000-0000-4000-8000-{n:012}")),
+        release_mbid: Some(format!("b0000000-0000-4000-8000-{n:012}")),
+        medium_no: Some(1),
+        track_no: Some(1),
+        ..Song::default()
+    };
+    // Songs 90 to 99 are published but not for this member.
+    h.store.browser_playable.replace((0..90).map(|n| (song(n).mbid, crate::catalogue::Audio {
+        release: song(n).release_mbid, position: Some((1, 1)), track_id: Some(format!("t-{n}")),
+    })).collect());
+    let mut starters = Candidates::default();
+    starters.add_songs((60..100).map(song));
+    h.store.mix_starters.replace(starters);
+    let discover = |saves: std::ops::Range<usize>, reads: usize| {
+        let mut own = Candidates::new(Vec::new(), saves.clone().map(|n| Mark::LoveTrack(song(n).mbid)).collect(), Vec::new());
+        own.add_songs(saves.map(song));
+        h.store.mix_candidates.replace(Some(own));
+        h.store.mix_starter_reads.set(0);
+        let response = h.call_full("GET", "/v1/me/mixes", None, Some(cookie.clone()), None);
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert_eq!(h.store.mix_starter_reads.get(), reads);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let mix = body["mixes"].as_array().unwrap().iter().find(|mix| mix["id"] == "discover").unwrap().clone();
+        mix["tracks"].as_array().unwrap().iter().map(|t| t["track_id"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>()
+    };
+    let start = discover(0..0, 1);
+    assert!(start.len() >= MIN_TRACKS);
+    // The song was saved from the starter mix, so every song of that mix is still there.
+    assert_eq!(discover(60..61, 1), start);
+    assert_eq!(discover(0..50, 0).len(), 50);
+}

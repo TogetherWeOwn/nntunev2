@@ -1,5 +1,6 @@
 <script lang="ts">
 	import '../design/signed-in.css';
+	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
@@ -32,6 +33,7 @@
 	const mix = $derived(view.kind === 'ready' ? view.data.mixes.find((entry) => entry.id === id) : undefined);
 
 	loadMixesWhileMounted();
+	const songLikes = createSongLikes();
 	$effect(() => {
 		void listener.revision;
 		untrack(() => void memberPlaylists.load());
@@ -78,6 +80,7 @@
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
+			likes={(picked) => songLikes.controls(picked.key, picked.id)}
 			onplay={(picked) => void playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), picked.id)} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">

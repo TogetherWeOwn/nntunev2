@@ -2397,6 +2397,16 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::mixes::Candidates, StoreError>> {
         async { Err(StoreError) }
     }
+    fn mix_starters(&self) -> impl Future<Output = Result<crate::mixes::Candidates, StoreError>> {
+        async { Err(StoreError) }
+    }
+    fn member_mix_editions(
+        &self,
+        _wanted: &[crate::mixes::Edition<'_>],
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, crate::mixes::Song>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -12125,6 +12135,8 @@ pub(crate) mod tests {
         member_settings: RefCell<HashMap<String, crate::preference_rows::MemberSettings>>,
         taste_exclusions: RefCell<Vec<(String, crate::preference_rows::ExclusionRow)>>,
         mix_candidates: RefCell<Option<crate::mixes::Candidates>>,
+        mix_starters: RefCell<crate::mixes::Candidates>,
+        mix_starter_reads: Cell<usize>,
         playable_asked: RefCell<Vec<usize>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         new_releases: RefCell<crate::catalogue_new_releases::Feed>,
@@ -12851,6 +12863,11 @@ pub(crate) mod tests {
             let mut candidates = self.mix_candidates.borrow().clone().ok_or(StoreError)?;
             candidates.follow = follow.to_vec();
             Ok(candidates)
+        }
+
+        async fn mix_starters(&self) -> Result<crate::mixes::Candidates, StoreError> {
+            self.mix_starter_reads.set(self.mix_starter_reads.get() + 1);
+            Ok(self.mix_starters.borrow().clone())
         }
 
         async fn browser_playable_tracks(

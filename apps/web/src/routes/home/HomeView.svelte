@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { browserStorage, invalidateLibraryCache, libraryItemKey, type LibraryItem } from '#lib/library/cache.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
+	import { listener } from '#lib/listener/index.svelte.js';
 	import { artistImagePath } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import MixShelf from '#lib/catalogue/MixShelf.svelte';
@@ -13,7 +14,8 @@
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { saved } from '#lib/library/saved.svelte.js';
-	import { listener } from '#lib/listener/index.svelte.js';
+	import { signingIn } from '#lib/auth-fence.js';
+	import { mixes, openMixLibrary, type MixLibrary } from '#lib/catalogue/mixes.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import DaylistCard from './DaylistCard.svelte';
 	import QuickAccess from './QuickAccess.svelte';
@@ -30,11 +32,43 @@
 
 	let recentIds = $state<string[]>([]);
 	let collections = $state<Collection[]>([]);
-	let epoch = 0;
+	let selection = $state.raw<MixLibrary | null>(null);
+	let pending: AbortController | undefined;
+	let stopWatchingOwner: (() => void) | undefined;
+
+	// Runs again when the listener's follows change, and when a refused save puts one back.
+	$effect.pre(() => {
+		const library = selection;
+		if (library?.following) untrack(() => void mixes.load(true, library));
+	});
+
+	function clearShelves() {
+		pending?.abort();
+		selection = null;
+		recentIds = [];
+		collections = [];
+		mixes.clear();
+	}
+
+	/** Every sign-in or sign-out ends the session, also one that fails. Only a success tells the refresher, so after a failure the server is asked whose library this is. */
+	async function reloadAfterAttempt() {
+		// A sign-out in this tab takes the lock just after it ends the session.
+		await tick();
+		await signingIn();
+		if (requiresSignIn) return;
+		void memberPlaylists.load();
+		void refresher.refresh(fetch, true);
+	}
+
+	onDestroy(() => {
+		pending?.abort();
+		stopWatchingOwner?.();
+	});
 
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
+		retryVerification: true,
 		onStateChange: (state, update) => {
 			items = state.items;
 			loading = state.loading;
@@ -42,14 +76,10 @@
 			libraryUnavailable = state.libraryUnavailable;
 			requiresSignIn = state.requiresSignIn;
 			accessRefused = update.authBoundary && !state.verificationSuspended && !state.requiresSignIn;
-			if (update.authBoundary) {
-				epoch++;
-				recentIds = [];
-				collections = [];
-			}
-			void update.runIfCurrent?.(() => {
-				if (update.accountSession) void loadShelves(epoch, listener.fromSession(update.accountSession));
-			});
+			if (update.authBoundary) clearShelves();
+			// The listing below can fail while the rest of the account answers.
+			if (state.loadError && !update.authBoundary) void loadShelves(update.isCurrent);
+			void update.runIfCurrent?.(() => void loadShelves(update.isCurrent));
 		}
 	});
 
@@ -60,13 +90,40 @@
 
 	onMount(() => mountLibraryRefresher(refresher));
 
-	async function loadShelves(mine: number, owner: NonNullable<typeof listener.current>): Promise<void> {
+	async function loadShelves(current: () => boolean): Promise<void> {
+		pending?.abort();
+		const { signal } = (pending = new AbortController());
+		const owner = await listener.acquire(signal);
+		if (!owner?.isCurrent() || signal.aborted || !current()) return;
+		stopWatchingOwner?.();
+		stopWatchingOwner = owner.onRetire(() => {
+			clearShelves();
+			void reloadAfterAttempt();
+		});
+		const client = owner.api;
+		const active = () => !signal.aborted && owner.isCurrent() && current();
+
+		// The initial Home refresh can establish Library scope after the
+		// sidebar mounted. Hydrate its toggle state before showing save actions.
+		saved.sync();
+
+		// Home can remount while the shared saved list still contains the last listener.
+		// Derive both filters and Quick access from one current account read.
+		void openMixLibrary(owner.session, client, signal).then((library) => {
+			if (active()) selection = library;
+		}, () => {
+			if (!active()) return;
+			selection = null;
+			mixes.clear();
+		});
+
 		const [plays, albums, artists] = await Promise.all([
-			loadRecentPlays(owner.api, owner.signal).catch(() => []),
-			loadCollections(owner.api, 'albums', owner.signal).catch(() => []),
-			loadCollections(owner.api, 'artists', owner.signal).catch(() => [])
+			loadRecentPlays(client, signal).catch(() => []),
+			loadCollections(client, 'albums', signal).catch(() => []),
+			loadCollections(client, 'artists', signal).catch(() => []),
+			saved.settled()
 		]);
-		if (mine !== epoch || !owner.isCurrent()) return;
+		if (!active()) return;
 		recentIds = [...new Set(plays.map((play) => play.trackId))].slice(0, 12);
 		collections = [...albums, ...artists];
 	}
@@ -80,11 +137,12 @@
 	const recentTiles = $derived(recent.map((item): Tile => ({
 		key: `track:${item.id}`, title: displayTitle(item), href: trackHref(item), art: libraryArt(item, 250)
 	})));
-	const tiles = $derived(quickTiles(saved.items, memberPlaylists.playlists, recentTiles));
+	const tiles = $derived(quickTiles(selection?.items ?? [], selection ? memberPlaylists.playlists : [], recentTiles));
 	const hello = greeting(new Date().getHours());
 
 	function retryDiscovery(event: MouseEvent): void {
 		if (document.activeElement === event.currentTarget) stateBox?.focus();
+		loading = true;
 		void refresher.refresh();
 	}
 </script>
@@ -104,7 +162,7 @@
 
 	{#if !requiresSignIn && !accessRefused}<DaylistCard />{/if}
 
-	{#if !requiresSignIn && !accessRefused}<MixShelf />{/if}
+	{#if selection}<MixShelf />{/if}
 
 	{#if recent.length > 0}
 		<Shelf title="Recently played" href="/library/recent">
@@ -114,7 +172,7 @@
 		</Shelf>
 	{/if}
 
-	<NewReleasesShelf />
+	{#if selection}<NewReleasesShelf {selection} />{/if}
 
 	<Shelf title="Discover your library" href={notice ? undefined : shelfHref('library')}>
 		{#if notice}

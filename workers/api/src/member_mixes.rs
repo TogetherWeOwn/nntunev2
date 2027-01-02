@@ -55,7 +55,7 @@ where
     if browser_playback_policy(ctx.store, ctx.cfg).is_none() {
         return no_store(catalogue_response(&crate::mixes::Mixes::empty(ctx.now)));
     }
-    let candidates = match ctx
+    let mut candidates = match ctx
         .store
         .member_mix_candidates(&claims.user_id, ctx.now, &follow)
         .await
@@ -63,19 +63,51 @@ where
         Ok(candidates) => candidates,
         Err(_) => return unavailable(),
     };
-    let recordings = candidates.recordings();
-    let mixes = match browser_playable(ctx.store, ctx.cfg, &claims.user_id, &recordings).await {
-        Ok(Some(found)) => {
-            let playable = found
-                .recordings()
-                .filter_map(|mbid| Some((mbid.clone(), found.track_id(mbid, None)?)))
-                .collect();
-            crate::mixes::build(&claims.user_id, ctx.now, &candidates, &playable)
-        }
-        Ok(None) => crate::mixes::Mixes::empty(ctx.now),
-        Err(_) => return unavailable(),
+    let user = &claims.user_id;
+    let Ok(mut playable) = resolve_playable(ctx, user, &mut candidates).await else {
+        return unavailable();
     };
+    let mut mixes = crate::mixes::build(user, ctx.now, &candidates, &playable);
+    if candidates.need_starters(&mixes) {
+        let Ok(mut starters) = ctx.store.mix_starters().await else {
+            return unavailable();
+        };
+        let Ok(found) = resolve_playable(ctx, user, &mut starters).await else {
+            return unavailable();
+        };
+        playable.extend(found);
+        candidates.add_starters(starters);
+        mixes = crate::mixes::build(user, ctx.now, &candidates, &playable);
+    }
     no_store(catalogue_response(&mixes))
+}
+
+/// Which of these the member can play, each song told as the copy that plays.
+async fn resolve_playable<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user: &str,
+    candidates: &mut crate::mixes::Candidates,
+) -> Result<crate::mixes::Playable, StoreError>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let recordings = candidates.recordings();
+    if recordings.is_empty() {
+        return Ok(Default::default());
+    }
+    let Some(found) = browser_playable(ctx.store, ctx.cfg, user, &recordings).await? else {
+        return Ok(Default::default());
+    };
+    let wanted = candidates.editions(&found);
+    let editions = if wanted.is_empty() {
+        Default::default()
+    } else {
+        ctx.store.member_mix_editions(&wanted).await?
+    };
+    Ok(candidates.resolve(&found, editions))
 }
 
 fn no_store(mut response: Response) -> Response {

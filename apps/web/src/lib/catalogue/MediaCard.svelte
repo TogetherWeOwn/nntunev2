@@ -3,9 +3,9 @@
 	import Icon from '../design/Icon.svelte';
 	import Artwork from '../player/Artwork.svelte';
 	import type { TrackRequestKind } from '../api/client.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { saved, type SavedKind, type SavedTarget } from '../library/saved.svelte.js';
 	import { listener } from '../listener/index.svelte.js';
-	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { artistImagePath, readAlbum, readArtist } from './client.js';
 	import { togglePublicSave } from './public-save.js';
 	import RequestButton from './RequestButton.svelte';
@@ -63,7 +63,7 @@
 		<div class="action">
 			{#if available && onplay}
 				<button type="button" class="play" aria-label={`Play ${title}`} onclick={onplay}><Icon name="play" size={20} /></button>
-			{:else if !available && request}
+			{:else if !available && request && catalogueVisibility.showUnavailable}
 				<RequestButton {...request} {title} round />
 			{/if}
 		</div>
@@ -93,6 +93,6 @@
 	.card button.toggle.on { opacity: 1; }
 	.card button.toggle.on :global(svg) { color: var(--nt-accent); }
 	.card:hover button.toggle, .card:focus-within button.toggle { opacity: 1; }
-	@media (hover: none) { .action { display: none; } .card button.toggle { opacity: 1; } }
+	@media (hover: none) { .card button.play { display: none; } .action { opacity: 1; transform: none; } .card button.toggle { opacity: 1; } }
 	@media (prefers-reduced-motion: reduce) { .action { transform: none; } }
 </style>
