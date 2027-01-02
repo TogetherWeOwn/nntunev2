@@ -107,9 +107,20 @@ impl Fx {
             include_str!("../../../migrations/0026_plan_reseed_no_trial.sql"),
             include_str!("../../../migrations/0029_paid_invoice_history.sql"),
             paid_coverage_fixture_migration(),
+            include_str!("../../../migrations/0028_admin_foundation.sql"),
         ] {
             db.batch_execute(migration).await.unwrap();
         }
+        // Keep owner terms in this test's schema, alongside its subscriptions.
+        let terms = include_str!("../../../migrations/0109_owner_plans.sql")
+            .split_once("SET search_path = public, pg_catalog;")
+            .unwrap()
+            .1
+            .split_once("DO $grant$")
+            .unwrap()
+            .0
+            .replace("public.", "");
+        db.batch_execute(&terms).await.unwrap();
         Self { db, schema }
     }
 
@@ -1092,7 +1103,7 @@ async fn terminal_and_renewal_preserve_coverage_and_close_playback_in_either_ord
         assert!(live.is_none());
         let ever_paid = fx
             .db
-            .query_one(billing::subscription_ever_paid_statement(), &[&"u1"])
+            .query_one(billing::member_standing_statement(), &[&"u1"])
             .await
             .unwrap()
             .get("ever_paid");

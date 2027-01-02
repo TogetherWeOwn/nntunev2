@@ -4,7 +4,6 @@ use serde::Serialize;
 use tokio_postgres::types::Type;
 
 use crate::handlers::StoreError;
-use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
 use crate::track_requests::{actor_is_admin, audit};
 
@@ -50,7 +49,7 @@ pub async fn list_on(
         .query_typed(
             "SELECT id, max_concurrent_streams FROM plans WHERE id <> $1 \
              ORDER BY price_cents ASC, id ASC",
-            &[(&PlanId::Free.as_str(), Type::TEXT)],
+            &[(&crate::billing::FREE_PLAN_ID, Type::TEXT)],
         )
         .await
         .map_err(|_| StoreError)?;

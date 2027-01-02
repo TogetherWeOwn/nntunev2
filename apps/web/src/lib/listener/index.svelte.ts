@@ -265,7 +265,7 @@ export type ListenerView<T> =
 	| { kind: 'missing' }
 	| { kind: 'unsupported' }
 	| { kind: 'ready'; data: T }
-	| { kind: 'error'; reference?: string };
+	| { kind: 'error'; reference?: string; cause?: unknown };
 
 export async function probeSignedOut(signal: AbortSignal): Promise<{ kind: 'signin' } | { kind: 'error'; reference?: string }> {
 	try {
@@ -336,7 +336,7 @@ export function useListenerLoad<K, T>(
 			if (owner && !owner.ensureCurrent()) return;
 			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
 			else if (options.missingOn404 && cause instanceof ApiError && cause.status === 404) view = { kind: 'missing' };
-			else if (!quiet) view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			else if (!quiet) view = { kind: 'error', cause, reference: cause instanceof ApiError ? cause.requestId : undefined };
 		}
 	}
 

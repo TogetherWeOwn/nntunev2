@@ -390,6 +390,9 @@ def existing_drive_id(cloud: sweep.CloudflareClient, site: str) -> str:
 
 def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
     config = site_settings(key, sha, subdomain)
+    # Members can request missing music on plans the owner enables.
+    config['vars']['TRACK_REQUESTS_ENABLED'] = '1'
+    config['vars']['REQUEST_FULFILMENT_PAID_MEMBERS'] = '1'
     site = config['name'].removesuffix('-app')
     work = Path(artifact).resolve()
     app = work / 'bundle/app.js'
@@ -450,7 +453,10 @@ def deploy(key: str, sha: str, subdomain: str, artifact: str) -> None:
     # The catalogue is synthetic and lives in the site's own database, so both bindings share one config.
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}, {'binding': 'MB_DB', 'id': id_}]
     # The mint bearer exists only here and on the Worker: test_site_app.mjs supplies it, so nobody holds it.
-    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32)}
+    # A minted admin takes this id, so a walk can act as the request owner.
+    api_secrets = {'QA_AUTH_TOKEN': secrets.token_urlsafe(32), 'REQUEST_FULFILMENT_OWNER_ID': 'preview-request-owner'}
+    # Paid-mode play issue refuses to start without a grant secret, so a walk could never reach its access check.
+    api_secrets['PLAY_GRANT_SECRET'] = secrets.token_urlsafe(32)
     # A push replaces this too, so what plays stops there and a bot needs a new key.
     api_secrets['TEST_PLAYBACK'] = json.dumps(playback.playback_settings())
     if not reuse:

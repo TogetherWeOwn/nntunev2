@@ -8,6 +8,7 @@ import {
 	observeAccountSession, PAGE, PENDING_PREFIX, readPendingSignOut, SESSION_BINDING_HEADER, signingIn, signInSettled,
 	subscribeAuthFenceInvalidation, validSessionBinding, writePendingSignOut, type AccountSession
 } from '../auth-fence.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { isMbid, parseTracks, type ListedTrack } from '../catalogue/client.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { openedBy } from '../interactions/opened-by.js';
@@ -211,7 +212,7 @@ export type PlaylistLibraryState =
 	| { kind: 'idle' }
 	| { kind: 'loading' }
 	| { kind: 'loaded'; playlists: PlaylistSummary[]; folders: PlaylistFolder[] }
-	| { kind: 'failed'; reason: 'auth' | 'error'; reference?: string };
+	| { kind: 'failed'; reason: 'auth' | 'error'; paywall?: PaywallModel | null; reference?: string };
 
 class MissingSessionError extends Error {}
 
@@ -867,7 +868,7 @@ function createMemberPlaylists() {
 				if (!current(at)) return;
 				phase = cause instanceof MissingSessionError || (cause instanceof ApiError && cause.status === 401)
 					? { kind: 'failed', reason: 'auth' }
-					: { kind: 'failed', reason: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+					: { kind: 'failed', reason: 'error', ...(cause instanceof ApiError && cause.paywall?.kind === 'terminal' && { paywall: cause.paywall }), reference: cause instanceof ApiError ? cause.requestId : undefined };
 			} finally {
 				if (at === epoch) loading = undefined;
 			}
@@ -1141,6 +1142,7 @@ function createMemberPlaylists() {
 		recheck: (slot: string) => void (phase.kind === 'loaded' && unsettled.has(slot) && refresh()),
 		/** Says that a save of this slot was never sent. */
 		notSent: (slot: string) => notSaved(slot, pushToast('We couldn’t make that playlist. Try again.')),
+		get paywall() { return phase.kind === 'failed' ? phase.paywall ?? null : null; },
 		freeName,
 		load,
 		client,

@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import tomllib
-from typing import TypedDict
+from typing import TypedDict, cast
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
@@ -704,6 +704,8 @@ class PreviewRerun(unittest.TestCase):
         self.assertNotEqual(settings['PLAY_GRANT_SECRET'], site.playback.playback_settings()['PLAY_GRANT_SECRET'])
         self.assertLessEqual(len(settings['PRIVATE_LISTENING_COHORT']), 1024)  # the API refuses to start on more
         self.assertNotIn('TEST_PLAYBACK', web.args[1])
+        self.assertRegex(cast(dict[str, str], app.args[1])['PLAY_GRANT_SECRET'], r'[A-Za-z0-9_-]{43}')
+        self.assertNotIn('PLAY_GRANT_SECRET', cast(dict[str, str], web.args[1]))
 
     def test_new_database_gets_the_seed_after_its_migrations_and_before_create_is_revoked(self):
         self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})

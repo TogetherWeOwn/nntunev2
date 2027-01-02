@@ -149,9 +149,9 @@ export async function runProof({ origin, origins, key, session, specPath, out, s
         other.setDefaultTimeout(30_000);
         return other;
       };
-      const shot = async (name) => {
+      const shot = async (name, from = page) => {
         if (!NAME.test(name)) throw new Error('invalid screenshot name');
-        await page.screenshot({ path: path.join(staging, `${name}.png`), fullPage: true });
+        await from.screenshot({ path: path.join(staging, `${name}.png`), fullPage: true });
       };
       let timer;
       try {

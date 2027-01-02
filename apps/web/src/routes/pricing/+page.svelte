@@ -4,7 +4,6 @@
 	import { goto } from '$app/navigation';
 	import { useListenerLoad } from '#lib/listener/index.svelte.js';
 	import {
-		listSelectablePlans,
 		planFromDTO,
 		formatPricePerMonth,
 		planButtonName,
@@ -19,7 +18,8 @@
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
 
-	let plans = $state<Plan[]>(listSelectablePlans());
+	let plans = $state<Plan[]>([]);
+	let loaded = $state(false);
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
@@ -28,7 +28,7 @@
 		alive = false;
 	});
 
-	const plansClosed = $derived(mounted && plans.length > 0 && !plans.some((plan) => plan.selectable));
+	const plansClosed = $derived(mounted && loaded && !plans.some((plan) => plan.selectable));
 	const subscription = useListenerLoad(
 		() => plansClosed,
 		(owner) => fetchSubscription(fetch, owner.session, 'silent'),
@@ -44,7 +44,8 @@
 			const hydrated = dtos
 				.map((dto) => planFromDTO(dto))
 				.filter((plan): plan is Plan => plan !== undefined && plan.id !== 'free');
-			plans = hydrated.length ? hydrated : plans.map((plan) => ({ ...plan, selectable: false }));
+			plans = hydrated;
+			loaded = true;
 		} catch {} finally {
 			if (alive) mounted = true;
 		}
@@ -84,7 +85,7 @@
 	<title>Plans and pricing — NNTune v2</title>
 	<meta
 		name="description"
-		content="NNTune v2 plans: Plus, Pro and Max. Every plan includes the full catalogue and lossless audio — plans differ in monthly listening hours. No overage bills, ever."
+		content="NNTune v2 plans. Every plan includes the full catalogue and lossless audio — plans differ in monthly listening hours. No overage bills, ever."
 	/>
 </svelte:head>
 
@@ -102,9 +103,15 @@
 	{/if}
 
 	{#if planLocked}
+		{#if plans.length === 0}<p>Unavailable</p>{/if}
 		<p role="status">
 			You already have a plan, and changing plans isn&apos;t available yet. Your listening
 			hours reset on the 1st of each month, 00:00 UTC.
+		</p>
+	{/if}
+	{#if mounted && plans.length === 0}
+		<p role={loaded ? 'status' : 'alert'}>
+			{loaded ? 'No plans are open right now.' : 'Could not load plans. Try again in a moment.'}
 		</p>
 	{/if}
 

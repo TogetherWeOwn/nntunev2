@@ -1,9 +1,12 @@
+import { ApiError } from '../api/client.js';
+import { isPrivateListeningRefusal } from '../api/errors.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { saved } from '../library/saved.svelte.js';
 import { useListenerLoad, type ListenerView } from '../listener/index.svelte.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 import { isMbid, readArtist, type CatalogueAlbum, type OwnedArtistDetail } from './client.js';
 
-export type ArtistView = ListenerView<OwnedArtistDetail>;
+export type ArtistView = ListenerView<OwnedArtistDetail> | { kind: 'paused'; paywall: PaywallModel } | { kind: 'private' };
 
 export const releaseFilters = [
 	{ id: 'all', label: 'All', match: (_: CatalogueAlbum) => true },
@@ -36,6 +39,15 @@ export function cardLines(albums: readonly CatalogueAlbum[]) {
 	];
 }
 
+export function refusedView(cause: unknown): Exclude<ArtistView, { kind: 'ready' }> {
+	if (!(cause instanceof ApiError)) return { kind: 'error' };
+	if (cause.status === 404) return { kind: 'missing' };
+	if (cause.status === 401) return { kind: 'signin' };
+	if (isPrivateListeningRefusal(cause)) return { kind: 'private' };
+	if (cause.paywall?.kind === 'terminal') return { kind: 'paused', paywall: cause.paywall };
+	return { kind: 'error', reference: cause.requestId };
+}
+
 export function artistView(mbid: () => string) {
 	let tab = $state('all');
 
@@ -59,7 +71,7 @@ export function artistView(mbid: () => string) {
 	const current = $derived(tabs.find((filter) => filter.id === tab) ?? tabs[0]);
 
 	return {
-		get view() { return loaded.view; },
+		get view() { return loaded.view.kind === 'error' && loaded.view.cause ? refusedView(loaded.view.cause) : loaded.view; },
 		get detail() { return detail; },
 		get tabs() { return tabs; },
 		get current() { return current; },

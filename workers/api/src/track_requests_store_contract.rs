@@ -299,6 +299,8 @@ fn mbid(group: u32, n: u32) -> String {
 
 fn plan(id: &str, price_cents: u64) -> PlanRow {
     PlanRow {
+        enabled: true,
+        hidden: false,
         id: id.into(),
         price_cents,
         stream_hours_month: 100,

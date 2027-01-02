@@ -173,7 +173,10 @@
 		{#each rootEntries as row (row.key)}{@render entryRow(row)}{/each}
 	</ul>
 
-	{#if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
+	{#if memberPlaylists.paywall}
+		{@const { headline, detail, ctaLabel, ctaHref } = memberPlaylists.paywall}
+		<EmptyState icon="library" title={headline} hint={detail} action={ctaHref ? { label: ctaLabel ?? 'See plans', href: ctaHref } : undefined} />
+	{:else if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
 		<p class="state" role="status">Loading your playlists…</p>
 	{:else if playlistState.kind === 'failed'}
 		{#if playlistState.reason === 'auth'}

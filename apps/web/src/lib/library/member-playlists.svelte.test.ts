@@ -4,6 +4,7 @@ import { AUTH_GENERATION_KEY, AUTH_LOCK, PENDING_PREFIX, PENDING_SIGN_OUT_KEY } 
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_OWNER_KEY, LIBRARY_SESSION_BINDING_KEY, UNSENT_KEY } from './cache.js';
 import type { memberPlaylists, PlaylistDetails } from './member-playlists.svelte.js';
 import { about, isAccessKey } from './playlist-access.js';
+import contractRaw from '../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 const went = vi.hoisted(() => [] as string[]);
 vi.mock('$app/navigation', () => ({ goto: async (to: string) => void went.push(to) }));
@@ -4781,4 +4782,24 @@ it.each([{ release_mbid: MBID(3) }, { track_id: MBID(4) }])('reports a rejected 
 	expect(bodyOf(first)).toEqual({ tracks });
 	expect(calls().slice(first).filter((call) => call.startsWith('POST'))).toHaveLength(1);
 	expect((await toasts()).at(-1)?.message).toBe('This edition couldn’t be saved. Please try again later.');
+});
+
+it('keeps why the plan closed the list, and forgets it once the list opens again', async () => {
+	const { status, body } = (JSON.parse(contractRaw) as { refusals: Record<string, { status: number; body: unknown }> }).refusals['lapsed']!;
+	fetchMock.mockResolvedValueOnce(Response.json(body, { status }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(memberPlaylists.paywall).toMatchObject({ headline: 'Your subscription has lapsed', ctaHref: '/account/billing' });
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Road')] }));
+	await memberPlaylists.load();
+	expect(memberPlaylists.paywall).toBeNull();
+	expect(memberPlaylists.playlists.map(({ id }) => id)).toEqual(['a']);
+});
+
+it.each([[500, 'internal'], [429, 'rate_limited']])('reports no plan refusal when the list fails with %i', async (status, code) => {
+	fetchMock.mockResolvedValueOnce(Response.json({ code, message: 'no' }, { status }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	expect(memberPlaylists.status).toBe('error');
+	expect(memberPlaylists.paywall).toBeNull();
 });

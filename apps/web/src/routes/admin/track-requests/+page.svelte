@@ -9,6 +9,7 @@
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import { TRACK_REQUEST_STATUS_LABELS, uploadInstead, wantedLabel } from '#lib/trackRequests.js';
 	import AlbumUpload from '#lib/admin-albums/AlbumUpload.svelte';
+	import OwnerPlans from '#lib/billing/OwnerPlans.svelte';
 
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
 	const unavailable = 'Track requests are unavailable. Reload this page to check access again.';
@@ -363,6 +364,7 @@
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
+	<OwnerPlans />
 </main>
 
 <style>

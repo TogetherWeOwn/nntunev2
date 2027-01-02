@@ -51,7 +51,7 @@ where
     let Some(body) = track_requests_http::object_body::<SetBody>(req) else {
         return validation_failed("invalid request");
     };
-    if plan_id == crate::plan_limits::PlanId::Free.as_str() {
+    if plan_id == crate::billing::FREE_PLAN_ID {
         return validation_failed("the free plan cannot play");
     }
     let streams = body.max_concurrent_streams;

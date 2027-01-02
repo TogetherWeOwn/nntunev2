@@ -328,7 +328,9 @@
 		</li>
 	{/snippet}
 
-	{#if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
+	{#if memberPlaylists.paywall}
+		<p class="none">{memberPlaylists.paywall.headline}</p>
+	{:else if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
 		<p class="none" role="status">Loading playlists…</p>
 	{:else if playlistState.kind === 'failed'}
 		<div class="empty">

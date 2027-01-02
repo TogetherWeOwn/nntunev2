@@ -2020,6 +2020,9 @@ async fn a_login_refused_the_redirects_skips_them() {
     tx.rollback().await.unwrap();
 }
 
+#[path = "owner_plans_postgres_tests.rs"]
+mod owner_plans;
+
 const CONTRACT_DB: &str = "nntune_track_requests_contract_ci";
 
 async fn seed_contract_db(
