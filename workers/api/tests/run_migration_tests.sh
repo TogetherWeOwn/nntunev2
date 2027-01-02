@@ -146,6 +146,8 @@ for f in "${migrations[@]}"; do
   fi
 done
 replay_migrations "${replay[@]}"
+test_log="$(mktemp)"
+trap 'rm -f -- "$test_log"' EXIT
 for f in "${tests[@]}"; do
   [[ -n "${historical_test[$f]:-}" || "$f" == "$purge_seed" || "$f" == "$purge_check" ]] && continue
   echo "test:    ${f#"$root"/}"
@@ -165,6 +167,11 @@ for f in "${tests[@]}"; do
     -v ingest_session_status_sql="$(<"$root/workers/api/src/ingest_session_status.sql")" \
     -v ingest_session_claim_cleanup_sql="$(<"$root/workers/api/src/ingest_session_claim_cleanup.sql")" \
     -v ingest_session_ack_cleanup_enqueue_sql="$(<"$root/workers/api/src/ingest_session_ack_cleanup_enqueue.sql")" \
-    -v audio_classifications_store_sql="$(<"$root/workers/ingest/src/audio_classifications_store.sql")" -f "$f"
+    -v audio_classifications_store_sql="$(<"$root/workers/ingest/src/audio_classifications_store.sql")" -f "$f" | tee -a "$test_log"
 done
+if [[ ${#session_fixture[@]} -gt 0 ]]; then
+  for marker in 'ingest session cleanup intent assertions passed' 'ingest session status fixture passed'; do
+    grep -Fxq -- "$marker" "$test_log" || { printf 'missing completion marker: %s\n' "$marker" >&2; exit 1; }
+  done
+fi
 echo "migration tests passed"

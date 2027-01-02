@@ -1,6 +1,9 @@
+import { createQueueController } from './queueController.js';
 import { describe, expect, it } from 'vitest';
 import {
 	addTrack,
+	appendTracks,
+	insertTracksNext,
 	clearQueue,
 	createQueue,
 	currentTrack,
@@ -25,6 +28,22 @@ describe('demo fixture', () => {
 });
 
 describe('queue navigation', () => {
+	it('keeps the surviving copy through enrichment and insertion without restoring the removed copy', () => {
+		const track = DEMO_TRACKS[0]!;
+		for (const edit of [appendTracks, insertTracksNext]) {
+			const picked = selectTrack(createQueue([track, track]), 1);
+			const queue = createQueueController(picked);
+			const kept = queue.entry(), removed = queue.entry(selectTrack(picked, 0));
+			const one = removeTrack(picked, 0);
+			queue.publish(one, queue.begin(one, 'remove'), undefined, (at) => at === 0 ? undefined : at - 1);
+			const next = edit(one, [{ ...track, artistMbid: 'artist' }, DEMO_TRACKS[1]!]);
+			queue.publish(next, queue.begin(next, 'replace'));
+			expect(next.tracks[0]?.artistMbid).toBe('artist');
+			expect(queue.withEntry(kept)?.currentIndex).toBe(0);
+			expect(queue.withEntry(removed)).toBeUndefined();
+		}
+	});
+
 	it('plays through next/prev and clamps at both ends (no wrap)', () => {
 		let q = createQueue(DEMO_TRACKS);
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[0]?.id);

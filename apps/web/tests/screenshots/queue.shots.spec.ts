@@ -41,11 +41,65 @@ test('the bar queue button opens the queue beside any page', async ({ page }) =>
 	await panel.getByTestId('queue-item').filter({ hasText: 'Velvet Static' }).hover();
 	await panel.getByRole('button', { name: 'Remove Velvet Static from queue' }).click();
 	await expect(panel.getByTestId('queue-item')).toHaveCount(7);
-	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true }).click();
-	await expect(panel.getByTestId('queue-item')).toHaveCount(7);
-	await panel.getByRole('button', { name: 'Close queue panel' }).click();
-	await expect(panel).toHaveCount(0);
+	const browseRequested = Promise.withResolvers<void>();
+	const releaseBrowse = Promise.withResolvers<void>();
+	await page.route('**/search/__data.json*', async (route) => {
+		browseRequested.resolve();
+		await releaseBrowse.promise;
+		await route.continue();
+	});
+	try {
+		await page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true }).press('Enter');
+		await browseRequested.promise;
+		await expect(panel.getByTestId('queue-item')).toHaveCount(7);
+		await panel.getByRole('button', { name: 'Close queue panel' }).press('Enter');
+		await expect(panel).toHaveCount(0);
+		await expect(queue).toBeFocused();
+	} finally {
+		releaseBrowse.resolve();
+	}
+	await expect(page.getByRole('heading', { level: 1, name: 'Search', exact: true })).toBeVisible();
 	await expect(queue).toBeFocused();
+});
+
+const panelClose = {
+	'its close button': (page: Page) => page.getByRole('button', { name: 'Close queue panel' }).press('Enter'),
+	Escape: (page: Page) => page.getByRole('button', { name: 'Close queue panel' }).press('Escape')
+};
+
+for (const [name, close] of Object.entries(panelClose)) {
+	test(`closing the queue panel with ${name} never drops keyboard focus`, async ({ page }) => {
+		await installApprovedDesignFixture(page);
+		await page.goto('/library/tracks?view=tracks');
+		await expect(page.getByTestId('library-list')).toBeVisible();
+		await prepareApprovedDesignPlayback(page);
+		const queue = page.getByTestId('player-bar').getByRole('button', { name: 'Queue', exact: true });
+		const panel = page.getByTestId('right-panel');
+		await queue.press('Enter');
+		await close(page);
+		await expect(panel).toHaveCount(0);
+		await expect(queue).toBeFocused();
+		await expect(page).toHaveURL(/\/library\/tracks\?view=tracks$/);
+
+		await queue.press('Enter');
+		await panel.getByRole('button', { name: 'Clear queue', exact: true }).click();
+		await panel.getByRole('button', { name: 'Yes, clear queue' }).click();
+		await expect(queue).toHaveCount(0);
+		await close(page);
+		await expect(panel).toHaveCount(0);
+		await expect(page.getByRole('main')).toBeFocused();
+	});
+}
+
+test('closing the queue panel on Now Playing keeps keyboard focus on the page', async ({ page }) => {
+	await playAll(page);
+	const bar = page.getByTestId('player-bar');
+	await bar.getByRole('button', { name: 'Queue', exact: true }).click();
+	await bar.getByRole('link', { name: 'Expand to Now Playing' }).click();
+	await expect(page).toHaveURL(/\/now-playing$/);
+	await page.getByRole('button', { name: 'Close queue panel' }).press('Enter');
+	await expect(page.getByTestId('right-panel')).toHaveCount(0);
+	await expect(page.getByRole('main')).toBeFocused();
 });
 
 for (const [name, viewport] of Object.entries(views)) {

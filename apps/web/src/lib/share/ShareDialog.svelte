@@ -1,18 +1,23 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import type { AccountSession } from '../auth-fence.js';
+	import { onMount, untrack } from 'svelte';
+	import { latest } from '../latest.js';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import { parseTimestampParam } from '../player/shareTimestamp.js';
 	import { pushToast } from '../shell/toasts.js';
 	import { qrMatrix, qrPngBlob, qrSvg } from './qr.js';
 	import { embedCode, embedSizes, embedUrl, formatClock, shareUrl, socialLinks, type ShareTarget } from './target.js';
 
-	let { target, origin, currentSeconds = 0, onclose }: {
+	let { target, origin, currentSeconds = 0, onclose, asker }: {
 		target: ShareTarget;
 		origin: string;
 		currentSeconds?: number;
 		onclose: () => void;
+		asker?: AccountSession;
 	} = $props();
 
 	let dialog = $state<HTMLDialogElement>();
+	let originOwner: ListenerOwner | null = null;
 	let linkField = $state<HTMLInputElement>();
 	let embedField = $state<HTMLTextAreaElement>();
 	let accent = $state('');
@@ -40,6 +45,12 @@
 	});
 
 	onMount(() => {
+		originOwner = untrack(() => listener.current);
+		if (originOwner && !originOwner.isCurrent()) {
+			originOwner.ensureCurrent();
+			onclose();
+			return;
+		}
 		accent = getComputedStyle(dialog!).getPropertyValue('--nt-accent').trim();
 		canShare = typeof navigator.share === 'function';
 		if (target.kind === 'track' && currentSeconds > 0) {
@@ -47,15 +58,33 @@
 			startText = formatClock(currentSeconds);
 		}
 		dialog!.showModal();
+		const off = listener.onSwitch((reason) => {
+			if (reason !== 'expired' && dialog?.open) dialog.close();
+		});
+		return () => {
+			off();
+			if (dialog?.open) dialog.close();
+		};
 	});
 
+	const claim = latest();
+
+	function stale(): boolean {
+		if (!originOwner || originOwner.ensureCurrent()) return false;
+		if (dialog?.open) dialog.close();
+		return true;
+	}
+
 	async function copy(value: string, field: HTMLInputElement | HTMLTextAreaElement | undefined, done: string) {
+		if (stale()) return;
+		const isLatest = claim();
 		try {
 			if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('No clipboard');
 			await navigator.clipboard.writeText(value);
-			status = done;
+			if (isLatest()) status = done;
 			pushToast(done);
 		} catch {
+			if (!isLatest()) return;
 			field?.focus();
 			field?.select();
 			status = 'Selected. Press Ctrl+C (or Cmd+C) to copy.';
@@ -63,24 +92,28 @@
 	}
 
 	async function more() {
+		if (stale()) return;
+		const isLatest = claim();
 		try {
 			await navigator.share({ title: target.title, text, url });
 		} catch (error) {
-			if (!(error instanceof DOMException && error.name === 'AbortError')) status = 'Could not open sharing. Copy the link instead.';
+			if (isLatest() && !(error instanceof DOMException && error.name === 'AbortError')) status = 'Could not open sharing. Copy the link instead.';
 		}
 	}
 
 	async function download() {
-		if (!qr) return;
+		if (!qr || stale()) return;
+		const isLatest = claim();
 		try {
 			const blob = await qrPngBlob(qr);
+			if (asker && !asker.isCurrent()) return;
 			const link = document.createElement('a');
 			link.href = URL.createObjectURL(blob);
 			link.download = `${target.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'share'}-nntune.png`;
 			link.click();
 			setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 		} catch {
-			status = 'Could not save the image. Try again.';
+			if (isLatest()) status = 'Could not save the image. Try again.';
 		}
 	}
 </script>

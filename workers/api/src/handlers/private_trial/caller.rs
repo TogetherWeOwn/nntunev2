@@ -217,6 +217,10 @@ impl Permit<'_> {
         tx.rollback().await.map_err(|_| Unconfirmed)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "private trial publish boundary takes explicit storage writers, auth and verification inputs"
+    )]
     pub async fn publish(
         self,
         publication_writer: &mut Client,

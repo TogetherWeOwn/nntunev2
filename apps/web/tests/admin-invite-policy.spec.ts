@@ -2,6 +2,7 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 
 const path = '/admin/invite-policy';
 const api = '/v1/admin/settings';
+const planStreams = '**/v1/admin/plan-streams';
 const months = 'invite_member_min_paid_months';
 const quota = 'invite_member_per_window';
 const expiry = 'invite_default_expiry_days';
@@ -9,6 +10,7 @@ const settings = { [months]: 9, [quota]: 17, [expiry]: 12 };
 const fields = ['Required paid months (months)', 'Per-window quota (invites)', 'Default invite expiry (days)'];
 const generation = 'nntune.auth.generation.v1';
 const controls = (page: Page) => page.locator('main input');
+const saveFor = (page: Page, name: string) => page.getByRole('form', { name, exact: true }).getByRole('button');
 
 async function mock(page: Page, write?: (route: Route) => Promise<void>, read?: (route: Route) => Promise<void>) {
 	const writes: unknown[] = [];
@@ -17,6 +19,9 @@ async function mock(page: Page, write?: (route: Route) => Promise<void>, read?: 
 	}));
 	await page.route('**/v1/admin/ripping-suspects', (route) => route.fulfill({
 		json: { enabled: false, window_days: 7, truncated: false, suspects: [] }
+	}));
+	await page.route(planStreams, (route) => route.fulfill({
+		json: { plans: ['plus', 'pro', 'max'].map((plan_id) => ({ plan_id, max_concurrent_streams: 1 })) }
 	}));
 	await page.route(/\/v1\/admin\/settings(?:\/[^/]+)?$/, async (route) => {
 		const request = route.request();
@@ -56,7 +61,7 @@ test('opens from authorized windows and saves exactly one setting by keyboard at
 	await page.goto('/admin/invite-windows');
 	await page.getByRole('link', { name: 'Invite policy', exact: true }).press('Enter');
 	await expect(page).toHaveURL(path);
-	await expect(page.getByRole('form')).toHaveCount(3);
+	await expect(page.getByRole('form')).toHaveCount(6);
 	for (const [index, [value, saveLabel]] of [
 		['9', 'Save required paid months'], ['17', 'Save per-window quota'], ['12', 'Save default invite expiry']
 	].entries()) {
@@ -71,6 +76,7 @@ test('opens from authorized windows and saves exactly one setting by keyboard at
 	await monthInput.fill('10');
 	await monthInput.press('Tab');
 	const save = page.getByRole('button', { name: 'Save required paid months' });
+	await expect(save).toBeEnabled();
 	await expect(save).toBeFocused();
 	await save.press('Enter');
 	await expect(save).toBeDisabled();
@@ -92,11 +98,13 @@ test('rejects invalid input and accepts both inclusive endpoints for all setting
 		const input = page.getByRole('textbox', { name: fields[index], exact: true });
 		for (const invalid of ['', '1.5', '1e1', 'abc', String(min - 1), String(max + 1)]) {
 			await input.fill(invalid);
+			await expect(saveFor(page, fields[index])).toBeEnabled();
 			await input.press('Enter');
 			await expect(page.getByRole('alert')).toContainText(`whole number from ${min} to ${max}`);
 		}
 		for (const value of [min, max]) {
 			await input.fill(String(value));
+			await expect(saveFor(page, fields[index])).toBeEnabled();
 			await input.press('Enter');
 			await expect(input.locator('..').locator('..').getByRole('status')).toContainText(`Saved ${value} `);
 		}
@@ -116,6 +124,7 @@ for (const [name, status, code, message, key = months, value = 4] of [
 	await page.goto(path);
 	const input = page.getByRole('textbox', { name: fields[0], exact: true });
 	await input.fill('4');
+	await expect(saveFor(page, fields[0])).toBeEnabled();
 	await input.press('Enter');
 	await expect(page.getByRole('alert')).toContainText(message);
 	await expect(page.getByText(/^Saved /)).toHaveCount(0);
@@ -129,6 +138,7 @@ test('does not dispatch a write using an old generation, even before the storage
 	await page.goto(path);
 	const input = page.getByRole('textbox', { name: fields[0], exact: true });
 	await input.fill('4');
+	await expect(saveFor(page, fields[0])).toBeEnabled();
 	await input.evaluate((el, key) => {
 		localStorage.setItem(key, 'different fixture generation');
 		el.closest('form')!.requestSubmit();
@@ -170,6 +180,7 @@ for (const method of ['GET', 'PUT']) test(`ignores late ${method} data across an
 	if (method === 'PUT') {
 		const input = page.getByRole('textbox', { name: fields[0], exact: true });
 		await input.fill('4');
+		await expect(saveFor(page, fields[0])).toBeEnabled();
 		await input.press('Enter');
 	}
 	await expect(page.locator('html')).toHaveAttribute('data-policy-fixture', 'held');
@@ -181,6 +192,46 @@ for (const method of ['GET', 'PUT']) test(`ignores late ${method} data across an
 	await expect(controls(page)).toHaveCount(0);
 	await expect(page.getByText(/^Saved /)).toHaveCount(0);
 	if (method === 'PUT') await expect(page.getByRole('heading', { name: 'Admin policy', level: 1 })).toBeFocused();
+});
+
+test('saves the devices of a plan, and shows the limit that someone else set meanwhile', async ({ page }) => {
+	await mock(page);
+	let limit = 1;
+	const writes: unknown[] = [];
+	await page.route(planStreams, (route) => route.fulfill({ json: { plans: [
+		{ plan_id: 'plus', max_concurrent_streams: limit }, { plan_id: 'pro', max_concurrent_streams: 1 }
+	] } }));
+	await page.route(`${planStreams}/plus`, async (route) => {
+		const body = route.request().postDataJSON();
+		writes.push(body);
+		if (body.expected !== limit) return route.fulfill({ status: 409, json: { code: 'conflict' } });
+		const previous = limit;
+		limit = body.max_concurrent_streams;
+		return route.fulfill({ json: { plan_id: 'plus', max_concurrent_streams: limit, previous } });
+	});
+	await page.goto(path);
+	const form = page.getByRole('form', { name: 'plus (devices)', exact: true });
+	const devices = form.getByRole('textbox');
+	const save = form.getByRole('button', { name: 'Save devices for plus', exact: true });
+	for (const invalid of ['', '0', '1.5', '64']) {
+		await devices.fill(invalid);
+		await expect(save).toBeEnabled();
+		await devices.press('Enter');
+		await expect(form.getByRole('alert')).toContainText('whole number from 1 to 63');
+	}
+	await devices.fill('2');
+	await save.click();
+	await expect(form.getByRole('status')).toHaveText('Saved 2 devices.');
+
+	limit = 5;
+	await page.getByRole('form', { name: 'pro (devices)', exact: true }).getByRole('textbox').fill('4');
+	await devices.fill('3');
+	await save.click();
+	await expect(page.getByRole('alert')).toContainText('its limit changed elsewhere');
+	await expect(devices).toHaveValue('5');
+	await expect(form.getByText(/^Saved /)).toHaveCount(0);
+	await expect(page.getByRole('form', { name: 'pro (devices)', exact: true }).getByRole('textbox')).toHaveValue('4');
+	expect(writes).toEqual([{ max_concurrent_streams: 2, expected: 1 }, { max_concurrent_streams: 3, expected: 2 }]);
 });
 
 test('lists detector suspects with the reason and switches recording on', async ({ page }) => {

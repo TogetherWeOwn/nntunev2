@@ -8,6 +8,7 @@ import {
 	fixtureCookie, hasFixtureSession, privateListeningRefusal, serveRangedAudio, test
 } from './helpers/private-music-fixture.js';
 import { nextButton, queueSong } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const listener = 'synthetic-listener';
@@ -271,13 +272,13 @@ test('a late auto-advance reply starts the next song with the original grant', a
 	const { grantUrl, grants } = await serve(env, clips);
 	const { audio, active, source } = await play(env, clips, grantUrl);
 	let crossedEnd = false;
-	await page.route(grantUrl, async (route) => {
+	await routeOnce(page, grantUrl, async (route) => {
 		crossedEnd = await audio.evaluate((node: HTMLAudioElement) => {
 			if (node.ended) return false;
 			return new Promise<boolean>((resolve) => node.addEventListener('ended', (event) => resolve(event.isTrusted), { once: true }));
 		});
 		await route.fallback();
-	}, { times: 1 });
+	});
 	await seekToTail(audio, 4);
 	await expect(active).toHaveAttribute(player.queueId, second.id, { timeout: 15_000 });
 	await expect(audio).toHaveJSProperty('currentSrc', source(second));

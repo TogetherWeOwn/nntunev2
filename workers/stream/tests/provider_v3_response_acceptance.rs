@@ -63,22 +63,35 @@ fn accept(value: &Value, binding: &ExpectedProviderResponse) {
         panic!("valid inert shape denied");
     };
     assert!(parsed.bindings() == binding);
-    assert!(parsed.provider().username() == value["provider"]["username"].as_str().unwrap());
-    assert!(parsed.provider().password() == value["provider"]["password"].as_str().unwrap());
-    assert!(parsed.provider().host() == value["provider"]["host"].as_str().unwrap());
-    assert!(u64::from(parsed.provider().port()) == value["provider"]["port"].as_u64().unwrap());
-    assert!(parsed.provider().tls() == value["provider"]["tls"].as_bool().unwrap());
+    assert!(
+        parsed.provider().username()
+            == value["provider"]["username"]
+                .as_str()
+                .expect("fixture username")
+    );
+    assert!(
+        parsed.provider().password()
+            == value["provider"]["password"]
+                .as_str()
+                .expect("fixture password")
+    );
+    assert!(parsed.provider().host() == value["provider"]["host"].as_str().expect("fixture host"));
+    assert!(
+        u64::from(parsed.provider().port())
+            == value["provider"]["port"].as_u64().expect("fixture port")
+    );
+    assert!(parsed.provider().tls() == value["provider"]["tls"].as_bool().expect("fixture tls"));
     assert!(
         parsed.provider().allow_insecure_plaintext()
             == value["provider"]["allow_insecure_plaintext"]
                 .as_bool()
-                .unwrap()
+                .expect("fixture allow_insecure_plaintext")
     );
     assert!(
         u64::from(parsed.provider().effective_max_connections())
             == value["provider"]["effective_max_connections"]
                 .as_u64()
-                .unwrap()
+                .expect("fixture effective_max_connections")
     );
 }
 

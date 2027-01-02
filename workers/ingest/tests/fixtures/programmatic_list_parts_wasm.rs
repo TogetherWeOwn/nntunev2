@@ -26,7 +26,7 @@ pub async fn s3_programmatic_list_parts_test(short_receipts: bool) -> Result<u32
         "FIXTUREACCESS".into(),
         "fixture-secret".into(),
     )
-    .unwrap();
+    .expect("test fixture");
     let session = "fixture-session";
     let upload = DurableUpload::new(target, &context, session, now() + Duration::from_secs(10));
     let plan = Plan::new(
@@ -34,7 +34,7 @@ pub async fn s3_programmatic_list_parts_test(short_receipts: bool) -> Result<u32
         Header::from_bytes(&context.header),
         context.plaintext_len,
     )
-    .unwrap();
+    .expect("test fixture");
     let binding = ResumeBinding {
         plan,
         configuration,

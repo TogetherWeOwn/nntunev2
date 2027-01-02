@@ -28,7 +28,7 @@ pub fn callback_signature(key: &str, timestamp: u64, body: &[u8]) -> String {
 
 impl MusicSourceStub {
     pub fn take_callbacks(&self, now: u64) -> Vec<Callback> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let mut callbacks = Vec::new();
         for job in state
             .jobs

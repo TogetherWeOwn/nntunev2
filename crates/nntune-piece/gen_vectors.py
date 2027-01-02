@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 SUB = 16 * 1024
-LABEL = b"nntune-piece-v2"
+LABEL = b"nntune-piece-v3"
 
 
 def hkdf(salt, ikm, info):
@@ -48,7 +48,7 @@ piece_key = hkdf(salt, transport, LABEL + lp(play) + lp(struct.pack(">Q", epoch)
 
 
 def header(play, epoch, piece, salt, expires):
-    return struct.pack(">BH", 2, len(play)) + play + struct.pack(">QI", epoch, piece) + salt + struct.pack(">Q", expires)
+    return struct.pack(">BH", 3, len(play)) + play + struct.pack(">QI", epoch, piece) + salt + struct.pack(">Q", expires)
 
 
 def seal(key, head, pt):
@@ -77,13 +77,18 @@ for total, ms, probes in [
     (400_000, 5_000, [1, 400_000]),
     (3, 100_000, [1, 2, 3]),
     (18_000_000_000_000_000_000, 3_600_000, [1, 18_000_000_000_000_000_000]),
+    # Just under a 10 second boundary, then one just over it that loses a piece
+    # if the bytes per piece are rounded up.
+    (4_761_818, 239_999, [4_761_818]),
+    (20_294_306, 599_999, [20_294_306]),
+    (4_041_018, 240_001, [4_041_018]),
 ]:
     pb = max(1, min(total, total * 10_000 // ms))
-    count = -(-total // pb)
+    count = min(total, -(-ms // 10_000))
     ns = sorted({0, 1, count - 2, count - 1} & set(range(count)))
     geometry.append({
         "plaintext_bytes": total, "duration_ms": ms, "piece_count": count,
-        "ranges": [[n, n * pb, min(total, (n + 1) * pb)] for n in ns],
+        "ranges": [[n, n * pb, total if n == count - 1 else (n + 1) * pb] for n in ns],
         "first_out_of_range": count,
         "audio_ms": [[b, -(-b * ms // total)] for b in probes],
     })

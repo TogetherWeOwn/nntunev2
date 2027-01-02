@@ -59,7 +59,7 @@ def install_gate():
 class RefreshTest(unittest.TestCase):
     def test_refresh_is_atomic_and_replay_is_a_noop(self):
         self.assertEqual(os.environ.get("MB_REFRESH_TEST_POSTGRES"), "disposable-ci")
-        port = int(os.environ.get("MB_REFRESH_TEST_PORT", "5432"))
+        port = int(os.environ.get("PGPORT", "5432"))
         self.assertTrue(1024 <= port <= 65535)
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": str(port), "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",

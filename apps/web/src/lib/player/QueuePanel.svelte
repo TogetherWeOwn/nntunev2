@@ -1,11 +1,12 @@
 <script lang="ts">
+	import { navigating } from '$app/state';
 	import Icon from '../design/Icon.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import Artwork from './Artwork.svelte';
 	import PlayerQueue from './PlayerQueue.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
-	import { claimPlay } from '../catalogue/play.js';
+	import { claimPlay } from '../latest.js';
 	import { queueTrackMenuActions } from '../settings/hidden.svelte.js';
 
 	let { page = false }: { page?: boolean } = $props();
@@ -21,14 +22,39 @@
 		player.playQueued(index);
 	}
 
-	function close(): void {
+	function focusQueueOpener(): void {
+		const target = document.getElementById('nt-player-queue') ?? document.querySelector<HTMLElement>('main');
+		if (target?.localName === 'main' && !target.hasAttribute('tabindex')) target.tabIndex = -1;
+		target?.focus();
+	}
+
+	async function close(): Promise<void> {
+		const navigation = navigating.willUnload ? null : navigating.complete;
 		shellQueue.open = false;
-		document.getElementById('nt-player-queue')?.focus();
+		focusQueueOpener();
+		if (!navigation) return;
+
+		// SvelteKit resets focus when the pending route commits. Only restore it
+		// if the listener hasn't moved focus to another control in the meantime.
+		const restore = new AbortController();
+		document.addEventListener('focusin', (event) => {
+			if (event.target !== document.body) restore.abort();
+		}, { signal: restore.signal });
+		try {
+			await navigation;
+			if (!restore.signal.aborted && !shellQueue.open && document.activeElement === document.body) {
+				focusQueueOpener();
+			}
+		} catch {
+			// A superseded navigation never committed its focus reset.
+		} finally {
+			restore.abort();
+		}
 	}
 </script>
 
 <svelte:window onkeydown={(event) => {
-	if (!page && event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Node && root?.contains(event.target)) close();
+	if (!page && event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Node && root?.contains(event.target)) void close();
 }} />
 
 <section class="queue-panel" class:page aria-labelledby={titleId} bind:this={root}>

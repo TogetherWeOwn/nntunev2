@@ -42,22 +42,41 @@ fn bare_origin_and_trailing_slash_origin_produce_one_api_endpoint() {
 
 #[test]
 fn saved_api_endpoint_is_preserved_without_doubling() {
-    for base in [
-        "https://news.example.com/api",
-        "https://news.example.com/api/",
-        "https://news.example.com/api//",
-        "https://news.example.com:8443/api",
-        "https://news.example.com:8443/api/",
+    for (base, endpoint) in [
+        (
+            "https://news.example.com/api",
+            "https://news.example.com/api",
+        ),
+        (
+            "https://news.example.com/api/",
+            "https://news.example.com/api",
+        ),
+        (
+            "https://news.example.com/api//",
+            "https://news.example.com/api",
+        ),
+        (
+            "https://news.example.com:8443/api",
+            "https://news.example.com:8443/api",
+        ),
+        (
+            "https://news.example.com:8443/api/",
+            "https://news.example.com:8443/api",
+        ),
+        (
+            "https://news.example.com/api/api",
+            "https://news.example.com/api/api",
+        ),
+        (
+            "https://news.example.com/api/api//",
+            "https://news.example.com/api/api",
+        ),
+        (
+            "https://news.example.com/api/apiary",
+            "https://news.example.com/api/apiary/api",
+        ),
     ] {
-        let url = built(base);
-        let endpoint = base.trim_end_matches('/');
-        assert_eq!(url, format!("{endpoint}{QUERY}"), "base {base:?}");
-        assert!(!url.contains("/api/api"), "base {base:?}: {url}");
-        assert_eq!(
-            url.matches("/api").count(),
-            1,
-            "base {base:?} must keep exactly one /api segment: {url}"
-        );
+        assert_eq!(built(base), format!("{endpoint}{QUERY}"), "base {base:?}");
     }
 }
 

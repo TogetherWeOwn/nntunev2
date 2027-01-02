@@ -1,17 +1,16 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nntune_core::pinned_transport::TransportRejection;
 
 use crate::api_error::ApiError;
-use crate::cache::{CacheServe, CacheStatus, ContentCache, MultipartUpload};
+use crate::cache::{CacheServe, CacheStatus, ContentCache, MultipartUpload, PlayTime};
 use crate::grant::{self, GrantError};
 use crate::meter::{stream_seconds_for_bytes, Meter, MeterEvent, MeterKind};
 use crate::nntp::{NntpClient, NntpDeadline, NntpError, UpstreamTimeouts};
 use crate::observability::{CacheObserveEvent, CacheStatus as ObserveStatus};
-use crate::pool::{Lane, Lease, OrphanedPlay, Pool, PoolError};
+use crate::pool::{ErrorClock, ErrorEpoch, Lane, Lease, OrphanedPlay, Pool, PoolError};
 use crate::prefetch::should_prefetch;
 use crate::range::{self, RangeOutcome};
 use crate::yenc::{self, Decoded, YencError};
@@ -188,7 +187,7 @@ struct Live {
     seg_done: Vec<bool>,
     seg_placed: Vec<Option<(u64, u64)>>,
     cipher_key: u8,
-    started_at: u64,
+    started_at: PlayTime,
     total: u64,
     prefetched: Option<(usize, Decoded)>,
     buf: Arc<[u8]>,
@@ -198,8 +197,8 @@ struct Live {
     staged_bytes: u64,
     upload: MultipartUpload,
     failed: Option<Failure>,
-    provider_error_epoch: Arc<AtomicU64>,
-    last_success_epoch: Option<u64>,
+    provider_error_epoch: ErrorClock,
+    last_success_epoch: ErrorEpoch,
 }
 
 pub struct ObservedPlayAttempt {
@@ -507,7 +506,7 @@ fn play_authorized(
         next_seg: first_seg,
         seg_done: vec![false; input.segments.len()],
         cipher_key: input.cipher_key,
-        started_at: input.now_unix,
+        started_at: PlayTime::at(input.now_unix),
         total: first.file_size,
         prefetched,
         buf: Arc::from([]),
@@ -518,7 +517,7 @@ fn play_authorized(
         upload: MultipartUpload::begin(input.track_id),
         failed: None,
         provider_error_epoch: pool.provider_error_epoch_source(),
-        last_success_epoch: Some(pool.provider_error_epoch()),
+        last_success_epoch: pool.provider_error_epoch(),
     };
     if let Err(failure) = live.ingest(first_seg, first) {
         return Err(live.settle(pool, meter, Some(failure), user, input.track_id));
@@ -705,7 +704,7 @@ fn settle(
         if matches!(err, PlayError::ArticleTooLarge(_)) {
             meter.emit(ev(MeterKind::SizeRefused, user, track, 0));
         }
-        if pool.record_non_provider_result_for(lease.id) {
+        if pool.record_probe_success_for(lease.id) {
             meter.emit(ev_pool(MeterKind::QuarantineExited, user, track, lane, 0));
         }
     }
@@ -770,11 +769,11 @@ impl Live {
             return Ok(());
         }
         let mid = self.segments[idx].clone();
-        let fetch_epoch = self.provider_error_epoch.load(Ordering::Acquire);
+        let fetch_epoch = self.provider_error_epoch.read();
         match fetch_segment(&mut self.client, &mid) {
             Ok(decoded) => {
                 self.ingest(idx, decoded)?;
-                self.last_success_epoch = Some(fetch_epoch);
+                self.last_success_epoch = fetch_epoch;
                 Ok(())
             }
             Err(SegmentError::Nntp(e)) => Err(nntp_failure(e, &mid)),
@@ -831,7 +830,10 @@ fn resolve_range(len: u64, range: Option<&str>) -> Result<Window, PlayError> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal response builder groups play outcome fields"
+)]
 fn respond(
     (status, content_range, start, end): Window,
     cache_hit: bool,
@@ -973,8 +975,7 @@ impl PlayStream {
             idx += 1;
         }
         if live.failed.is_none()
-            && live.last_success_epoch == Some(pool.provider_error_epoch())
-            && pool.record_success_for(live.lease.id)
+            && pool.record_success_for_if_epoch_matches(live.lease.id, live.last_success_epoch)
         {
             meter.emit(ev_pool(
                 MeterKind::QuarantineExited,
@@ -994,7 +995,7 @@ impl PlayStream {
                     ..
                 } = *live;
                 pool.release(lease, Some(client));
-                cache.put_track_at(&self.track_id, upload.complete(), started_at);
+                cache.put(&self.track_id, upload.complete(), started_at);
                 Ok(())
             }
             Some((err, conn)) if !serve_failed && fully_served => {
@@ -1053,10 +1054,10 @@ impl PlayStream {
                 pool.record_provider_error_for(live.lease.id);
             } else if let Some((err, _)) = &live.failed {
                 if !matches!(err, PlayError::TransportPortNotAllowed(_)) {
-                    pool.record_non_provider_result_for(live.lease.id);
+                    pool.record_probe_success_for(live.lease.id);
                 }
-            } else if live.last_success_epoch == Some(pool.provider_error_epoch()) {
-                pool.record_success_for(live.lease.id);
+            } else {
+                pool.record_success_for_if_epoch_matches(live.lease.id, live.last_success_epoch);
             }
             let healthy = !matches!(conn, Some(Conn::Drop | Conn::ProviderFailure));
             pool.release(live.lease, healthy.then_some(live.client));

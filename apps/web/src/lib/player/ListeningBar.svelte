@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { creditFields } from '../catalogue/play.js';
 	import Icon from '../design/Icon.svelte';
 	import { formatDuration } from '../format.js';
 	import { getAppPlayer } from './appPlayerContext.js';
@@ -12,13 +13,14 @@
 	const playing = $derived(!!device && isPlaying(device));
 	let track = $state.raw<Awaited<ReturnType<typeof connect.track>>>(null);
 	let now = $state(performance.now());
+	let bar = $state<HTMLElement>();
 
 	$effect(() => {
 		const id = trackId;
 		track = null;
 		if (!id) return;
 		let live = true;
-		void connect.track(id).then((row) => { if (live) track = row; });
+		void connect.track(id).then((row) => { if (live) track = row && { ...row, artist: creditFields(row).artist }; });
 		return () => { live = false; };
 	});
 
@@ -28,18 +30,47 @@
 		return () => clearInterval(tick);
 	});
 
+	// The page, the player and toasts all sit clear of the bar, so they need the height its text wraps to.
+	// `bind:offsetHeight` would do this too, but its helper ships to every page and puts /login over its size limit.
+	$effect(() => {
+		const shown = bar;
+		if (!shown) return;
+		const size = new ResizeObserver(() => document.documentElement.style.setProperty('--nt-listening-bar-h', `${shown.offsetHeight}px`));
+		size.observe(shown);
+		return () => size.disconnect();
+	});
+
+	// Play pressed while something waits brings up the wait. Its words take the focus, not a button: another Space or Enter
+	// must not be the press that starts here anyway.
+	let waiting = $state<HTMLElement>();
+	$effect(() => { if (connect.called) waiting?.focus(); });
+
 	const position = $derived(device ? connect.position(device, now, track?.duration_ms ?? undefined) : 0);
 </script>
 
-{#if connect.waiting}
-	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar">
+{#if connect.pending}
+	{@const { label, kind, away, offered } = connect.pending}
+	<section class="nt-listening-bar pending" class:away aria-label="Waiting for another device" data-testid="listening-bar" bind:this={bar}>
+		<DeviceIcon {kind} size={18} />
+		<span bind:this={waiting} class="text" role="status" tabindex="-1" id="nt-pending-text" data-testid="pending-text">
+			<strong>{offered ? `Can’t reach ${label}` : away ? `Waiting for ${label}…` : 'Moving playback…'}</strong>
+			{#if offered}<small>It may still be playing offline. Both could play at once.</small>
+			{:else if away}<small>Starts here once it stops.</small>{/if}
+		</span>
+		{#if offered}
+			<button type="button" class="pill" data-testid="play-anyway" aria-describedby="nt-pending-text" onclick={() => connect.playAnyway()}>Play here anyway</button>
+		{/if}
+		<button type="button" class="pill" data-testid="cancel-pending" onclick={() => connect.cancelPending()}>Cancel</button>
+	</section>
+{:else if connect.waiting}
+	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar" bind:this={bar}>
 		<DeviceIcon size={18} />
 		<span class="text"><strong>Listening on {connect.label}</strong></span>
 		<ConnectPicker bar />
 		<button type="button" class="pill" data-testid="tap-to-play" onclick={() => connect.tapToPlay()}>Tap to play here</button>
 	</section>
 {:else if device}
-	<section class="nt-listening-bar" aria-label="Listening on another device" data-testid="listening-bar">
+	<section class="nt-listening-bar" aria-label="Listening on another device" data-testid="listening-bar" bind:this={bar}>
 		<DeviceIcon kind={device.kind} size={18} />
 		<span class="text">
 			<strong role="status">{connect.moving ? 'Moving playback…' : `Listening on ${device.label}`}</strong>
@@ -71,22 +102,23 @@
 	.nt-listening-bar {
 		position: fixed;
 		inset-inline: 0;
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) - 2.75rem);
+		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) - var(--nt-listening-bar-h));
 		z-index: var(--nt-z-player);
 		display: flex;
 		align-items: center;
 		gap: var(--nt-space-2);
-		block-size: 2.75rem;
-		padding-inline: var(--nt-space-3);
+		min-block-size: 2.75rem;
+		padding: var(--nt-space-1) var(--nt-space-3);
 		background: var(--nt-accent);
 		color: var(--nt-accent-fg);
 	}
-	:global(html:has(.nt-listening-bar)) { --nt-active-player-h: 2.75rem; }
-	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: 5.5rem; }
-	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + 2.75rem); }
+	:global(html:has(.nt-listening-bar)) { --nt-active-player-h: var(--nt-listening-bar-h); }
+	:global(html:has(.nt-listening-bar):has(.nt-track-entry)) { --nt-active-player-h: calc(2.75rem + var(--nt-listening-bar-h)); }
+	:global(html:has(.nt-listening-bar):has(.nt-player-row.sticky)) { --nt-active-player-h: calc(var(--nt-player-h) + var(--nt-listening-bar-h)); }
 	.text { display: grid; flex: 1; min-inline-size: 0; line-height: 1.2; }
+	.text:focus { outline: 2px solid currentColor; outline-offset: 2px; }
 	.text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; font-weight: 800; }
-	.text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; opacity: 0.85; }
+	.text small { max-block-size: 7.2em; overflow-y: auto; overflow-wrap: anywhere; font-size: 0.75rem; opacity: 0.85; }
 	button {
 		display: inline-grid;
 		place-items: center;
@@ -111,9 +143,17 @@
 	button:disabled { cursor: default; opacity: 0.6; }
 	.volume input { inline-size: 6rem; accent-color: currentColor; }
 	@media (max-width: 799px) {
-		.nt-listening-bar { inset-inline: var(--nt-space-2); gap: var(--nt-space-1); border-radius: var(--nt-radius-pane); padding-inline: var(--nt-space-2); }
+		.nt-listening-bar { inset-inline: var(--nt-space-2); flex-wrap: wrap; gap: var(--nt-space-1); border-radius: var(--nt-radius-pane); padding: var(--nt-space-1) var(--nt-space-2) var(--nt-space-2); }
+		.nt-listening-bar:has(.icon) { min-block-size: 4.25rem; align-content: start; }
+		.text { display: contents; }
+		.text strong { flex: 1; }
+		.text small { order: 1; flex-basis: 100%; }
 		.nt-listening-bar > :global(svg:first-child) { display: none; }
 		.volume { display: none; }
+		/* It takes the focus, which nothing with `display: contents` can. */
+		.pending .text { display: grid; }
+		.away { justify-content: flex-end; }
+		.away .text { flex-basis: 100%; }
 	}
 	@media (pointer: coarse) {
 		button { min-block-size: 2.5rem; }

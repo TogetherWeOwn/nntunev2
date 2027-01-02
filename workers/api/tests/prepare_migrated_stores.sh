@@ -20,10 +20,11 @@ cleanup() {
 trap cleanup EXIT
 
 docker_clean() { env -i PATH=/usr/bin:/bin /usr/bin/docker "$@"; }
+image="$(env -i PATH=/usr/bin:/bin bash "$root/.github/scripts/ci_image.sh" pull \
+  public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336)"
 docker_clean run -d --cidfile "$tmp/container-id" \
   -e POSTGRES_PASSWORD=ci-throwaway -e POSTGRES_DB=nntune_ci \
-  -p 127.0.0.1::5432 \
-  public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 >/dev/null
+  -p 127.0.0.1::5432 "$image" >/dev/null
 id="$(<"$tmp/container-id")"
 [[ "$id" =~ ^[0-9a-f]{64}$ ]]
 for _ in {1..60}; do
@@ -77,18 +78,37 @@ psql_run -d nntune_app_ci -v locator_schema="$locator_schema" -v replay=false < 
 echo 'test (after replay): storage_s3_locator_upgrade.sql'
 psql_run -d nntune_app_ci -v locator_schema="$locator_schema" -v replay=true < "$locator_fixture"
 
+docker_clean exec --user root "$id" bash -ec 'apt-get update -qq; cd /tmp
+  apt-get download postgresql-18-roaringbitmap; dpkg-deb -x postgresql-18-roaringbitmap_*.deb /'
+psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-parity-db" TEMPLATE nntune_mirror_ci'
+psql_run -d ts-nntunev2-parity-db < "$fixtures/compact_mirror_parity.sql"
+for script in prune-mirror compact-delta; do
+  psql_run -d ts-nntunev2-parity-db < "$root/containers/mb-import/$script.sql"
+done
+psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-fulfil-db" TEMPLATE nntune_mirror_ci'
+psql_run -d ts-nntunev2-fulfil-db < "$fixtures/compact_fulfilment_parity.sql"
+psql_run -d ts-nntunev2-fulfil-db < "$root/containers/mb-import/prune-mirror.sql"
+psql_run -d ts-nntunev2-fulfil-db < "$root/containers/mb-import/compact-delta.sql"
+
+psql_run -d nntune_ci -c 'CREATE DATABASE "ts-nntunev2-worker-db" TEMPLATE nntune_mirror_ci'
+psql_run -d ts-nntunev2-worker-db < "$root/workers/mb/tests/fixtures/compact_worker_parity.sql"
+psql_run -d ts-nntunev2-worker-db < "$root/containers/mb-import/prune-mirror.sql"
+psql_run -d ts-nntunev2-worker-db < "$root/containers/mb-import/compact-delta.sql"
+
 port="$(docker_clean port "$id" 5432/tcp)"
 [[ "$port" =~ ^127\.0\.0\.1:([0-9]+)$ ]]
 port="${BASH_REMATCH[1]}"
-playlist_test=(--locked --manifest-path "$root/workers/api/Cargo.toml" --features postgres-tests --lib)
 playlist_marker="$(psql_run -d nntune_playlist_ci -Atc 'SELECT token FROM private_playlist_rehearsal.marker')"
-for test_name in repeated_entries_read owned_library_playlist_reload owner_scope_and_fences_via_route postgres_store_rehearsal; do
-  NNTUNE_TEST_PRIVATE_PLAYLIST_PORT="$port" \
-  NNTUNE_TEST_PRIVATE_PLAYLIST_MARKER="$playlist_marker" \
-    cargo test "${playlist_test[@]}" "handlers::tests::private_playlist_postgres::$test_name" \
-      -- --exact --ignored | tee "$tmp/$test_name.log"
-  grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$tmp/$test_name.log"
-done
+NNTUNE_TEST_PRIVATE_PLAYLIST_PORT="$port" \
+NNTUNE_TEST_PRIVATE_PLAYLIST_MARKER="$playlist_marker" \
+  python3 "$root/workers/api/tests/run_postgres_tests.py" handlers::tests::private_playlist_postgres::
+NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_app_ci" \
+NNTUNE_TEST_COMPACT_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-parity-db" \
+  python3 "$root/workers/api/tests/run_postgres_tests.py" worker_entry::catalogue_compact_postgres_tests::
+NNTUNE_TEST_COMPACT_FULFILMENT_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-fulfil-db" \
+  python3 "$root/workers/api/tests/run_postgres_tests.py" request_fulfilment::mirror_compact_postgres_tests::
+NNTUNE_TEST_COMPACT_WORKER_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/ts-nntunev2-worker-db" \
+  python3 "$root/workers/api/tests/run_postgres_tests.py" --crate mb compact_postgres_tests::
 NNTUNE_TEST_APP_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_app_ci" \
 NNTUNE_TEST_MIRROR_DATABASE_URL="postgresql://postgres:ci-throwaway@127.0.0.1:$port/nntune_mirror_ci" \
-  cargo test --locked --manifest-path "$root/workers/api/Cargo.toml" --features postgres-tests --test meter_meta_store_postgres
+  python3 "$root/workers/api/tests/run_postgres_tests.py" --test meter_meta_store_postgres

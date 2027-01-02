@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { test, expect, type APIResponse, type Page, type Response } from '@playwright/test';
 import { accessHeaders, readApiBody, stagingBaseUrl } from '../helpers/access.js';
 import { API, catalogueLibraryRows } from '../helpers/contract.js';
+import albumVersions, { showUnavailable } from '../preview/album-versions.js';
 import {
   apiGet,
   applyAccountToPage,
@@ -12,10 +13,9 @@ import {
 
 const sharedPublished = process.env.SHARED_CATALOGUE_PUBLISHED === 'true';
 const bindingHeader = 'x-nntune-session-binding';
-test.skip(
-  !process.env.STAGING_BASE_URL,
-  'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.',
-);
+const optionalPreview = process.env.STAGING_BASE_URL?.trim() ? {} : {
+  annotation: { type: 'skip', description: 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.' },
+};
 
 async function mintFreshAccount(page: Page, baseURL: string): Promise<string> {
   const account = await tryMintTestAccount(page.request, baseURL);
@@ -48,7 +48,7 @@ async function expectOwnBinding(page: Page, baseURL: string, response: APIRespon
   return binding;
 }
 
-test('catalogue aliases return the same library for each fresh account', async ({ browser, request }) => {
+test('catalogue aliases return the same library for each fresh account', optionalPreview, async ({ browser, request }) => {
   const baseURL = stagingBaseUrl('skip', 'catalogue');
   if (!baseURL) return;
   const emails: string[] = [];
@@ -76,7 +76,7 @@ test('catalogue aliases return the same library for each fresh account', async (
   expect(bindingHeader in anonymous.headers(), 'anonymous reads must not receive a binding').toBe(false);
 });
 
-test('catalogue collections expose member-scoped array contracts for a fresh account', async ({ page }) => {
+test('catalogue collections expose member-scoped array contracts for a fresh account', optionalPreview, async ({ page }) => {
   const baseURL = stagingBaseUrl('skip', 'catalogue');
   if (!baseURL) return;
   await mintFreshAccount(page, baseURL);
@@ -91,7 +91,7 @@ test('catalogue collections expose member-scoped array contracts for a fresh acc
   expect(response.status(), 'release detail unknown to the mirror must be 404').toBe(404);
 });
 
-test('Library renders the real API state for a fresh account', async ({ page }) => {
+test('Library renders the real API state for a fresh account', optionalPreview, async ({ page }) => {
   const baseURL = stagingBaseUrl('skip', 'catalogue');
   if (!baseURL) return;
   await mintFreshAccount(page, baseURL);
@@ -108,20 +108,21 @@ test('Library renders the real API state for a fresh account', async ({ page }) 
   expect(isDeepStrictEqual(rows, expected), 'browser Library must receive the same account rows as the versioned API').toBe(true);
   await expectOwnBinding(page, baseURL, response);
   await waitForHydration(page, 'catalogue');
-  await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { level: 1, name: 'New on NNTune', exact: true })).toBeVisible();
   if (sharedPublished) {
-    const first = page.getByTestId('library-item').first();
-    await expect(first).toBeVisible();
-    const id = await first.getAttribute('data-id');
-    expect(rows.some((row) => row.id === id), 'rendered track must be present in the live Library response').toBe(true);
+    const items = main.getByTestId('library-item');
+    await expect(items.first()).toBeVisible();
+    const ids = await items.evaluateAll((elements) => elements.map((item) => item.getAttribute('data-id')));
+    expect(isDeepStrictEqual(ids, rows.map((row) => row.id)), 'rendered tracks must match the account Library').toBe(true);
   } else {
-    await expect(page.getByRole('status').filter({ hasText: /^Your library is empty\.$/ })).toBeVisible();
+    await expect(main.getByRole('heading', { level: 2, name: 'Nothing new yet', exact: true })).toBeVisible();
     await expect(page.getByTestId('library-item')).toHaveCount(0);
   }
   await expect(page.getByTestId('library-stale-badge')).toHaveCount(0);
 });
 
-test('admin-published rich catalogue is shared by two fresh accounts', async ({ browser }) => {
+test('admin-published rich catalogue is shared by two fresh accounts', optionalPreview, async ({ browser }) => {
   test.fixme(!sharedPublished,
     'PARKED: un-park only after the admin consumer publishes a curated matched release to staging; set SHARED_CATALOGUE_PUBLISHED=true.');
   const baseURL = stagingBaseUrl('skip', 'catalogue');
@@ -143,21 +144,20 @@ test('admin-published rich catalogue is shared by two fresh accounts', async ({ 
     'both fresh accounts must see the same shared rows').toBe(true);
 });
 
-test('the show-unavailable setting starts on and the member can turn it off', async ({ page }) => {
+test('the show-unavailable setting starts on and the member can turn it off', optionalPreview, async ({ page }) => {
   const baseURL = stagingBaseUrl('skip', 'catalogue');
   if (!baseURL) return;
   await mintFreshAccount(page, baseURL);
   expect(await readCollection(page, baseURL, '/v1/me/settings'), 'every member starts with songs we lack shown')
     .toMatchObject({ show_unavailable: true, autoplay: true });
-  await page.goto(`${baseURL}/settings`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await waitForHydration(page, 'catalogue');
-  const toggle = page.getByRole('switch', { name: 'Show songs we don’t have yet' });
-  await expect(toggle).toBeChecked();
-  await Promise.all([
-    page.waitForResponse((response) => response.url() === `${baseURL}/v1/me/settings` && response.request().method() === 'PUT'),
-    toggle.click(),
-  ]);
-  await expect(toggle).not.toBeChecked();
+  await showUnavailable(page, baseURL, false);
   expect(await readCollection(page, baseURL, '/v1/me/settings'), 'the choice is saved on the account')
     .toMatchObject({ show_unavailable: false, autoplay: true });
+});
+
+test('Other versions follows the missing music setting across reloads without losing the opened edition', async ({ page }) => {
+  const origin = stagingBaseUrl('fail-closed', 'catalogue');
+  if (!origin) throw new Error('The catalogue journey needs a preview origin.');
+  await mintFreshAccount(page, origin);
+  await albumVersions({ page, origin, check: (name, ok) => expect(ok, name).toBe(true) });
 });

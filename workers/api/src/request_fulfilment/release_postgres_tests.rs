@@ -483,6 +483,10 @@ const PLACEMENT_GATE: &str = "
 
 const PUBLISHER: &str = "c0c0c0c000004000800000000000e4e1";
 
+/// What the Operator grants the API's login on the gate's primary.
+const COORDINATOR_GRANTS: &str =
+    include_str!("../../../../containers/mb-import/placement_coordinator_grants.sql");
+
 #[tokio::test]
 async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_has_ended() {
     use super::placement_gate::{Claim, Gate};
@@ -491,15 +495,29 @@ async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_h
 
     let mirror = super::postgres_tests::connect_to("nntune_fulfilment_ci").await;
     mirror.batch_execute(PLACEMENT_GATE).await.unwrap();
+    let (_, rights) = COORDINATOR_GRANTS.split_once("-- rights:begin\n").unwrap();
+    let (rights, _) = rights.split_once("-- rights:end\n").unwrap();
+    let rights = rights.replace(":\"login\"", "placement_fixture_login");
+    mirror
+        .batch_execute(&format!(
+            "DO $$ BEGIN CREATE ROLE placement_fixture_login NOLOGIN;
+             EXCEPTION WHEN duplicate_object THEN NULL; END $$; {rights}"
+        ))
+        .await
+        .unwrap();
     let gate_on = async || {
         let coordinator = super::postgres_tests::connect_to("nntune_fulfilment_ci").await;
+        coordinator
+            .batch_execute("SET SESSION AUTHORIZATION placement_fixture_login")
+            .await
+            .unwrap();
         Gate::new(PgClient::new(coordinator), PUBLISHER.into())
     };
     let (mut gate, mut lost) = (gate_on().await, gate_on().await);
     let mut app = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
     let mut other = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
     let history = super::postgres_tests::connect_to("nntune_release_hold_ci").await;
-    // The receipt table is migration 0122's.
+    // The receipt table is migration 0125's.
     history
         .batch_execute("TRUNCATE public.nntune_publication_receipts_v1")
         .await
@@ -710,6 +728,23 @@ async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_h
     committed(receipt(15, PUBLISHER)).await;
     gate.settle(&mut app, &claim(15)).await;
     assert_eq!(counted().await, (7, 7));
+
+    // A scheduled tick has no claim of its own. It still settles a proven
+    // publication after the grace period, even when no new release arrives.
+    assert!(gate.claim(&claim(25)).await);
+    let tx = app.transaction().await.unwrap();
+    gate.bind(&claim(25), &tx).await.unwrap();
+    tx.commit().await.unwrap();
+    lost.settle_claims(&mut other, None).await;
+    assert_eq!(counted().await, (8, 8));
+    set(backdate).await;
+    lost.settle_claims(&mut other, None).await;
+    lost.settle_claims(&mut other, None).await;
+    assert_eq!(counted().await, (7, 7));
+    assert_eq!(
+        receipts(25).await,
+        [(PUBLISHER.to_owned(), bound(25).await)]
+    );
 
     // A lost publisher's committed claim with its exact receipt is counted out
     // by the next settlement after a minute, and only that one.

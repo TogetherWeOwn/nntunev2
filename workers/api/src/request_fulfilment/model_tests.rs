@@ -23,6 +23,9 @@ fn job(request_id: &str, state: State) -> FulfilmentJob {
         version: 0,
         last_error: None,
         releasing: None,
+        settle: None,
+        requeues: 0,
+        source_start: None,
     }
 }
 

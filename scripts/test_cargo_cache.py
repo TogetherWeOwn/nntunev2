@@ -111,7 +111,7 @@ class CacheTests(unittest.TestCase):
                 (parent / 'debug').mkdir(exist_ok=True)
                 (parent / 'debug' / 'release').touch()
         for child in (first, second):
-            output, error = child.communicate(timeout=5)
+            _output, error = child.communicate(timeout=5)
             self.assertEqual(child.returncode, 0, error.decode())
         self.assertEqual(list(self.pool.glob('slot-*/lease.json')), [])
         slot, _, fd = cache.acquire(self.pool, self.policy, self.root)
@@ -309,7 +309,7 @@ class CacheTests(unittest.TestCase):
                              [slot_b / 'scratch' / ws_b])
         finally:
             os.close(fd_b)
-        slot_a2, target_a2, fd_a2 = cache.acquire(self.pool, self.policy, work_a)
+        _slot_a2, target_a2, fd_a2 = cache.acquire(self.pool, self.policy, work_a)
         try:
             (target_a2 / 'debug').mkdir()
             (target_a2 / 'debug' / 'marker-a2').write_text('a2')
@@ -781,6 +781,14 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue(receipt['candidates'][0]['eligible'])
         self.assertTrue((self.target / 'debug' / 'fixture').exists())
         self.assertEqual((self.workspace / 'evidence.md').read_text(), 'preserve me')
+
+    def test_isolated_build_dir_is_build_output(self):
+        profile = self.target / 'build-dir' / 'ab' / 'cdef0123456789' / 'debug'
+        (profile / 'deps').mkdir(parents=True)
+        (profile / 'deps' / 'libfixture.rlib').write_bytes(b'x' * 64)
+        self.assertTrue(self.audit()['candidates'][0]['eligible'])
+        (profile / 'notes.md').write_text('keep')
+        self.assertIn('preserved file in target: notes.md', self.reason())
 
     def test_unclassified_or_foreign_target_is_ineligible(self):
         (self.target / 'debug' / 'incident-20260930.json').write_bytes(b'x' * 64)

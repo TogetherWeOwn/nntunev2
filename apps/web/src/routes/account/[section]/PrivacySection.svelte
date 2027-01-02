@@ -1,26 +1,39 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { onDestroy, untrack } from 'svelte';
+	import { ApiError, needsReload } from '#lib/api/client.js';
+	import { listener, type ListenerOwner } from '#lib/listener/index.svelte.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	let settled = $state(false);
-	let saveFailure = $state<{ reference?: string } | null>(null);
+	let saveFailure = $state<{ reference?: string; reload: boolean } | null>(null);
 	let exporting = $state(false);
 	let exported = $state(false);
 	let exportFailure = $state<{ message: string; reference?: string } | null>(null);
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => abort?.abort());
-	onMount(() => void memberSettings.load().then(() => (settled = true)));
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	let downloadOwner: ListenerOwner | undefined;
+
+	$effect(() => {
+		const revision = listener.revision;
+		settled = false;
+		saveFailure = null;
+		void untrack(() => memberSettings.load()).then(() => { if (listener.revision === revision) settled = true; });
+	});
+	$effect(() => listener.onSwitch((reason, retired) => {
+		if (reason === 'expired' && (!retired || retired !== downloadOwner)) return;
+		abort?.abort();
+		downloadOwner = undefined;
+		exporting = false;
+		exported = false;
+		exportFailure = null;
+	}));
+	onDestroy(() => { abort?.abort(); });
 
 	async function toggleTailored() {
 		saveFailure = null;
 		await memberSettings.update({ tailored_recommendations: !memberSettings.value.tailored_recommendations }).catch((cause: unknown) => {
-			saveFailure = { reference: cause instanceof ApiError ? cause.requestId : undefined };
+			saveFailure = { reload: needsReload(cause), reference: cause instanceof ApiError ? cause.requestId : undefined };
 		});
 	}
 
@@ -31,15 +44,20 @@
 	}
 
 	async function download() {
+		if (exporting) return;
 		exporting = true;
 		exported = false;
 		exportFailure = null;
-		const { signal } = (abort = new AbortController());
+		downloadOwner = undefined;
+		const controller = (abort = new AbortController());
+		const { signal } = controller;
 		try {
-			account.prepare();
-			const owner = await account.capture();
+			const owner = await listener.forPress(signal);
+			if (signal.aborted || owner === null) return;
 			if (!owner) throw new Error('No account session');
-			const { blob, filename } = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }).exportMyData(signal);
+			downloadOwner = owner;
+			const { blob, filename } = await owner.api.exportMyData(signal);
+			if (signal.aborted || !owner.isCurrent()) return;
 			const url = URL.createObjectURL(blob);
 			const link = Object.assign(document.createElement('a'), { href: url, download: filename });
 			document.body.append(link);
@@ -53,7 +71,11 @@
 				? { message: exportFailureText(cause.status), reference: cause.requestId }
 				: { message: 'We couldn’t prepare your download. Try again.' };
 		} finally {
-			if (!signal.aborted) exporting = false;
+			if (abort === controller) {
+				abort = undefined;
+				downloadOwner = undefined;
+				exporting = false;
+			}
 		}
 	}
 </script>
@@ -66,11 +88,11 @@
 	<SwitchRow id="tailored-recommendations" label="Tailored recommendations"
 		hint="Use what you listen to for mixes made for you. Turn off and your listening isn’t used for them. Your listening history stays as it is."
 		checked={memberSettings.value.tailored_recommendations} disabled={!memberSettings.loaded} onclick={toggleTailored} />
-	{#if settled && !memberSettings.loaded}
-		<p role="alert">We couldn’t load this setting. Reload the page to try again, or <a href="/login">sign in</a>.</p>
-	{:else if saveFailure}
-		<p role="alert">We couldn’t save this setting. Try again.
+	{#if saveFailure}
+		<p role="alert">We couldn’t save this setting. {saveFailure.reload ? 'Reload this page and try' : 'Try'} again.
 			{#if saveFailure.reference}<ErrorReference reference={saveFailure.reference} />{/if}</p>
+	{:else if settled && !memberSettings.loaded}
+		<p role="alert">We couldn’t load this setting. Reload the page to try again, or <a href="/login">sign in</a>.</p>
 	{/if}
 </section>
 <section aria-labelledby="privacy-export-heading">

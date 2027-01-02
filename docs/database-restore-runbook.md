@@ -43,8 +43,7 @@ as staging-equivalent evidence.
 - **Authorization.** A restore executes only on an explicit written
   authorization naming environment, source point-in-time, and target, held
   by the Operator (host executor). The author of this runbook does not
-  self-authorize. Required approvers before any step under §3 runs:
-  Operator plus one second reviewer. Production restore additionally needs
+  self-authorize. Production restore additionally needs
   the gated production workflow — this runbook alone never authorizes prod
   writes, prod migration, or clean-launch-database creation (see
   `docs/ops.md` data-plane-guarded checklist).
@@ -238,7 +237,11 @@ forward-only (§4).
    pre-restore database/branch (and its §2 snapshot record) for at least
    one full verification window (staging bake ≥24h by analogy with the
    KEK rotation bake rule) before any deletion, and then only through the
-   data-retention gate. Deletion is a separate authorized action.
+   data-retention gate. Deletion is a separate authorized action. While a
+   reference replacement holds the placement gate, keep the old target
+   reachable for
+   [the gate steps](track-requests.md#reopening-the-gate-after-a-restart-or-restore),
+   and make its stop record before it is stopped or deleted.
 
 ## 4. Why a restore never breaks forward-only
 
@@ -280,6 +283,9 @@ migration files to force convergence.
 - Staging health green, `GET /api/build` matches the serving SHA where
   applicable, post-deploy E2E recorded with run URL.
 - Old target retained; deletion gated, not yet executed.
+- No reference replacement holds the placement gate, or it was reopened by
+  [these steps](track-requests.md#reopening-the-gate-after-a-restart-or-restore),
+  and the cutover target's pins are recorded as they say.
 
 ## 6. Evidence record (copy per incident)
 
@@ -299,6 +305,9 @@ migration files to force convergence.
 | Cutover record (binding repoint/promote, §3.6) | mechanism + time |
 | Health + E2E run URLs (§3.7) | URLs to runs only |
 | Old-target retention + deletion gate (§3.8) | |
+| App primary pins and stop records ([gate steps](track-requests.md#reopening-the-gate-after-a-restart-or-restore)) | values per primary, provider stop confirmation, role labels only |
+| Recovery access set up and withdrawn ([recovery access](track-requests.md#recovery-access)) | dates, database and role labels, write check outcome |
+| Gate reopen ([step 4](track-requests.md#reopening-the-gate-after-a-restart-or-restore)) | hold values, the Operator's own step 1 and proof, outcome |
 
 Store the completed record with the incident. Evidence records carry the
 table's operational fields above (names, dates, query expressions,

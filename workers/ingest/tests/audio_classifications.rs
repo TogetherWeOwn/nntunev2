@@ -24,8 +24,8 @@ fn manifest(hints: Vec<AudioHints>) -> AcceptedAudioManifest {
         xml.push_str(&format!("<file poster=\"test\" date=\"0\" subject=\"&quot;{i}.flac&quot; yEnc (1/1)\"><groups><group>alt.binaries.test</group></groups><segments><segment bytes=\"100\" number=\"1\">part{i}@example.invalid</segment></segments></file>"));
     }
     xml.push_str("</nzb>");
-    let plan =
-        AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes())).unwrap();
+    let plan = AudioSelectionPlan::from_original(&xml, &content_sha256_hex(xml.as_bytes()))
+        .expect("test fixture");
     let extracted = plan
         .selections()
         .iter()
@@ -36,7 +36,7 @@ fn manifest(hints: Vec<AudioHints>) -> AcceptedAudioManifest {
             hints,
         })
         .collect();
-    prepare_manifest("class_job", "owner", &plan, extracted).unwrap()
+    prepare_manifest("class_job", "owner", &plan, extracted).expect("test fixture")
 }
 
 fn hint(track: Option<i32>, title: &str, duration_ms: Option<u64>) -> AudioHints {
@@ -229,11 +229,18 @@ fn evidence_release_contradicting_the_entry_hint_is_refused() {
     for h in &mut hints {
         h.release_mbid = Some(RELEASE.to_ascii_uppercase());
     }
-    assert!(classify_entries(
+    let checkpoint = classify_entries(
         &manifest(hints),
-        &[evidence(REC_A, 1, 1), evidence(REC_B, 1, 2)]
+        &[evidence(REC_A, 2, 5), evidence(REC_B, 2, 6)],
     )
-    .is_ok());
+    .unwrap();
+    assert_eq!(
+        checkpoint.entries(),
+        &[
+            entry(1, ClassKind::Verified, 2, 5, None),
+            entry(2, ClassKind::Verified, 2, 6, None),
+        ]
+    );
 }
 
 #[test]

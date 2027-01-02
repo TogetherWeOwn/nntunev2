@@ -36,6 +36,7 @@ fn listing(edition: char) -> MbTracklist {
                 track_no: track,
                 recording_mbid: recording(edition, disc, track),
                 title: title.into(),
+                printed: None,
                 length_ms: Some(4_000),
             })
             .collect(),
@@ -89,6 +90,9 @@ fn waiting(request_id: &str, kind: TargetKind, mbid: &str, state: State) -> Fulf
         version: 0,
         last_error: None,
         releasing: None,
+        settle: None,
+        requeues: 0,
+        source_start: None,
     }
 }
 

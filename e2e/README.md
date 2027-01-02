@@ -132,19 +132,11 @@ against the matrix expectations. Vector ids (`botgrant-NNN`, `boturl-NNN`,
 
 ## Run in GitHub Actions
 
-Push the PR branch and open a draft PR while work is incomplete. The
+The
 `e2e-lint` job in [CI](../.github/workflows/ci.yml) runs harness typechecking,
-offline self-tests and spec discovery; these are not a
-local CI-mirror checklist.
+offline self-tests and spec discovery.
 
-Local tests are limited to focused reproduction of one failing test from
-an Actions job. Select that test explicitly rather than invoking the full
-`test:unit`, `e2e:staging` or smoke suite. Heavy focused reproduction must
-use the guarded `boat` PATH wrapper with `--no-env`, source-only export and
-verified cleanup; do not forward staging or host credentials. A fallback
-cannot authorize a full suite or heavy raw-host run. If the reproduction
-cannot meet these limits, use Actions or route its actual prerequisite.
-See [verification policy](../CONTRIBUTING.md#verification-github-actions-first).
+Keep staging and host credentials out of test exports.
 
 If `NODE_ENV=production` is exported in your shell, install with
 `npm install --include=dev` — otherwise npm silently omits the dev

@@ -947,6 +947,7 @@ dependencies = [
  "nntune-ssrf-guard",
  "nntune-test-music-source",
  "p256",
+ "percent-encoding",
  "rand",
  "rusqlite",
  "serde",

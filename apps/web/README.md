@@ -16,13 +16,11 @@ pnpm --dir apps/web dev
 
 ## Checks
 
-Push the PR branch and open a draft PR while incomplete. GitHub Actions
+GitHub Actions
 [CI](../../.github/workflows/ci.yml) runs Vitest and Svelte Check in `web-checks`
-alongside `web-build` and `web-e2e`. Full frontend
-suites/build verification belong there, not in a local CI mirror.
+alongside `web-build` and `web-e2e`.
 
-Local tests are only for focused reproduction of one failing Actions test;
-select that test, not the entire frontend or Playwright suite. Heavy focused
+Heavy focused
 reproduction/builds use the guarded `boat` PATH wrapper with `--no-env`,
 source-only export and verified cleanup, never a heavy raw-host fallback.
 Playwright's browser and system-library requirements remain in `playwright.config.ts`.
@@ -66,8 +64,8 @@ findings are attached to the test report as warnings, not failures.
 ## Deploy
 
 The tracked Wrangler config is [`wrangler.toml`](wrangler.toml) in this
-directory. Every merge to `main` deploys production directly: there is no
-staging deploy and no gate. `.github/workflows/deploy-production.yml`
+directory. A merge to `main` changes nothing in production; a maintainer starts
+the deploy, and there is no staging deploy. `.github/workflows/deploy-production.yml`
 builds the web app, applies the web Worker's query-string redaction, then
 uploads and deploys the Worker version at 100% (versions upload/deploy, so
 routes stay untouched) before smoke-checking that `https://nntune.com`

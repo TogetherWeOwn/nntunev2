@@ -2,7 +2,7 @@
 fn member_settings_default_on_and_follow_the_member() {
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let call = |method: &str, body: Option<&str>, cookie: Option<String>, origin: Option<&str>| {
-        h.call_full(method, "/v1/me/settings", body.map(str::to_string), cookie, origin)
+        h.call_named(method, "/v1/me/settings", body.map(str::to_string), cookie, origin)
     };
     let shown = |response: Response| {
         assert_eq!(response.status, 200, "{}", response.body);
@@ -38,7 +38,7 @@ fn member_settings_default_on_and_follow_the_member() {
 fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
     let (h, cookie, _) = play_bearer_harness("library:read", false);
     let call = |method: &str, body: &str| {
-        h.call_full(method, "/v1/me/settings", Some(body.to_string()), Some(cookie.clone()), Some(ORIGIN))
+        h.call_named(method, "/v1/me/settings", Some(body.to_string()), Some(cookie.clone()), Some(ORIGIN))
     };
     let put = |body: &str| call("PUT", body);
     let json = |response: Response| {
@@ -52,6 +52,7 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
             "show_unavailable": true, "tailored_recommendations": true, "streaming_quality": "auto",
             "mono_audio": false, "country": null, "birthday": null, "gender": null,
             "email_news": false, "email_new_music": false, "autoplay": true,
+            "session_binding": current_likes_binding(&h, &cookie),
         })
     );
     let saved = json(put(r#"{"country":"NZ","birthday":"2000-02-29","gender":"non_binary","tailored_recommendations":false}"#));
@@ -85,7 +86,9 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
     ] {
         assert_eq!(put(bad).status, 422, "{bad}");
     }
-    assert_eq!(json(h.call_full("GET", "/v1/me/settings", None, Some(cookie.clone()), None)), next);
+    let mut stored = json(h.call_full("GET", "/v1/me/settings", None, Some(cookie.clone()), None));
+    stored.as_object_mut().unwrap().remove("session_binding");
+    assert_eq!(stored, next);
 }
 
 #[test]
@@ -93,7 +96,7 @@ fn taste_exclusions_are_idempotent_capped_and_private_to_the_member() {
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let path = "/v1/me/taste-exclusions";
     let call = |method: &str, body: Option<&str>, origin: Option<&str>| {
-        h.call_full(method, path, body.map(str::to_string), Some(cookie.clone()), origin)
+        h.call_named(method, path, body.map(str::to_string), Some(cookie.clone()), origin)
     };
     let json = |response: Response| {
         assert_eq!(response.status, 200, "{}", response.body);
@@ -159,7 +162,7 @@ fn account_export_needs_a_cookie_session_and_is_rate_limited() {
         build(&request(None, None, Some(format!("Bearer {secret}")))).err().unwrap().status,
         404
     );
-    h.call_full(
+    h.call_named(
         "PUT",
         "/v1/me/taste-exclusions",
         Some(r#"{"kind":"track","target_id":"t1"}"#.into()),
@@ -226,18 +229,17 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         body["tracks"].as_array().unwrap().iter().map(|t| (t["mbid"].as_str().unwrap().to_owned(), t["track_id"].as_str().map(str::to_owned))).collect::<Vec<_>>()
     };
     // The playable set comes out of a hash map, so its order is not fixed.
-    let sorted = |only: &Option<Vec<String>>| {
-        let mut only = only.clone().unwrap();
+    let sorted = |only: &Vec<String>| {
+        let mut only = only.clone();
         only.sort();
         only
     };
     let playable = |mbid: &str, id: &str| (mbid.to_owned(), Some(id.to_owned()));
     assert_eq!(tracks(get("/v1/search?q=time&playable=1")), [playable(OWNED, "track-1"), playable(SECOND, "track-2")]);
     assert_eq!(*h.store.search_limits.borrow(), [crate::catalogue_search::PLAYABLE_WINDOW]);
-    assert_eq!(*h.store.playable_reads.borrow(), [Some(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()])]);
+    assert_eq!(*h.store.playable_reads.borrow(), [vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]]);
     // The page is trimmed to the limit asked for, after the unplayable rows are dropped.
     assert_eq!(tracks(get("/v1/search?q=time&limit=1&playable=1")), [playable(OWNED, "track-1")]);
-    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "search asked for the whole playable catalogue");
     // Without the flag the page is the limit asked for and every row stays, marked.
     assert_eq!(get("/v1/search?q=time").status, 200);
     assert_eq!(h.store.search_limits.borrow()[2], 10);
@@ -261,17 +263,29 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         body["items"].as_array().unwrap().iter().map(|t| t["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
     };
     assert_eq!(suggested(get("/v1/search/suggest?q=time&playable=1")), [OWNED]);
-    assert_eq!(h.store.playable_reads.borrow().last(), Some(&Some(vec![OTHER.to_owned(), OWNED.to_owned()])));
+    assert_eq!(h.store.playable_reads.borrow().last(), Some(&vec![OTHER.to_owned(), OWNED.to_owned()]));
     assert_eq!(suggested(get("/v1/search/suggest?q=time")), [OWNED, OTHER]);
+    // Lyrics search keeps to every song the member can play, and says which copy to play.
+    let line = |mbid: &str| crate::lyrics_search::LyricsHit { track: hit(mbid), snippet: "a line".into() };
+    h.store.lyrics_hits.replace(vec![line(OTHER), line(SECOND)]);
+    let lyrics: serde_json::Value = serde_json::from_str(&get("/v1/search/lyrics?q=a+line+of&playable=1").body).unwrap();
+    let sung: Vec<_> = lyrics["items"].as_array().unwrap().iter().map(|t| (&t["mbid"], &t["track_id"], &t["available"])).collect();
+    assert_eq!(sung, [(&SECOND.into(), &"track-2".into(), &true.into())]);
     // Artist and album pages take the flag through `route_path`; anything else is refused.
     // An artist page asks about the artist's own recordings and scopes the mirror read to the playable ones.
     let page = "/v1/artists/bbbbbbbb-0000-4000-8000-000000000001";
     h.store.artist_recordings.borrow_mut().insert("bbbbbbbb-0000-4000-8000-000000000001".into(), vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]);
     assert_eq!(get(&format!("{page}?playable=1")).status, 404);
-    assert_eq!(sorted(&h.store.catalogue_only.borrow()[0]), [OWNED, SECOND]);
-    assert_eq!(h.store.playable_reads.borrow().last(), Some(&Some(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()])));
+    assert_eq!(sorted(h.store.catalogue_only.borrow()[0].as_ref().unwrap()), [OWNED, SECOND]);
+    assert_eq!(h.store.playable_reads.borrow().last(), Some(&vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]));
     assert_eq!(get(&format!("{page}?playable=2")).status, 422);
     // An album page keeps only the rows the member can play.
+    {
+        let mut copies = h.store.browser_playable.borrow_mut();
+        let (_, owned) = copies.iter_mut().find(|(id, _)| id == OWNED).unwrap();
+        owned.release = Some("bbbbbbbb-0000-4000-8000-000000000002".into());
+        owned.position = Some((1, 2));
+    }
     let row = |mbid: &str, no: i16| crate::catalogue_detail::AlbumTrack {
         mbid: mbid.into(),
         title: format!("Song {no}"),
@@ -320,7 +334,6 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     // An album page is read unscoped and shared; only its own recordings are asked about.
     assert_eq!(h.store.catalogue_only.borrow().last(), Some(&None));
     assert_eq!(sorted(h.store.playable_reads.borrow().last().unwrap()), [OWNED, OTHER].map(str::to_owned));
-    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "a page asked for the whole playable catalogue");
     // Browser playback off: the flag is ignored, so the mirror is read for the limit asked for, not
     // the wide window, and no row is dropped or moved up from beyond it.
     h.store.browser_playback_armed.set(false);
@@ -441,7 +454,7 @@ fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() 
     assert_eq!((typed(&body, "artist").len(), typed(&body, "album").len()), (2, 2));
     // One song of the second edition is playable: its artist and album stay, shown by that edition.
     let release = Some(second_release.clone());
-    h.store.browser_playable.borrow_mut().push((second_song.clone(), crate::catalogue::Audio { release, track_id: Some("track-2".into()), position: None }));
+    h.store.browser_playable.borrow_mut().push((second_song.clone(), crate::catalogue::Audio { release, track_id: Some("track-2".into()), position: Some((1, 1)) }));
     let cover = Some(format!("/v1/releases/{second_release}/art"));
     let body = get("/v1/search?q=time&playable=1");
     assert_eq!(found(&body, "artists").into_iter().map(|a| a.0).collect::<Vec<_>>(), [plays.as_str()]);
@@ -450,8 +463,6 @@ fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() 
     assert_eq!((typed(&body, "artist"), typed(&body, "album")), (vec![plays.clone()], vec![plays_group.clone()]));
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.iter().find(|i| i["kind"] == "album").unwrap()["art_url"].as_str().map(str::to_owned), cover);
-    // Only the recordings of the rows found are asked about, never the whole catalogue.
-    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "a search asked for the whole playable catalogue");
     // Browser playback off: the flag filters nothing.
     h.store.browser_playback_armed.set(false);
     let body = get("/v1/search?q=time&playable=1");
@@ -507,7 +518,7 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     let body = get("/v1/search?q=time&type=artist&limit=1&playable=1");
     assert_eq!(names(&body, "artists"), Vec::<String>::new());
     assert_eq!(reads(), crate::catalogue_search::PLAYABLE_ARTISTS);
-    assert!(h.store.playable_reads.borrow().iter().flatten().all(|asked| asked.len() <= 9), "a round asked about more than its artists");
+    assert!(h.store.playable_reads.borrow().iter().all(|asked| asked.len() <= 9), "a round asked about more than its artists");
     // A cold large artist costs one bounded lookup: only its first recordings are asked about.
     let big = id(100);
     let songs: Vec<String> = (0..20_000).map(|n| id(50_000 + n)).collect();
@@ -517,7 +528,7 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     h.store.playable_reads.borrow_mut().clear();
     assert_eq!(names(&get("/v1/search?q=time&type=artist&limit=1&playable=1"), "artists"), [big.as_str()]);
     assert_eq!(reads(), 9);
-    assert!(h.store.playable_reads.borrow().iter().flatten().all(|asked| asked.len() <= 5_000 + 8));
+    assert!(h.store.playable_reads.borrow().iter().all(|asked| asked.len() <= 5_000 + 8));
     h.store.browser_playable.borrow_mut().clear();
     play(&h, songs[6_000].clone());
     assert_eq!(names(&get("/v1/search?q=time&type=artist&limit=1&playable=1"), "artists"), Vec::<String>::new());
@@ -578,7 +589,7 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     });
     h.store.browser_playable.borrow_mut().clear();
     let copy = |h: &Harness, mbid: String, release: &str| {
-        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some("track".into()), position: None };
+        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some("track".into()), position: Some((1, 1)) };
         h.store.browser_playable.borrow_mut().push((mbid, audio));
     };
     copy(&h, song(2), &second);
@@ -694,7 +705,7 @@ fn typeahead_answers_inside_its_budget_across_every_sequential_read() {
             body: Vec::new(),
         };
         let ctx = h.ctx();
-        let mut answer = Box::pin(crate::handlers::suggest_within(&ctx, &request, None, "q=time&playable=1", BUDGET_MS));
+        let mut answer = std::pin::pin!(crate::handlers::suggest_within(&ctx, &request, None, "q=time&playable=1", BUDGET_MS));
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         let started = std::time::Instant::now();

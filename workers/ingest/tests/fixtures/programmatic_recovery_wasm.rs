@@ -14,7 +14,7 @@ fn sender(configuration: [u8; 16], bucket: &str) -> S3CompletionSender {
         "FIXTUREACCESS".into(),
         "fixture-secret".into(),
     )
-    .unwrap()
+    .expect("test fixture")
 }
 
 fn media_key(identities: &[[u8; 16]; 6]) -> String {
@@ -71,7 +71,7 @@ pub async fn s3_programmatic_recovery_entry_test(mode: &str) -> Result<String, J
         .locator()
         .binding()
         .storage_pin()
-        .unwrap()
+        .expect("test fixture")
         .into())
 }
 
@@ -84,7 +84,7 @@ pub async fn s3_programmatic_readback_entry_test(
     let [_, media_ids @ ..] = identities;
     let map = id(0xef);
     let plain_len = FLAC.len() as u64;
-    let mut sealer = DigestEnrollment::new(plain_len, media_ids, map).unwrap();
+    let mut sealer = DigestEnrollment::new(plain_len, media_ids, map).expect("test fixture");
     let header = sealer.header().to_bytes();
     let mut context = EnvelopeContext {
         identities,
@@ -92,10 +92,10 @@ pub async fn s3_programmatic_readback_entry_test(
         header,
     };
     let root = [11; 32];
-    let record = wrap_scheme2(&root, &context, sealer.key().expose_secret()).unwrap();
+    let record = wrap_scheme2(&root, &context, sealer.key().expose_secret()).expect("test fixture");
     let mut wire = header.to_vec();
     for chunk in FLAC.chunks(PLAIN_CHUNK_SIZE as usize) {
-        wire.extend(sealer.seal_chunk(chunk).unwrap().bytes);
+        wire.extend(sealer.seal_chunk(chunk).expect("test fixture").bytes);
     }
     let part = Sha256::digest(&wire).into();
     let plain_digest = Sha256::digest(FLAC).into();
@@ -108,9 +108,10 @@ pub async fn s3_programmatic_readback_entry_test(
     } else {
         S3Binding::VersionId(VERSION.into())
     };
-    let locator = S3Locator::new(BUCKET.into(), key, binding).unwrap();
-    let completed =
-        CompletedVersionedMedia(S3MediaMetadata::from_trusted_context(locator, &context).unwrap());
+    let locator = S3Locator::new(BUCKET.into(), key, binding).expect("test fixture");
+    let completed = CompletedVersionedMedia(
+        S3MediaMetadata::from_trusted_context(locator, &context).expect("test fixture"),
+    );
     if mode == "context" {
         context.header[0] ^= 1;
     }

@@ -42,7 +42,7 @@ pub(super) fn remember_checkpoint(now: u64, checkpoint: Option<String>) {
     CHECKPOINT.set(Some((now, checkpoint)));
 }
 
-/// The replayed sequence, its publish time and the mirror's revision (0106), which moves with
+/// The replayed sequence, its publish time and the mirror's revision (0121), which moves with
 /// every replay write, a title backfill or fill reconcile at an unchanged sequence included.
 /// `None` when the mirror has no checkpoint or the API may not read it: keys then name the
 /// build alone, as before.
@@ -60,13 +60,18 @@ pub(super) fn segment(raw: &str) -> String {
 }
 
 pub(super) async fn get<T: DeserializeOwned>(key: Option<&str>) -> Option<T> {
+    serde_json::from_str(&read_text(key?).await?).ok()
+}
+
+// Keep Cache API futures independent of the catalogue page type so all
+// readers and writers share the same Wasm code for cache I/O.
+async fn read_text(key: &str) -> Option<String> {
     // Bound first: `Cache::default()` itself needs the Workers runtime.
-    let key = key?;
     if cfg!(not(target_arch = "wasm32")) {
         return None;
     }
     let mut hit = worker::Cache::default().get(key, false).await.ok()??;
-    hit.json().await.ok()
+    hit.text().await.ok()
 }
 
 pub(super) async fn put(key: Option<&str>, ttl_secs: u32, value: &impl Serialize) {
@@ -74,9 +79,12 @@ pub(super) async fn put(key: Option<&str>, ttl_secs: u32, value: &impl Serialize
     if cfg!(not(target_arch = "wasm32")) {
         return;
     }
-    let Ok(mut response) = worker::Response::from_json(value) else {
-        return;
-    };
+    if let Ok(response) = worker::Response::from_json(value) {
+        put_response(key, ttl_secs, response).await;
+    }
+}
+
+async fn put_response(key: &str, ttl_secs: u32, mut response: worker::Response) {
     let lifetime = format!("public, max-age={ttl_secs}");
     if response
         .headers_mut()

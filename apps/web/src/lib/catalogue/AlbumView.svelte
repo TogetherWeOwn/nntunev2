@@ -1,100 +1,118 @@
 <script lang="ts">
 	import '../design/signed-in.css';
-	import { onDestroy, untrack } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { goto } from '$app/navigation';
-	import { ApiClient, ApiError } from '../api/client.js';
-	import { observeAccountSession } from '../auth-fence.js';
+	import { openedBy } from '../interactions/opened-by.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
+	import { listener, ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { shareMenuAction } from '../share/shareActions.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
-	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
-	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
+	import { artistImagePath, isMbid, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
-	import { radioAction } from './radio-actions.js';
-	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
+	import { enqueueNext, enqueueTracks, playAll, playCollection, playId, playTracks, shuffled } from './play.js';
+	import { cardId, saveIds } from './artist-view.svelte.js';
+	import { togglePublicSave } from './public-save.js';
+	import { albumSeed, radioAction, songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
-	import { albumRows, shareTrack } from './track-rows.js';
+	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
-	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail } | { kind: 'error'; reference?: string };
-	let view = $state.raw<View>({ kind: 'loading' });
-	let more = $state.raw<CatalogueAlbum[]>([]);
-	let attempt = $state(0);
-	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => { abort?.abort(); view = { kind: 'signin' }; });
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	let cards = $state.raw<CatalogueAlbum[]>([]);
+	let cardsRead: Promise<CatalogueAlbum[]> | undefined;
+	let query = $state('');
+	let sort = $state<SortId>('custom');
+	let layout = $state<'list' | 'compact'>('list');
 
+	const albumLoad = useListenerLoad(
+		() => ({ id: mbid, version: catalogueVisibility.version }),
+		async (owner, { id }, signal) => {
+			cards = [];
+			cardsRead = undefined;
+			query = '';
+			sort = 'custom';
+			const playableOnly = await catalogueVisibility.playableOnly();
+			if (signal.aborted) return undefined;
+			const detail = await readAlbum(owner, id, signal, playableOnly);
+			if (signal.aborted) return undefined;
+			const { album } = detail;
+			if (album.artist_mbid) {
+				// A pending save still needs the edition after the listener navigates away.
+				cardsRead = readArtist(owner, album.artist_mbid, AbortSignal.timeout(30_000), playableOnly).then((artist) => artist.albums, () => []);
+				void cardsRead.then((found) => { if (!signal.aborted && owner.isCurrent()) cards = found; });
+			}
+			return detail;
+		},
+		{ missingOn404: true, skip: ({ id }) => (!isMbid(id) ? 'missing' : false) }
+	);
+
+	$effect(() => {
+		void mbid;
+		void listener.revision;
+		cards = [];
+		cardsRead = undefined;
+		query = '';
+		sort = 'custom';
+	});
+
+	const view = $derived(albumLoad.view);
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const data = $derived(view.kind === 'ready' ? view.data : null);
-	const tracks = $derived(data?.tracks.filter((track) => preferences.explicit || !track.explicit) ?? []);
+	const tracks = $derived(data?.tracks.filter(preferences.allows) ?? []);
 	const open = $derived(tracks.filter((track) => track.available));
 	const rows = $derived(albumRows(tracks));
 	const trackOf = $derived(new Map(rows.map((row, index) => [row.key, tracks[index]!])));
 	const sorts = $derived(sortChoices(rows).filter((id) => id !== 'album'));
-	let query = $state('');
-	let sort = $state<SortId>('custom');
-	let layout = $state<'list' | 'compact'>('list');
 	const shown = $derived(arrangeRows(rows, { sort, query }));
 	const inAlbum = $derived(open.some((track) => playId(track) === playingId));
 	const playing = $derived(inAlbum && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
-	const startAt = (track = order[firstPlayIndex(order)]) => track && playTracks(player, order, order.indexOf(track));
 	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 	const pageId = (album: AlbumDetail['album']) => (mbid.toLowerCase() === album.mbid ? album.mbid : (album.release_mbid ?? album.mbid));
-	const laterVersion = ({ album, versions }: AlbumDetail) => versions.length > 1 && versions[0]?.release_mbid !== album.release_mbid;
-	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
-
-	$effect(() => {
-		const id = mbid;
-		void attempt;
-		void catalogueVisibility.version;
-		untrack(() => void load(id));
+	const cardFor = (id: string, from: readonly CatalogueAlbum[]) =>
+		from.find((other) => cardId(other) === id) ?? from.find((other) => other.release_mbid === id);
+	// The artist page's card for this link and this page are one library entry.
+	const savedIds = (id: string, from: readonly CatalogueAlbum[]) => {
+		const card = cardFor(id, from);
+		return card ? saveIds(card) : { id };
+	};
+	const savedId = (id: string, from: readonly CatalogueAlbum[]) => savedIds(id, from).id;
+	const more = $derived.by(() => {
+		const seen = new Set([data?.album.mbid]);
+		return cards.filter((other) => !seen.has(other.mbid) && seen.add(other.mbid)).slice(0, 12);
 	});
-
-	async function load(id: string) {
-		abort?.abort();
-		const { signal } = (abort = new AbortController());
-		view = { kind: 'loading' };
-		more = [];
-		query = '';
-		sort = 'custom';
-		try {
-			const owner = await account.capture();
-			if (!owner) return void (view = { kind: 'error' });
-			const playableOnly = await catalogueVisibility.playableOnly();
-			if (signal.aborted) return;
-			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-			const detail = await readAlbum(client, id, signal, playableOnly);
-			if (signal.aborted) return;
-			view = { kind: 'ready', data: detail };
-			const { album } = detail;
-			if (album.artist_mbid) {
-				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
-					(artist) => { if (!signal.aborted) more = artist.albums.filter((other, i, all) => other.mbid !== album.mbid && all.findIndex((o) => o.mbid === other.mbid) === i).slice(0, 12); },
-					() => undefined
-				);
+	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
+	async function toggleSaveAlbum(album: AlbumDetail['album']) {
+		const id = pageId(album), release = mbid;
+		const owner = ownerOfItem(album);
+		const wasSaved = saved.has('album', savedId(id, cards));
+		const asPresser = openedBy();
+		const from = (await cardsRead) ?? cards;
+		const { title, art_url } = cardFor(id, from) ?? album;
+		await asPresser(() => void togglePublicSave({
+			owner,
+			wasSaved,
+			target: { kind: 'album', ...savedIds(id, from), title, subtitle: album.artist ?? '', artPath: art_url },
+			revalidate: async (nextOwner) => {
+				const playableOnly = await catalogueVisibility.playableOnly();
+				if (!nextOwner.isCurrent()) return null;
+				const fresh = await readAlbum(nextOwner, release, nextOwner.signal, playableOnly);
+				if (!nextOwner.isCurrent()) return null;
+				return { kind: 'album', id: pageId(fresh.album), title: fresh.album.title, subtitle: fresh.album.artist ?? '', artPath: fresh.album.art_url };
 			}
-		} catch (cause) {
-			if (signal.aborted) return;
-			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
-			else if (cause instanceof ApiError && cause.status === 404) view = { kind: 'missing' };
-			else if (cause instanceof TypeError && cause.message.startsWith('Invalid')) view = { kind: 'missing' };
-			else view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
-		}
+		}));
 	}
 </script>
 
@@ -123,30 +141,29 @@
 		<ActionRow
 			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${album.title}` : 'Nothing to play yet'}
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
-			onplay={() => (inAlbum ? void player.media.playCurrent() : void startAt())} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => { const mixed = shuffled(open); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
-			saved={saved.has('album', pageId(album))} saveLabel="Save to Your Library"
-			onsave={() => saved.toggle({ kind: 'album', id: pageId(album), title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
+			onplay={() => void playCollection(player, order.length ? order : open, inAlbum)} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => void playAll(player, shuffled(open))}
+			saved={saved.has('album', savedId(pageId(album), cards))} saveLabel="Save to Your Library"
+			onsave={() => void toggleSaveAlbum(album)}
 			menu={[
-				...(open.length ? [{ label: 'Add to queue', run: () => enqueueTracks(player, open) }] : []),
+				...(open.length ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, open) }] : []),
 				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : []),
-				...(open.length ? [radioAction(player, 'Go to album radio', [{ kind: 'album', mbid: album.mbid }], album.title)] : []),
+				...(open.length ? [radioAction(player, 'Go to album radio', [albumSeed(album)], album.title)] : []),
 				shareMenuAction({ kind: 'album', id: pageId(album), title: album.title, ...(album.artist && { subtitle: album.artist }), ...(album.art_url && { artUrl: album.art_url }) })
 			]}
 			{sorts} bind:query bind:sort bind:view={layout}
 		/>
 		{#snippet request(row: TrackRow)}
 			{@const track = trackOf.get(row.key)}
-			{#if track && (track.other_version || laterVersion(data)) && album.release_mbid}<RequestButton kind="release" mbid={album.release_mbid} title={`${track.title} on this version`} />
-			{:else if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+			{#if track}<RequestButton {...albumTrackRequest(data, track)} />{/if}
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}
 				<TrackTable onradio={songRadio(player)}
 					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
-					onplay={(row) => void startAt(trackOf.get(row.key))}
-					onplaynext={(row) => enqueueNext(player, [trackOf.get(row.key)!])}
-					onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
+					onplay={(row) => void playTracks(player, order, trackOf.get(row.key), row.id)}
+					onplaynext={(row) => void enqueueNext(player, [trackOf.get(row.key)!])}
+					onqueue={(row) => void enqueueTracks(player, [trackOf.get(row.key)!])}
 					onshare={(row) => shareTrack(trackOf.get(row.key))}
 				/>
 			{:else}
@@ -170,7 +187,7 @@
 		{#if more.length}
 			<Shelf title={`More by ${album.artist}`} href={`/artist/${album.artist_mbid}/discography`}>
 				{#each more as other (other.mbid)}
-					<MediaCard title={other.title} lines={[[other.year, other.type].filter(Boolean).join(' · ')]} art={artAt(other.art_url, 250)} href={`/album/${other.mbid}`} />
+					<MediaCard title={other.title} lines={[[other.year, other.type].filter(Boolean).join(' · ')]} art={artAt(other.art_url, 250)} href={`/album/${cardId(other)}`} />
 				{/each}
 			</Shelf>
 		{/if}
@@ -182,7 +199,7 @@
 		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
 			{#if view.kind === 'signin'}
 				<h1>Sign in to see this album</h1>
-				<p>Albums are for members. <a href="/login">Sign in</a> and we will bring you back.</p>
+				<p>Albums are for members. <SignInPrompt /></p>
 			{:else if view.kind === 'missing'}
 				<h1>We couldn’t find that album</h1>
 				<p>It may have moved, or the link is out of date. <a href="/home">Back to home</a></p>
@@ -190,7 +207,7 @@
 				<h1>This album didn’t load</h1>
 				<p>Something went wrong on our side.</p>
 				{#if view.reference}<p><ErrorReference reference={view.reference} /></p>{/if}
-				<button type="button" onclick={() => attempt++}>Try again</button>
+				<button type="button" onclick={albumLoad.retry}>Try again</button>
 			{/if}
 		</section>
 	{/if}

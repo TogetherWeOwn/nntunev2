@@ -8,24 +8,13 @@ use tokio_postgres::{types::Type, Client, Transaction};
 
 use super::import::Decoded;
 use super::import_store::{decoded_at, Scope};
+use super::published::PUBLISHED_TRACKS;
 use super::settle::plays_listing;
-use super::{Entry, Mirror, Playing, Released, Target, TargetKind, VerifiedFile};
+use super::{Entry, Mirror, Released, Target, TargetKind, VerifiedFile};
 use crate::{
     ingest_session_caller::{PreparedUpload, UploadError},
     storage_digest_read::uuid_text,
 };
-
-const PUBLISHED: &str = "FROM public.ingest_jobs j
-     JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
-     JOIN public.tracks t ON t.id = s.track_id
-     JOIN public.storage_validated_digest_winners w USING (object_id)
-     JOIN public.storage_validated_digest_references r
-       ON (r.environment_id, r.library_id, r.reference_id, r.object_id) =
-          (w.environment_id, w.library_id, s.track_id, w.object_id)
-     WHERE j.user_id = $1 AND j.status = 'done'
-       AND (w.environment_id, w.library_id) = ($2::text::uuid, $3::text::uuid)
-       AND w.retain_until > clock_timestamp()
-       AND NOT w.quarantined AND w.deleting_at IS NULL AND w.delete_until <= clock_timestamp()";
 
 /// Recheck the whole edition inside the visibility transaction. A ticket can
 /// predate the current job. Verify its actual track and object against every
@@ -101,7 +90,7 @@ async fn positions(
     let rows = tx
         .query_typed(
             &format!(
-                "SELECT t.medium_no::integer, t.track_no::integer, t.mbid::text {PUBLISHED}
+                "SELECT t.medium_no::integer, t.track_no::integer, t.mbid::text {PUBLISHED_TRACKS}
             AND j.id = ANY($4::text[]) AND t.release_id = $5::text::uuid AND s.accepted_seq > 0
             AND (SELECT bool_and(i.recording_id IS NOT NULL AND i.recording_id = t.mbid
                     AND (i.decoded_sha256, i.sample_rate, i.bits_per_sample, i.channel_count,
@@ -142,53 +131,17 @@ async fn positions(
     Ok(Some(held))
 }
 
-/// The releases where a released track of the owner's plays one of
-/// `targets`, a release or a recording, newest publication first and at most
-/// `limit`, each with every released track of the owner's there when they
-/// all hold [`positions`]. A release where any does not is left out.
-pub(crate) async fn playing(
+/// The recording each released track of the owner's on `release` plays,
+/// by position, when they all hold [`positions`].
+pub(crate) async fn played(
     tx: &Transaction<'_>,
     scope: Scope<'_>,
-    targets: &[Target],
-    limit: usize,
-) -> Result<Vec<Playing>, ()> {
-    let mbids: Vec<String> = (targets.iter())
-        .map(|t| t.mbid.to_ascii_lowercase())
-        .filter(|mbid| crate::meter_sink::is_uuid_shaped(mbid))
-        .collect();
-    if mbids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let limit = i64::try_from(limit).map_err(drop)?;
-    let rows = tx
-        .query_typed(
-            &format!(
-                "SELECT t.release_id::text, array_agg(DISTINCT j.id) {PUBLISHED}
-               AND s.accepted_seq > 0 AND t.release_id IN (SELECT t.release_id {PUBLISHED}
-                 AND s.accepted_seq > 0 AND (t.release_id = ANY($4::text[]::uuid[])
-                   OR t.mbid = ANY($4::text[]::uuid[])))
-             GROUP BY t.release_id ORDER BY max(s.accepted_seq) DESC, t.release_id LIMIT $5"
-            ),
-            &[
-                (&scope.owner, Type::TEXT),
-                (&scope.environment, Type::TEXT),
-                (&scope.library, Type::TEXT),
-                (&mbids, Type::TEXT_ARRAY),
-                (&limit, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(drop)?;
-    let mut playing = Vec::new();
-    for row in rows {
-        let release: String = row.try_get(0).map_err(drop)?;
-        let tickets: Vec<String> = row.try_get(1).map_err(drop)?;
-        let tickets: Vec<&str> = tickets.iter().map(String::as_str).collect();
-        if let Some(positions) = positions(tx, scope, &release, &tickets).await? {
-            playing.push(Playing { release, positions });
-        }
-    }
-    Ok(playing)
+    release: &str,
+) -> Result<Option<BTreeMap<(u32, u32), String>>, ()> {
+    let mine = (scope.owner, scope.environment, scope.library);
+    let tickets = super::published::tickets(tx, mine, release).await?;
+    let tickets: Vec<&str> = tickets.iter().map(String::as_str).collect();
+    positions(tx, scope, release, &tickets).await
 }
 
 pub(crate) async fn published(
@@ -201,7 +154,7 @@ pub(crate) async fn published(
     let (environment, library) = (uuid_text(environment), uuid_text(library));
     writer
         .query_typed_opt(
-            &format!("SELECT 1 {PUBLISHED} AND j.id = $4"),
+            &format!("SELECT 1 {PUBLISHED_TRACKS} AND j.id = $4"),
             &[
                 (&owner, Type::TEXT),
                 (&environment, Type::TEXT),
@@ -231,7 +184,7 @@ pub(crate) async fn audio(
                         d.channel_mask, d.sample_count
                  FROM public.request_fulfilment_decoded d
                  WHERE d.retired_at IS NULL
-                   AND d.object_id = (SELECT w.object_id {PUBLISHED} AND j.id = $4 LIMIT 1)"
+                   AND d.object_id = (SELECT w.object_id {PUBLISHED_TRACKS} AND j.id = $4 LIMIT 1)"
             ),
             &[
                 (&owner, Type::TEXT),
@@ -255,7 +208,7 @@ pub(crate) async fn serving(
     let row = writer
         .query_typed_opt(
             &format!(
-                "SELECT j.id {PUBLISHED}
+                "SELECT j.id {PUBLISHED_TRACKS}
                    AND (t.release_id, t.medium_no, t.track_no, t.mbid)
                      = ($4::text::uuid, $5, $6, $7::text::uuid)
                  ORDER BY j.id LIMIT 1"

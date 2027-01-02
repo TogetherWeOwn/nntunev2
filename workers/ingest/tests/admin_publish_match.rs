@@ -46,7 +46,7 @@ fn decide(
     count: usize,
     rows: Value,
 ) -> Result<PublishMatch, NeedsReview> {
-    let release = select(ALBUM, vec![hit(RELEASE, ALBUM, 1.0)]).unwrap();
+    let release = select(ALBUM, vec![hit(RELEASE, ALBUM, 1.0)]).expect("test fixture");
     let files: Vec<_> = files
         .iter()
         .map(|&(disc, track)| Numbers {

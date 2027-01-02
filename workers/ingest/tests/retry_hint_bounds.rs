@@ -8,7 +8,7 @@ use nntune_ingest::retry::{
 };
 
 fn msg_at(attempt: u32) -> QueueMsg {
-    let mut msg = build_upload_dispatch("hint_bounds_user", SMALL_NZB).unwrap();
+    let mut msg = build_upload_dispatch("hint_bounds_user", SMALL_NZB).expect("test fixture");
     msg.attempt = attempt;
     msg
 }
@@ -25,7 +25,7 @@ fn retry_delay_for_hint(attempt: u32, hint: u32) -> u32 {
     let msg = msg_at(attempt);
     let mut cp = checkpoint_for(&msg);
     let err = JobError::transient_after(ERR_PROBE_FAILED, "pool busy", hint);
-    match decide_checkpoint(&msg, &mut cp, Err(err)).unwrap() {
+    match decide_checkpoint(&msg, &mut cp, Err(err)).expect("test fixture") {
         Disposition::Retry { delay_secs } => delay_secs,
         d => panic!("attempt {attempt} hint {hint} must retry, got {d:?}"),
     }

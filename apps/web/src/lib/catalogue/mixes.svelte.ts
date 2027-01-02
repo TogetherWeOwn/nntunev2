@@ -1,68 +1,57 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { onMount, untrack } from 'svelte';
-import { ApiClient, ApiError } from '../api/client.js';
-import { observeAccountSession } from '../auth-fence.js';
+import { untrack } from 'svelte';
+import { ApiError } from '../api/client.js';
+import { defineListenerStore, listener, probeSignedOut, type ListenerOwner } from '../listener/index.svelte.js';
 import { saved } from '../library/saved.svelte.js';
 import { isMbid } from './client.js';
-import { getMixes, type Mixes } from './mixes-client.js';
+import { getMixes, type OwnedMixes } from './mixes-client.js';
 
 type MixesState =
 	| { kind: 'idle' | 'loading' | 'signin' }
-	| { kind: 'ready'; data: Mixes }
+	| { kind: 'ready'; data: OwnedMixes }
 	| { kind: 'error'; reference?: string };
 
 const FRESH_MS = 60_000;
+const follow = () => saved.list('artist').map((item) => item.id).filter(isMbid).sort();
 
-function createMixesStore() {
+interface OwnerMixesStore {
+	readonly state: MixesState;
+	load(retry?: boolean): Promise<void>;
+}
+
+function createOwnerMixes(owner: ListenerOwner): OwnerMixesStore {
 	let state = $state.raw<MixesState>({ kind: 'idle' });
 	let readKey = '';
 	let readAt = 0;
 	let pendingKey = '';
 	let pending: Promise<void> | undefined;
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => {
-		abort?.abort();
-		pending = undefined;
-		readAt = 0;
-		state = { kind: 'idle' };
-	});
 
-	const follow = () => saved.list('artist').map((item) => item.id).filter(isMbid).sort();
-
-	async function withoutOwner(signal: AbortSignal): Promise<MixesState> {
-		try {
-			await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }).getMemberSettings(signal);
-			return { kind: 'error' };
-		} catch (cause) {
-			if (!(cause instanceof ApiError)) return { kind: 'error' };
-			return cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause.requestId };
-		}
-	}
+	owner.onRetire(() => { abort?.abort(); });
 
 	async function read(key: string, ids: string[]) {
 		const { signal } = (abort = new AbortController());
 		try {
-			const owner = await account.capture();
-			if (!owner) return void (state = await withoutOwner(signal));
-			const data = await getMixes(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), ids, signal);
+			const data = await getMixes(owner, ids, signal);
 			if (signal.aborted) return;
+			if (!owner.ensureCurrent()) return;
 			readKey = key;
 			readAt = Date.now();
 			state = { kind: 'ready', data };
 		} catch (cause) {
 			if (signal.aborted) return;
-			state = cause instanceof ApiError && cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			if (!owner.ensureCurrent()) return;
+			state = cause instanceof ApiError && cause.status === 401
+				? { kind: 'signin' }
+				: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			if (abort?.signal === signal) pending = undefined;
 		}
 	}
 
 	return {
-		get state() {
-			return state;
-		},
+		get state() { return state; },
 		load(retry = false): Promise<void> {
-			account.prepare();
+			if (!owner.ensureCurrent()) return Promise.resolve();
 			saved.sync();
 			const ids = follow();
 			const key = ids.join(',');
@@ -76,11 +65,51 @@ function createMixesStore() {
 	};
 }
 
-export const mixes = createMixesStore();
+const emptyMixes = (): OwnerMixesStore => ({
+	state: { kind: 'idle' },
+	load: async () => {}
+});
+
+const mixesStore = defineListenerStore(createOwnerMixes, emptyMixes);
+
+function createMixesFacade() {
+	let noOwnerState = $state.raw<MixesState>({ kind: 'idle' });
+	let acquireAbort: AbortController | undefined;
+
+	listener.onSwitch((reason) => {
+		if (reason === 'expired') return;
+		acquireAbort?.abort();
+		noOwnerState = { kind: 'idle' };
+	});
+
+	return {
+		get state(): MixesState {
+			return listener.current ? mixesStore.forOwner(listener.current).state : noOwnerState;
+		},
+		async load(retry = false): Promise<void> {
+			const existing = untrack(() => listener.current);
+			if (existing?.isCurrent()) return mixesStore.forOwner(existing).load(retry);
+			acquireAbort?.abort();
+			const { signal } = (acquireAbort = new AbortController());
+			noOwnerState = { kind: 'loading' };
+			const owner = await listener.acquire(signal);
+			if (signal.aborted) return;
+			if (!owner) {
+				const refused = await probeSignedOut(signal);
+				if (!signal.aborted) noOwnerState = refused;
+				return;
+			}
+			noOwnerState = { kind: 'idle' };
+			return mixesStore.forOwner(owner).load(retry);
+		}
+	};
+}
+
+export const mixes = createMixesFacade();
 
 export function loadMixesWhileMounted() {
-	onMount(() => void mixes.load());
 	$effect(() => {
-		if (mixes.state.kind === 'idle') untrack(() => void mixes.load());
+		void listener.revision;
+		untrack(() => void mixes.load());
 	});
 }

@@ -22,6 +22,7 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 			await snapshot('library');
 			await snapshot('player', page.getByTestId('player-bar'));
 			await navigation.getByRole('link', { name: 'Home', exact: true }).click();
+			await expect(page.getByRole('link', { name: 'Catalogue fixture album', exact: true })).toBeVisible();
 			await snapshot('home');
 			await page.getByTestId('mini-player').getByRole('link').click();
 			const favorite = page.getByRole('button', { name: 'Favorite Northern Drift', exact: true });

@@ -1,6 +1,7 @@
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::billing_reconcile::PaidInvoiceRow;
+use crate::billing_reconcile::{is_terminal_status, PaidInvoiceRow};
+use crate::billing_store_classification::Accepted;
 
 fn valid_history_coverage(history: &PaidInvoiceRow) -> bool {
     history.covered_periods.is_empty()
@@ -33,6 +34,18 @@ pub const LOOKUP_TARGET: &str = "SELECT user_id, stripe_subscription_id, \
     FROM public.subscriptions WHERE stripe_subscription_id = $1";
 
 pub const WRITE_SUBSCRIPTION: &str = include_str!("billing_transaction_write.sql");
+
+// A renewal can advance coverage between the Stripe read and the locked upsert.
+// End only that subscription, leaving the winning invoice and its dates intact.
+pub const END_AFTER_RENEWAL: &str = "UPDATE public.subscriptions SET \
+    status = CASE WHEN status IN ('canceled', 'incomplete_expired') THEN status ELSE $3 END, \
+    grace_until = CASE WHEN status IN ('canceled', 'incomplete_expired') THEN grace_until ELSE NULL END \
+    WHERE user_id = $1 AND stripe_subscription_id = $2 AND $3 IN ('canceled', 'incomplete_expired') \
+    RETURNING 1";
+
+pub fn needs_terminal_update(accepted: &Accepted, status: &str) -> bool {
+    matches!(accepted, Accepted::PredicateStaleOwned) && is_terminal_status(status)
+}
 
 const WRITE_HISTORY: &str = crate::billing_reconcile::insert_paid_invoice_history!(
     "public.paid_invoice_history",
@@ -258,13 +271,27 @@ pub(crate) async fn reconcile_transaction<B: crate::postgres::PgBilling>(
                 })
                 .collect::<Result<Vec<_>, tokio_postgres::Error>>()
                 .map_err(|_| StoreError)?;
-            classify_write(
+            let accepted = classify_write(
                 &requested,
                 &target,
                 &returned,
                 has_slot_suppression_proof(&outcome),
             )
             .map_err(|_| StoreError)?;
+            if needs_terminal_update(&accepted, &row.status) {
+                transaction
+                    .query_typed_opt(
+                        END_AFTER_RENEWAL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&row.stripe_subscription_id, Type::TEXT),
+                            (&row.status, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?
+                    .ok_or(StoreError)?;
+            }
         }
         for history in &outcome.history {
             let (starts, ends) = history.coverage_bounds();

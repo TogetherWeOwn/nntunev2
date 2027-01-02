@@ -14,7 +14,7 @@ const UPPER_ROW_MBID: &str = "123E4567-E89B-12D3-A456-426614174001";
 
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut cx = Context::from_waker(Waker::noop());
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     for _ in 0..100 {
         if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
             return result;
@@ -324,7 +324,7 @@ fn assert_rejected(route: Route, body: String) {
         vec![route.key()],
         "canonical cache read key"
     );
-    let parsed: Value = serde_json::from_str(&response.body).unwrap();
+    let parsed: Value = serde_json::from_str(&response.body).expect("test fixture");
     assert_eq!(parsed, expected_success(route), "fresh DTO replaces poison");
     assert_eq!(response.cache_ttl, Some(route.ttl()));
     assert_eq!(

@@ -218,7 +218,7 @@ mod tests {
     }
 
     fn ready<F: Future>(future: F) -> F::Output {
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         match future
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -327,6 +327,7 @@ mod tests {
             issued_at: now,
             expires_at: now + 900,
             used: true,
+            return_path: None,
         };
         let session = SessionRecord {
             id: "session".into(),

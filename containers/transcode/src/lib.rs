@@ -180,11 +180,11 @@ pub fn run_transcode(
         } else {
             let _ = fs::remove_file(&result_path);
             let _ = fs::remove_dir_all(dir.join("out"));
-            write_atomic(&request_path, &serde_json::to_vec(req).unwrap())?;
+            write_atomic(&request_path, &json_bytes(req)?)?;
         }
     } else {
         fs::create_dir_all(dir.join("in"))?;
-        write_atomic(&request_path, &serde_json::to_vec(req).unwrap())?;
+        write_atomic(&request_path, &json_bytes(req)?)?;
     }
 
     let staged = dir.join("in").join(&req.input_key);
@@ -195,7 +195,9 @@ pub fn run_transcode(
         return Err(ApiError::new(400, "scratch_input_mismatch"));
     }
     let input_bytes = fs::read(&staged)?;
-    if sha256_hex(&input_bytes) != canonical_sha256_hex(&req.source_sha256).unwrap() {
+    let expected_sha256 =
+        canonical_sha256_hex(&req.source_sha256).map_err(|_| ApiError::invalid())?;
+    if sha256_hex(&input_bytes) != expected_sha256 {
         return Err(ApiError::new(400, "scratch_input_mismatch"));
     }
 
@@ -227,7 +229,7 @@ pub fn run_transcode(
     if !status.success() {
         let _ = fs::remove_file(&raw_out);
         let result = untranscodable(exit_code);
-        write_atomic(&result_path, &serde_json::to_vec(&result).unwrap())?;
+        write_atomic(&result_path, &json_bytes(&result)?)?;
         return Ok(result);
     }
     let raw_len = fs::metadata(&raw_out)
@@ -236,7 +238,7 @@ pub fn run_transcode(
     if raw_len == 0 || raw_len > MAX_ARTIFACT_BYTES {
         let _ = fs::remove_file(&raw_out);
         let result = untranscodable(exit_code);
-        write_atomic(&result_path, &serde_json::to_vec(&result).unwrap())?;
+        write_atomic(&result_path, &json_bytes(&result)?)?;
         return Ok(result);
     }
     let raw = fs::read(&raw_out)?;
@@ -245,7 +247,7 @@ pub fn run_transcode(
         Ok(artifact) => artifact,
         Err(_) => {
             let result = untranscodable(exit_code);
-            write_atomic(&result_path, &serde_json::to_vec(&result).unwrap())?;
+            write_atomic(&result_path, &json_bytes(&result)?)?;
             return Ok(result);
         }
     };
@@ -260,12 +262,20 @@ pub fn run_transcode(
         artifact_sha256: Some(artifact_sha256),
         byte_size: Some(byte_size),
     };
-    write_atomic(&result_path, &serde_json::to_vec(&result).unwrap())?;
-    eprintln!(
+    write_atomic(&result_path, &json_bytes(&result)?)?;
+    let _ = writeln!(
+        io::stderr(),
         "transcode job={} status={:?} input_bytes={} artifact_bytes={}",
-        req.job_id, result.status, input_len, byte_size
+        req.job_id,
+        result.status,
+        input_len,
+        byte_size
     );
     Ok(result)
+}
+
+fn json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec(value).map_err(|_| ApiError::new(500, "transcode_unavailable"))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
@@ -556,7 +566,8 @@ fn respond_json(stream: &mut impl Write, status: u16, body: &[u8]) -> io::Result
 }
 
 fn respond_error(stream: &mut impl Write, err: &ApiError) -> io::Result<()> {
-    let body = serde_json::to_vec(&serde_json::json!({"error": err.code})).unwrap();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"error": err.code})).map_err(io::Error::other)?;
     respond_json(stream, err.status, &body)
 }
 
@@ -617,7 +628,7 @@ fn handle(stream: &mut TcpStream, config: &ServerConfig, gate: &RwLock<()>) {
                     serde_json::from_slice(&body).map_err(|_| ApiError::invalid())?;
                 let _guard = gate.write().unwrap_or_else(|e| e.into_inner());
                 let result = run_transcode(config, &job_req)?;
-                respond_json(stream, 200, &serde_json::to_vec(&result).unwrap())?;
+                respond_json(stream, 200, &json_bytes(&result)?)?;
             }
             ("POST", "/cleanup") => {
                 let body = read_json_body(stream, &req)?;
@@ -666,8 +677,7 @@ fn handle(stream: &mut TcpStream, config: &ServerConfig, gate: &RwLock<()>) {
                         req.content_length,
                     )?
                 };
-                let body =
-                    serde_json::to_vec(&serde_json::json!({"key": key, "size": size})).unwrap();
+                let body = json_bytes(&serde_json::json!({"key": key, "size": size}))?;
                 respond_json(stream, 201, &body)?;
             }
             ("GET", path) => {

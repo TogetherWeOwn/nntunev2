@@ -1,20 +1,19 @@
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '../api/client.js';
 	import { artistImagePath, readTrack } from '../catalogue/client.js';
+	import { listener } from '../listener/index.svelte.js';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { menuAt, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
-	import { hiddenMenuActions, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
+	import { isQueueTrackBlocked, queueTrackMenuActions } from '../settings/hidden.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import { openCredits } from '../catalogue/openCredits.js';
 	import Artwork from './Artwork.svelte';
 	import CurrentTrackFavorite from './CurrentTrackFavorite.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
-	import { nextTrack, type QueueState } from './queue.js';
+	import { nextTrack, recordingOf, type QueueState } from './queue.js';
 
 	const player = getAppPlayer();
 	const { queue } = player;
@@ -22,27 +21,31 @@
 	let root = $state<HTMLElement>();
 	let menu = $state.raw<MenuRequest | null>(null);
 	const track = $derived(player.selection.track);
-	const trackId = $derived(track?.id);
+	const recording = $derived(track && recordingOf(track));
 	const queuedArtist = $derived(track?.artistMbid);
 	const artist = $derived(track ? displayArtist(track) : null);
 	const nextQueued = (state: QueueState) => { const after = nextTrack(state, isQueueTrackBlocked); return after === state ? undefined : after.tracks[after.currentIndex]; };
 	const next = $derived(nextQueued($queue));
 
-	let found = $state.raw<{ trackId: string; artistMbid: string | null }>();
+	let found = $state.raw<{ recording: string; artistMbid: string | null }>();
 	$effect(() => {
-		const id = trackId;
+		const id = recording;
+		void listener.revision;
 		if (!id || queuedArtist) return;
 		const request = new AbortController();
-		readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, request.signal).then(
-			(row) => { if (!request.signal.aborted) found = { trackId: id, artistMbid: row?.artist_mbid ?? null }; },
-			() => {}
-		);
+		void listener.acquire(request.signal).then((owner) => {
+			if (!owner || request.signal.aborted) return;
+			return readTrack(owner, id, request.signal).then(
+				(row) => { if (!request.signal.aborted && owner.isCurrent()) found = { recording: id, artistMbid: row?.artist_mbid ?? null }; },
+				() => {}
+			);
+		});
 		return () => request.abort();
 	});
-	const artistMbid = $derived(queuedArtist ?? (found?.trackId === trackId ? found?.artistMbid : null));
+	const artistMbid = $derived(queuedArtist ?? (found?.recording === recording ? found?.artistMbid : null));
 
 	const songs = $derived(recordingIds([track ?? undefined]));
-	const hideActions = $derived(track ? hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: displayTitle(track), artist: track.artistName ?? artist, artistMbid }) : []);
+	const hideActions = $derived(track ? queueTrackMenuActions(track, { title: displayTitle(track), artist: track.artistName ?? artist, artistMbid }) : []);
 
 	function dismiss(toggle: string): void {
 		shellQueue.nowPlaying = false;

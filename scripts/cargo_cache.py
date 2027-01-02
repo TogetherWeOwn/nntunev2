@@ -631,7 +631,7 @@ def is_non_file_reference(path):
 
 
 CARGO_TARGET_TOP_LEVEL = frozenset(
-    {'debug', 'release', 'doc', 'package', 'tmp',
+    {'debug', 'release', 'doc', 'package', 'tmp', 'build-dir',
      '.rustc_info.json', '.cargo-lock', 'CACHEDIR.TAG'})
 PROTECTED_SUFFIXES = frozenset(
     {'.rs', '.md', '.markdown', '.toml', '.bak', '.orig', '.rej', '.pem', '.key'})
@@ -1210,7 +1210,7 @@ def retention_audit(worktrees, inventory, proc_root='/proc', now=None, max_age=6
         tracked = subprocess.run(['git', '-C', str(workspace), 'ls-files', '-z', '--', 'target'],
                                  capture_output=True, check=True, env=git_env)
         ignored = subprocess.run(['git', '-C', str(workspace), 'check-ignore', '-q', 'target'],
-                                 env=git_env)
+                                 env=git_env, check=False)
         if tracked.stdout or ignored.returncode != 0:
             result['reason'] = 'tracked or not ignored'
             continue

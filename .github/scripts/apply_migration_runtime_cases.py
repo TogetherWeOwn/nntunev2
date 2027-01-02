@@ -2,7 +2,6 @@
 import contextlib
 import hashlib
 import io
-import json
 import os
 import pathlib
 import subprocess
@@ -50,12 +49,12 @@ MIRROR_FILES = [
     ("0097_mb_release_label_by_label.sql", "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"),
     ("0100_mb_credit_and_year_indexes.sql", "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"),
     ("0105_mb_track_title.sql", "b41047c9923ba823263067c4f6565982c273ecd392e4ce71e0b772721df7f523"),
-    ("0111_mb_release_disambiguation.sql", "31ac5155270dcb540f4d18629345485f05f4dc8c7cd256fb3d633dea45f82283"),
-    ("0112_mb_release_group_title_prefix.sql", "a547212900104feefc58777d10ca54348c47f5d1e344f7d6a78a9766c16b6c05"),
-    ("0113_mb_artist_title_indexes.sql", "7d338d0428ccd0cc7dcf34d2be67cc9fcddc20827ceb200c827dbde43b05c55b"),
-    ("0114_mb_search_album_pair.sql", "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"),
-    ("0118_mb_title_confirmation.sql", "2ad668085b4d65c8c0a2781858be2ac54633b28a45f0f53ec79f3996b2082e84"),
-    ("0119_mb_search_edition.sql", "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"),
+    ("0114_mb_release_disambiguation.sql", "31ac5155270dcb540f4d18629345485f05f4dc8c7cd256fb3d633dea45f82283"),
+    ("0115_mb_release_group_title_prefix.sql", "a547212900104feefc58777d10ca54348c47f5d1e344f7d6a78a9766c16b6c05"),
+    ("0116_mb_artist_title_indexes.sql", "7d338d0428ccd0cc7dcf34d2be67cc9fcddc20827ceb200c827dbde43b05c55b"),
+    ("0117_mb_search_album_pair.sql", "607d3ec8545f674304dcde8f9fad7772b7d58330dbbee6a4106b3b220638a0b0"),
+    ("0121_mb_title_confirmation.sql", "2ad668085b4d65c8c0a2781858be2ac54633b28a45f0f53ec79f3996b2082e84"),
+    ("0122_mb_search_edition.sql", "944a76d75759a5911350718b546d904590d0492c86df554781e8be32904531ea"),
 ]
 
 ADVISORY_KEY = 7271901
@@ -876,10 +875,18 @@ def case_history_from_another_line(env):
     log("history-from-another-line-stops-the-write")
 
 
+def app_schema_pins():
+    import migration_history
+    import staging_app_schema
+
+    pins = pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS)
+    return migration_history.decode_json(pins.read_text())
+
+
 def case_app_schema_pins(env):
     import staging_app_schema
 
-    pinned = json.loads((pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS)).read_text())
+    pinned = app_schema_pins()
     with fresh_database(env, "nntune_rt_app_pins") as (_penv, url):
         made = staging_app_schema.generate(REAL_MANIFEST, _am().connection_env(url), "nntune_rt_app_pins")
     assert made == pinned, ("staging_app_schema.json is not a clean install's schema; regenerate it with "
@@ -898,7 +905,7 @@ def case_staging_write_rechecks(env):
     expected = load_expected(REAL_MANIFEST)
     files = [file for file, _sha, _aliases in expected]
     position = {file: index for index, file in enumerate(files)}
-    pins = json.loads(pathlib.Path(staging_app_schema.__file__).with_name(staging_app_schema.PINS).read_text())
+    pins = app_schema_pins()
     database, key = "nntune_rt_staging", _am().ADVISORY_LOCK_KEY
     waiters = ("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 "
                f"AND objid = {key} AND objsubid = 1 AND NOT granted;")

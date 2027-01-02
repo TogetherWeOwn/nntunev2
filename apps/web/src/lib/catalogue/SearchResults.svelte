@@ -4,25 +4,26 @@
 
 <script lang="ts">
 	import { artAt } from '../library/art.js';
-	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { artistImagePath, type SearchResults } from './client.js';
 	import MediaCard from './MediaCard.svelte';
 	import Shelf from './Shelf.svelte';
 	import TopResult from './TopResult.svelte';
 	import RequestButton from './RequestButton.svelte';
-	import { playId } from './play.js';
+	import { playId, type OwnedTrack } from './play.js';
 	import { catalogueRow } from './track-rows.js';
-	import { songRadio } from './radio-actions.js';
+	import type { Owned } from '../listener/ownership.js';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
+	import type { TrackRow } from '../ui/track-table.js';
+	import type { PickedId } from './ids.js';
+	import type { CatalogueAlbum } from './client.js';
 
-	let { results, lyrics = [], playlists = [], tab, tabHref, playingId, playing = false, onplay }: {
-		results: SearchResults; lyrics?: readonly CatalogueTrack[]; playlists?: readonly PlaylistSummary[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
-		onplay: (tracks: readonly CatalogueTrack[], index: number) => void;
+	let { results, lyrics = [], playlists = [], tab, tabHref, playingId, playing = false, onplay, onradio }: {
+		results: SearchResults<OwnedTrack>; lyrics?: readonly OwnedTrack[]; playlists?: readonly PlaylistSummary[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
+		onplay: (tracks: readonly OwnedTrack[], chosen: OwnedTrack | undefined, picked: PickedId) => void;
+		onradio: (row: Owned<TrackRow>) => void;
 	} = $props();
 
-	const player = getAppPlayer();
 	const { artists, albums, tracks } = $derived(results);
 	const query = $derived(results.query.toLowerCase());
 	const top = $derived(
@@ -32,16 +33,19 @@
 	const albumLines = (album: CatalogueAlbum) => [[album.year, album.artist].filter(Boolean).join(' · ')];
 </script>
 
+{#snippet requestSong(row: TrackRow)}
+	{#if row.recordingMbid}<RequestButton kind="recording" mbid={row.recordingMbid} release={row.releaseMbid} place={row.place} title={row.title} />{/if}
+{/snippet}
 {#snippet songTable()}
-	<TrackTable onradio={songRadio(player)} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
-		onplay={(row) => onplay(songs, songs.findIndex((track) => playId(track) === row.id))}>
-		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+	<TrackTable searchResults {onradio} rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
+		onplay={(row) => onplay(songs, songs.find((track) => playId(track) === row.id), row.id)}>
+		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet lyricsTable()}
-	<TrackTable onradio={songRadio(player)} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
-		onplay={(row) => onplay(lyrics, lyrics.findIndex((track) => playId(track) === row.id))}>
-		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+	<TrackTable searchResults {onradio} rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
+		onplay={(row) => onplay(lyrics, lyrics.find((track) => playId(track) === row.id), row.id)}>
+		{#snippet request(row)}{@render requestSong(row)}{/snippet}
 	</TrackTable>
 {/snippet}
 {#snippet playlistCards()}

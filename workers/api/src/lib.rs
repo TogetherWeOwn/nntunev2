@@ -28,6 +28,7 @@ pub mod catalogue;
 pub mod catalogue_artist_extras;
 #[cfg(not(feature = "browser-playback-worker"))]
 pub mod catalogue_charts;
+mod catalogue_compact;
 pub mod catalogue_credit;
 pub mod catalogue_detail;
 pub mod catalogue_extras;
@@ -79,7 +80,6 @@ pub mod lyrics_search;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
 mod lyrics_store;
 mod magic_redemption;
-#[cfg(not(feature = "browser-playback-worker"))]
 pub mod member_devices;
 pub mod member_playlists;
 pub mod meter_sink;
@@ -89,6 +89,7 @@ pub mod music_source_runtime;
 pub mod native_rest;
 pub mod original_source;
 pub mod plan_limits;
+pub mod plan_streams;
 pub mod play_counts;
 pub mod play_grant;
 pub mod playback;
@@ -215,7 +216,7 @@ compile_error!("the playback Worker forwards encrypted uploads to the general AP
 pub async fn main(
     req: worker::web_sys::Request,
     env: worker::Env,
-    _ctx: worker::Context,
+    ctx: worker::Context,
 ) -> worker::Result<worker::web_sys::Response> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -232,18 +233,18 @@ pub async fn main(
         if worker_entry::use_general_api(&req, &env) {
             return worker_entry::forward_general_api(&req, &env).await;
         }
-        let response = boxed(worker_entry::dispatch(req, env.clone())).await;
+        let response = boxed(worker_entry::dispatch(req, env.clone(), &ctx)).await;
         #[cfg(not(feature = "browser-playback-worker"))]
         {
             let misses = explicit_flag::take_misses();
             if !misses.is_empty() {
-                _ctx.wait_until(worker_entry::fill_explicit(env, misses));
+                ctx.wait_until(worker_entry::fill_explicit(env, misses));
             }
         }
         response.map(Into::into)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    worker_entry::dispatch(worker::Request::from(req), env)
+    worker_entry::dispatch(worker::Request::from(req), env, &ctx)
         .await
         .map(Into::into)
 }
@@ -266,8 +267,10 @@ pub async fn billing_schedule(
 ) {
     #[cfg(feature = "encrypted-upload-caller")]
     if event.cron() == request_fulfilment::runtime::CRON {
-        if request_fulfilment::ready_check::on_the_hour(event.schedule()) {
-            request_fulfilment::ready_check::run(&env).await;
+        if request_fulfilment::ready_check::on_the_hour(event.schedule())
+            && worker_entry::dispatch_ready_check(&env).await.is_err()
+        {
+            worker::console_error!("ready check dispatch failed");
         }
         if let Err(code) = request_fulfilment::runtime::run(&env).await {
             worker::console_error!("request fulfilment cron: {}", code);
