@@ -178,14 +178,13 @@
 		if (scope && cache && status.kind === 'ready' && missing.length) untrack(() => void resolve(scope, cache, missing));
 	});
 
-	async function resolve(scope: ListenerOwner, cache: Map<string, Owned<CatalogueTrack> | null>, wanted: readonly SavedSong[]) {
-		const { signal } = abort ?? new AbortController();
+	async function resolve(scope: ListenerOwner, cache: Map<string, Owned<CatalogueTrack> | null>, wanted: readonly SavedSong[], signal = abort?.signal ?? new AbortController().signal) {
 		try {
 			await readTracks(scope, wanted, signal, cache);
 			if (signal.aborted || !scope.isCurrent()) return;
 			resolved = new Map(cache);
 		} catch {
-			if (!signal.aborted) resolved = new Map([...wanted.map((song) => [songKey(song), null] as const), ...cache]);
+			if (!signal.aborted && scope.isCurrent()) resolved = new Map([...wanted.map((song) => [songKey(song), null] as const), ...cache]);
 		}
 	}
 
@@ -200,9 +199,8 @@
 			const api = loadedOwner;
 			if (!api?.ensureCurrent()) return;
 			const songs = editions(found.playlist), cache = cacheOf(api);
-			await readTracks(api, found.playlist.track_mbids.map((mbid) => selected(mbid, songs)), signal, cache);
+			await resolve(api, cache, found.playlist.track_mbids.map((mbid) => selected(mbid, songs)), signal);
 			if (signal.aborted || !api.ensureCurrent()) return;
-			resolved = new Map(cache);
 			read = found;
 			if (!suggested.length) void recommend();
 		} catch (cause) {

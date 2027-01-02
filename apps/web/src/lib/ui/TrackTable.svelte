@@ -120,6 +120,7 @@
 	let status = $state('');
 	let dragFrom = $state<number | null>(null);
 	let dropAt = $state<number | null>(null);
+	let dragKeys: string[] = [];
 	let pointerY = 0;
 	let frame = 0;
 
@@ -159,6 +160,7 @@
 	function gripDown(event: PointerEvent, index: number) {
 		if (!event.isPrimary || event.button !== 0 || dragFrom !== null) return;
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		dragKeys = rows.map((row) => row.key);
 		dragFrom = dropAt = index;
 		pointerY = event.clientY;
 		document.documentElement.dataset.rowDragging = '';
@@ -173,11 +175,18 @@
 
 	function gripEnd(commit: boolean) {
 		const from = dragFrom, at = dropAt;
+		dragKeys = [];
 		dragFrom = dropAt = null;
 		cancelAnimationFrame(frame);
 		delete document.documentElement.dataset.rowDragging;
 		if (commit && from !== null && at !== null) move(from, at > from ? at - 1 : at, true);
 	}
+	// A background refresh can keep the grip mounted while invalidating both drag indices.
+	$effect(() => {
+		if (dragFrom === null) return;
+		if (!onmove || rows.length !== dragKeys.length || rows.some((row, i) => row.key !== dragKeys[i])) gripEnd(false);
+	});
+
 	// A grip that leaves the page gets no event, so a list that goes away mid-drag would keep scrolling the page.
 	$effect(() => () => gripEnd(false));
 
