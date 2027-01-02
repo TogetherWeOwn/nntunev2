@@ -169,10 +169,10 @@ PACKED_ONLY = frozenset(("compact", "retired"))
 COMMANDS: dict[str, tuple[bool, frozenset[str]]] = {
     "plan": (False, ROW_ONLY),
     "apply": (True, ROW_ONLY),
-    "mirror-plan": (False, ROW_ONLY),
+    "mirror-plan": (False, BEFORE_RETIRE),
     "mirror-record": (True, ROW_ONLY),
     "mirror-apply": (True, ROW_ONLY),
-    "titles-clear": (True, ROW_ONLY),
+    "titles-clear": (True, BEFORE_RETIRE),
     "compact-pause": (False, ALL_LAYOUTS),
     "compact-status": (False, ALL_LAYOUTS),
     "compact-build": (False, ROW_ONLY),
@@ -947,7 +947,7 @@ def applier_locks():
     return stack
 
 
-def mirror(mode, ref: str, proof, read, migrator: dict[str, str], epoch: str = ""):
+def mirror(mode, ref: str, proof, read, migrator: dict[str, str], epoch: str = "", *, compact_active: bool = False):
     receipt = DEPLOY / MIRROR_RECEIPT
     issued = {"nonce": os.urandom(16).hex(), "ref": ref}
     if mode != "mirror-plan":
@@ -959,6 +959,9 @@ def mirror(mode, ref: str, proof, read, migrator: dict[str, str], epoch: str = "
         # These steps write, so a later capacity report must wait for the mirror to settle again.
         (DEPLOY / QUIET).unlink(missing_ok=True)
     with applier_locks():
+        if compact_active:
+            active, original, candidate = compact_status(migrator)
+            require(active and original is not None and original == candidate, "checkpoints_differ")
         locked_mirror(mode, ref, read, migrator, issued, receipt, epoch)
 
 
@@ -1477,10 +1480,11 @@ def run(request: str):
         migrator, runtime = (connection(config, role) for role in ("migrator", "replay"))
         require(migrator["PGUSER"] != runtime["PGUSER"], "shared_database_identity")
         if COMMANDS[mode][1] != ALL_LAYOUTS:
-            require_layout(mode, mirror_layout(migrator))
-        if mode in MIRROR_MODES:
-            mirror(mode, ref, proof, read, migrator, epoch)
-            return
+            layout = mirror_layout(migrator)
+            require_layout(mode, layout)
+            if mode in MIRROR_MODES:
+                mirror(mode, ref, proof, read, migrator, epoch, compact_active=layout == "compact")
+                return
         if mode in COMPACT_MODES:
             compact(mode, ref, proof, read, migrator, runtime, config.get("api_reader"), epoch)
             return

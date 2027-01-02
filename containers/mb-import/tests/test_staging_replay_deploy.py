@@ -1704,7 +1704,8 @@ json.dump(state, open({str(db)!r}, "w"))
 
         deploy.run(f"compact-build {ref}")
         deploy.run(f"compact-activate {ref} {printed_plan(h.output)}")
-        for request in (f"compact-build {ref}", f"mirror-plan {ref}"):
+        built_plan = printed_plan(h.output)
+        for request in (f"compact-build {ref}", f"mirror-apply {ref} {built_plan}", f"mirror-record {ref} {built_plan}"):
             with self.subTest(compact_active=request):
                 with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-undo"):
                     deploy.run(request)
@@ -1722,7 +1723,7 @@ json.dump(state, open({str(db)!r}, "w"))
         deploy.run(f"compact-retire {ref} {retired_plan}")
         self.assertEqual((state["active"], state["rows"]), (True, False))
         for request in (f"plan {ref}", f"apply {ref} {'0' * 64}", f"mirror-plan {ref}",
-                        f"compact-build {ref}", f"compact-activate {ref} {retired_plan}",
+                        f"titles-clear {ref} {retired_plan}", f"compact-build {ref}", f"compact-activate {ref} {retired_plan}",
                         f"compact-undo {ref} {retired_plan}"):
             with self.subTest(retired=request):
                 with self.assertRaisesRegex(deploy.Refused, r"compact_layout_retired.*compact-resume"):
@@ -2509,6 +2510,42 @@ class MirrorPostgresTest(unittest.TestCase):
             deploy.run(f"compact-status {ref}")
             with self.assertRaisesRegex(deploy.Refused, "compact_retire_requires_dependent_migrations"):
                 deploy.run(f"compact-retire {ref} {printed_plan(output)}")
+
+            self.sql(f"""GRANT UPDATE ON public.mb_track TO {migrator};
+                UPDATE public.mb_track SET title = 'Live';
+                UPDATE mb_pruned.mb_track_pages SET titles = array_fill('Live'::text, ARRAY[cardinality(titles)]);
+                INSERT INTO mb_pruned.delta_track SELECT *, false FROM mb_pruned.mb_track LIMIT 1;""")
+            titles = """SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL),
+                EXISTS (SELECT FROM mb_pruned.mb_track_pages WHERE 'Live' = ANY(titles)),
+                EXISTS (SELECT FROM mb_pruned.delta_track WHERE title IS NOT NULL)"""
+            self.assertEqual(self.sql(titles), "t|t|t")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900, snapshot_sha256 = '{'d' * 64}'")
+            write_store(190900, "d" * 64, titled=True)
+            deploy.run(f"mirror-plan {ref}")
+            proof = printed_plan(output)
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190901")
+            for request in (f"mirror-plan {ref}", f"titles-clear {ref} {proof}"):
+                with self.assertRaisesRegex(deploy.Refused, "checkpoints_differ"):
+                    deploy.run(request)
+            self.assertEqual(self.sql(titles), "t|t|t")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900")
+            with patch.multiple(deploy, approved=Mock(return_value=True), free=Mock(return_value=1 << 40)):
+                deploy.run(f"mirror-plan {ref}")
+                proof = printed_plan(output)
+                deploy.run(f"rollback {ref}")
+                with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                    deploy.run(f"titles-clear {ref} {proof}")
+                # Force the row update to fail after the packed updates. Both must roll back.
+                self.sql("ALTER TABLE public.mb_track ADD CONSTRAINT keep_title CHECK (title IS NOT NULL) NOT VALID")
+                deploy.run(f"mirror-plan {ref}")
+                with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+                    deploy.run(f"titles-clear {ref} {printed_plan(output)}")
+                self.assertEqual(self.sql(titles), "t|t|t")
+                self.sql("ALTER TABLE public.mb_track DROP CONSTRAINT keep_title")
+                deploy.run(f"mirror-plan {ref}")
+                deploy.run(f"titles-clear {ref} {printed_plan(output)}")
+            self.assertEqual(self.sql(titles), "f|f|f")
+            self.assertEqual(self.sql(f"SELECT count(*) FROM {deploy.COMPACT_ARTIFACT}"), "0")
 
 
 if __name__ == "__main__":
