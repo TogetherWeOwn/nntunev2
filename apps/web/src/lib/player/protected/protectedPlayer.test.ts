@@ -78,7 +78,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Response | undefined | Promise<Response | undefined> = () => undefined) {
+async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Response | undefined | Promise<Response | undefined> = () => undefined, supportsResume = true) {
 	const [{ createPlayerController }, { noteProtectedPlayer }, { EngineAudio }] = await Promise.all([
 		import('../controller.svelte.js'), import('./capability.js'), import('./engineAudio.js')
 	]);
@@ -101,7 +101,7 @@ async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Res
 		if (refused) return refused;
 		const playId = body.play_id ?? `play-${++starts}`;
 		return Response.json({ ...receipt(body.session_id, body.track_id, playId),
-			...(body.client_pub && { serverPub: SERVER_PUB, protocol: engine.serverProtocol ?? body.protocol }) }, { headers: { 'x-nntune-playback-ttl': '60' } });
+			...(body.client_pub && { serverPub: SERVER_PUB, protocol: engine.serverProtocol ?? body.protocol }) }, { headers: { 'x-nntune-playback-ttl': '60', ...(supportsResume && { 'x-nntune-playback-resume': '1' }) } });
 	});
 	const notices: string[] = [];
 	const hosts: InstanceType<typeof EngineAudio>[] = [];
@@ -618,6 +618,32 @@ test('Play after Pause confirms ownership once and keeps the buffered decoder in
 	expect(playback.close).not.toHaveBeenCalled();
 	expect(playback.seek).not.toHaveBeenCalled();
 	expect(playback.play).toHaveBeenCalledTimes(2);
+	destroy();
+});
+
+test('a TTL-only API gets full protected renewal immediately on resume', async () => {
+	const { media, bodies, destroy } = await setup(true, undefined, false);
+	await media.playCurrent();
+	media.pauseCurrent();
+	await Promise.resolve();
+	await media.playCurrent();
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+	expect(bodies).toHaveLength(2);
+	expect(bodies[1]).toMatchObject({ play_id: 'play-1', protocol: ENGINE_PROTOCOL, client_pub: expect.any(String) });
+	expect(playbacks()[1]!.play).toHaveBeenCalledOnce();
+	destroy();
+});
+
+test.each([401, 403, 404, 429])('resume refusal %i never retries with a fresh key', async (status) => {
+	const { media, bodies, destroy } = await setup(true, (key) => key ? undefined : new Response(null, { status }));
+	await media.playCurrent();
+	media.pauseCurrent();
+	await Promise.resolve();
+	await media.playCurrent();
+	expect(bodies).toHaveLength(2);
+	expect(bodies[1]).not.toHaveProperty('client_pub');
+	expect(engine.opened).toHaveLength(1);
+	expect(media.audio?.paused).toBe(true);
 	destroy();
 });
 

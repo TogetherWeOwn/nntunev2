@@ -150,7 +150,7 @@ export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], 
 				});
 				// Only opening a stream key extends its lifetime. A permission check cannot.
 				const ttl = Number(reply.headers.get('x-nntune-playback-ttl'));
-				if (Number.isSafeInteger(ttl) && ttl > 0) grants.set(playback, {
+				if (reply.headers.get('x-nntune-playback-resume') === '1' && Number.isSafeInteger(ttl) && ttl > 0) grants.set(playback, {
 					protocol: loaded.protocol,
 					valid: () => Math.max(Date.now() - wall, performance.now() - monotonic) + API_REQUEST_TIMEOUT_MS < ttl * 1000
 				});

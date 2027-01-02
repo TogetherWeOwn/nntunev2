@@ -2678,6 +2678,8 @@ where
     }
 }
 
+pub(crate) const PLAYBACK_TTL_HEADER: &str = "x-nntune-playback-ttl";
+pub(crate) const PLAYBACK_RESUME_HEADER: &str = "x-nntune-playback-resume";
 pub(crate) const SESSION_BINDING_HEADER: &str = "x-nntune-session-binding";
 
 pub(crate) const SESSION_BINDING_PREFIX: &[u8] = b"nntune:likes-import:session-binding:v1\0";
@@ -9025,6 +9027,7 @@ where
     if let Some(challenge) = challenge {
         reply["turnstile"] = challenge;
     }
+    let protected_open = server_pub.is_some();
     if let Some(server_pub) = server_pub {
         reply["serverPub"] = server_pub.into();
         reply["protocol"] = protocol.into();
@@ -9034,9 +9037,14 @@ where
         .extra_headers
         .push(("cache-control".into(), "private, no-store".into()));
     response.extra_headers.push((
-        "x-nntune-playback-ttl".into(),
+        PLAYBACK_TTL_HEADER.into(),
         receipt.grant.exp_unix.saturating_sub(ctx.now).to_string(),
     ));
+    if protected_open {
+        response
+            .extra_headers
+            .push((PLAYBACK_RESUME_HEADER.into(), "1".into()));
+    }
     response
 }
 

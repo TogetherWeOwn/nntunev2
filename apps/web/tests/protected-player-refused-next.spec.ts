@@ -101,7 +101,7 @@ test('a refused protected Next silences playback and leaves Play available for t
 		if (input.client_pub) grants.push(track.id);
 		else resumes += 1;
 		activePlayId = input.play_id ?? `protected_browser_${String(grants.length).padStart(22, 'a')}`;
-		return route.fulfill({ headers: { 'x-nntune-playback-ttl': '60' }, json: {
+		return route.fulfill({ headers: { 'x-nntune-playback-ttl': '60', 'x-nntune-playback-resume': '1' }, json: {
 			trackId: track.id, playbackSessionId: input.session_id, sessionBinding: binding,
 			playId: activePlayId, durationMs: track.duration_ms, ...(input.client_pub && { protocol, serverPub })
 		} });

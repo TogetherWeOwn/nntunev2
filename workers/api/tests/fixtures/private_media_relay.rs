@@ -782,6 +782,7 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
     h.store.protected_open_reply.replace(Some(server.clone()));
     let response = issue(&h, protected.clone());
     assert_eq!(response.status, 200);
+    assert!(response.extra_headers.contains(&("x-nntune-playback-resume".into(), "1".into())));
     let reply: Value = serde_json::from_str(&response.body).unwrap();
     assert_eq!(
         reply,
