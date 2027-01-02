@@ -471,16 +471,22 @@ export function createMediaController(
 		};
 	}
 
+	function playingFrom(base: QueueState): boolean {
+		const transport = selection?.prepare && transportTarget();
+		return !!transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
+			transport.matches(() => queue.snapshot === base);
+	}
+
 	function nextFromQueue(origin: 'button' | 'system' = 'button'): void {
 		const base = queue.snapshot;
 		if (!selection || base.currentIndex < 0 || base.currentIndex >= base.tracks.length - 1) return;
+		// A step ignored during a grant must not take the turn of a waiting Play.
+		if (grantBusy() && playingFrom(base)) return;
 		const waiting = selection.waitForHidden?.();
 		if (waiting) {
 			const latest = claimPlay(false);
-			void waiting.then((known) => {
-				if (!latest() || queue.snapshot !== base) return;
-				if (known) advanceFromQueue(origin);
-				else selection.announce('We couldn’t check your hidden songs. Try Next again.', true);
+			void waiting.then((sameListener) => {
+				if (sameListener && latest() && queue.snapshot === base) advanceFromQueue(origin);
 			});
 			return;
 		}
@@ -493,9 +499,7 @@ export function createMediaController(
 		const base = queue.snapshot;
 		const next = nextTrack(base, skip);
 		if (next === base) return;
-		const transport = selection.prepare && transportTarget();
-		if (transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
-			transport.matches(() => queue.snapshot === base)) {
+		if (playingFrom(base)) {
 			if (grantBusy()) return;
 			const target = currentTrack(next);
 			const source = target && queue.sourceForQueuedPlay(target.id);

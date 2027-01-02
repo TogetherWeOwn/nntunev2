@@ -52,7 +52,7 @@
 	}
 
 	const controller = createPlayerController(createQueue([]), {
-		flush: tick, waitForHidden: () => hidden.loaded ? undefined : hidden.known(HIDDEN_WAIT_MS)
+		flush: tick, waitForHidden: () => hidden.waitForNext(HIDDEN_WAIT_MS)
 	}, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
 	let miniPlayerOpen = $state(false);
 	const tools: PlayerTools = {

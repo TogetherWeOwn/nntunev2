@@ -142,6 +142,13 @@ function createHidden() {
 		},
 		load,
 		known,
+		/** Next can use the preferences already here after a failure or timeout, but never cross listeners. */
+		waitForNext(ms: number) {
+			account.prepare();
+			if (loaded) return;
+			const run = epoch;
+			return known(ms).then(() => !account.prepare() && run === epoch);
+		},
 		isTrackHidden: (target: HideTarget) => has(tracks, target.recordingMbid),
 		isArtistHidden: (target: HideTarget) => has(artists, target.artistMbid),
 		isBlocked: (target: HideTarget) => has(tracks, target.recordingMbid) || has(artists, target.artistMbid),

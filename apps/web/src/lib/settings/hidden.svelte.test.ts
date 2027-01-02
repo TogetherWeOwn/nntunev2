@@ -160,3 +160,20 @@ it('skips a song whose artist nobody has named yet only while an artist is hidde
 	await hidden.hideTrack(SONG, song.title, song.artist);
 	expect(isQueueTrackBlocked(song)).toBe(true);
 });
+
+it('lets Next proceed after a failed lookup or timeout without marking the list loaded', async () => {
+	const hidden = await store();
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 })).mockReturnValue(new Promise(() => {}));
+	expect(await hidden.waitForNext(1_000)).toBe(true);
+	expect(hidden.loaded).toBe(false);
+	expect(await hidden.waitForNext(1)).toBe(true);
+	expect(hidden.loaded).toBe(false);
+});
+
+it('drops Next when the listener changes during the lookup', async () => {
+	const hidden = await store();
+	fetchMock.mockReturnValue(new Promise(() => {}));
+	const next = hidden.waitForNext(10);
+	account.clear();
+	expect(await next).toBe(false);
+});
