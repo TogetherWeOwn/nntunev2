@@ -126,7 +126,8 @@
 		closeMenu();
 	}
 
-	$effect(() => listener.onSwitch((reason) => {
+	$effect(() => listener.onSwitch((reason, told) => {
+		if (told?.isCurrent()) return;
 		if (reason !== 'expired') {
 			resetDialogs();
 			closeMenu();
