@@ -817,6 +817,7 @@ pub trait Store {
     fn device_sync(
         &self,
         _user_id: &str,
+        _account_session: &str,
         _sync: &crate::member_devices::Sync,
     ) -> impl Future<Output = Result<crate::member_devices::SyncOutcome, StoreError>> {
         async { Err(StoreError) }
@@ -873,6 +874,7 @@ pub trait Store {
     fn device_unsynced(
         &self,
         _user_id: &str,
+        _account_session: &str,
         _device_id: &str,
         _visit: u32,
         _report: &crate::member_devices::Unsynced,
@@ -8924,7 +8926,13 @@ where
         }
         match ctx
             .store
-            .device_unsynced(&claims.user_id, &input.session_id, input.visit, device)
+            .device_unsynced(
+                &claims.user_id,
+                &claims.session_id,
+                &input.session_id,
+                input.visit,
+                device,
+            )
             .await
         {
             // It may play on only while its play is still the member's newest one.

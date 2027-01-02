@@ -985,6 +985,100 @@ mod plan_streams {
         }
     }
 
+    #[tokio::test]
+    async fn logout_forgets_an_away_device_even_after_lease_takeover() {
+        let rig = rig().await;
+        let a = rig.browser(MEMBER).await;
+        rig.play(&a, "laptop", 0, None).await.unwrap();
+        rig.sync(&a, "laptop", Some(0), false, 0).await;
+        rig.unheard(MEMBER, "laptop", 60).await;
+        let b = rig.browser(MEMBER).await;
+        rig.sync(&b, "phone", Some(1), true, 0).await;
+        let (_, reply) = rig.send(&b, "/v1/me/devices/phone/handoff", json!({"from":"phone","local":true})).await;
+        assert_eq!(reply["seq"], 1);
+        assert_eq!(rig.told_to(MEMBER, &b, "phone", 1, true, 0).await, ["play"]);
+        rig.play(&b, "phone", 1, None).await.unwrap();
+        assert_eq!(rig.holders(MEMBER).await, ["phone"]);
+        let away = async || rig.db.query(
+            "SELECT device_id FROM public.member_away WHERE user_id = $1", &[&MEMBER],
+        ).await.unwrap();
+        assert_eq!(away().await.len(), 1);
+        assert_eq!(rig.send(&a, "/v1/session/logout", json!({})).await.0, 200);
+        assert!(away().await.is_empty());
+        assert_eq!(rig.holders(MEMBER).await, ["phone"]);
+        assert_eq!(rig.send(&b, "/v1/session/logout", json!({})).await.0, 200);
+        let c = rig.browser(MEMBER).await;
+        let seq = rig.ask(MEMBER, &c, "tablet", "tablet", 2).await;
+        assert_eq!(rig.told_to(MEMBER, &c, "tablet", 2, true, seq - 1).await, ["play"]);
+    }
+
+    #[tokio::test]
+    async fn member_devices_logout_waits_for_a_concurrent_move_to_away() {
+        use crate::member_devices::UPSERT_SQL;
+        use crate::postgres::{PgClient, PgConnect, PgQuery};
+        use crate::worker_entry::remove_device_session_on;
+        use std::time::Duration;
+        use tokio_postgres::types::Type;
+
+        let mover = connect_search().await.unwrap();
+        accounts(&mover).await;
+        mover.execute(
+            "INSERT INTO public.member_devices
+              (user_id, device_id, label, kind, seen_at, solo, paused, account_session)
+             VALUES ($1, 'laptop', 'Laptop', 'desktop', now() - interval '60 seconds', true, false, 'departing')",
+            &[&MEMBER],
+        ).await.unwrap();
+
+        let logout = connect_search().await.unwrap();
+        let logout_pid: i32 = logout.query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0);
+        let mut mover = PgClient::new(mover);
+        let moving = mover.read_committed().await.unwrap();
+        let written = moving.query_typed_one(
+            UPSERT_SQL,
+            &[
+                (&MEMBER, Type::TEXT),
+                (&"phone", Type::TEXT),
+                (&"Phone", Type::TEXT),
+                (&"phone", Type::TEXT),
+                (&false, Type::BOOL),
+                (&None::<String>, Type::TEXT),
+                (&None::<i32>, Type::INT4),
+                (&true, Type::BOOL),
+                (&100_i16, Type::INT2),
+                (&false, Type::BOOL),
+                (&Vec::<String>::new(), Type::TEXT_ARRAY),
+                (&None::<String>, Type::TEXT),
+                (&1_i64, Type::INT8),
+                (&false, Type::BOOL),
+                (&"remaining", Type::TEXT),
+            ],
+        ).await.unwrap();
+        assert_eq!(written.get::<_, i64>("written"), 1);
+
+        let away = "SELECT EXISTS (SELECT 1 FROM public.member_away WHERE user_id = $1 AND device_id = 'laptop')";
+        assert!(moving.query_typed_one(away, &[(&MEMBER, Type::TEXT)]).await.unwrap().get::<_, bool>(0));
+        let cleanup = tokio::spawn(async move {
+            remove_device_session_on(&mut PgClient::new(logout), MEMBER, Some("departing")).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let blocked: bool = moving.query_typed_one(
+                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+                    &[(&logout_pid, Type::INT4)],
+                ).await.unwrap().get(0);
+                if blocked || cleanup.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("logout should reach the in-progress move");
+        moving.commit().await.unwrap();
+        cleanup.await.unwrap().unwrap();
+
+        assert!(!mover.query_typed_one(away, &[(&MEMBER, Type::TEXT)]).await.unwrap().get::<_, bool>(0),
+            "logout must clear the device that moved to away");
+    }
+
     /// Signing out revokes the browser's auth session before its page can send DELETE, so logout and revoke-all
     /// clear the matching browser devices, away entries, and lease places server-side without touching other sessions
     /// or service-account streams.
