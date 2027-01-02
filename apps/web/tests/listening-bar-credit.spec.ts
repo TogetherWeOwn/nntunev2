@@ -2,6 +2,7 @@ import { expect, type Browser, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { albums, installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
+import { deviceStore } from './helpers/device-store.js';
 import { serveRangedAudio, test } from './helpers/private-music-fixture.js';
 
 const SECONDS = 120;
@@ -17,7 +18,7 @@ const songs = [
 	song(3, 'Plain Song', { artist: 'Various Artists' }),
 	song(4, 'Nameless Song', { artist: null })
 ];
-// The devices report to each other once a second.
+// The devices report to each other every two seconds.
 const reports = expect.configure({ timeout: 15_000 });
 const sizes = { desktop: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } };
 
@@ -28,26 +29,6 @@ function silentWav() {
 	wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
 	wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 	return wav;
-}
-
-/** `/v1/me/devices` for one member, in memory: what each device last reported and the commands waiting for it. */
-function deviceStore() {
-	type Report = { device_id: string; label: string; kind: string; state?: object; at: number };
-	const seen = new Map<string, Report>(), inbox = new Map<string, object[]>();
-	let id = 0;
-	return {
-		sync(body: Omit<Report, 'at'>) {
-			seen.set(body.device_id, { ...body, at: Date.now() });
-			const commands = inbox.get(body.device_id) ?? [];
-			inbox.delete(body.device_id);
-			return { commands, poll_hint_ms: 1_000, devices: [...seen.values()].map(({ at, state, ...device }) => ({
-				...device, is_self: device.device_id === body.device_id, seen_ago_ms: Date.now() - at,
-				state: state ? { ...state, state_ago_ms: Date.now() - at } : null
-			})) };
-		},
-		command: (target: string, body: object) => inbox.set(target, [...(inbox.get(target) ?? []), { ...body, id: ++id }]),
-		tracks: () => [...seen.values()].map(({ state }) => (state as { track_id?: string } | undefined)?.track_id)
-	};
 }
 
 async function openDevice(browser: Browser, origin: string, store: ReturnType<typeof deviceStore>, size: keyof typeof sizes) {
@@ -65,12 +46,7 @@ async function openDevice(browser: Browser, origin: string, store: ReturnType<ty
 		const row = songs.find(({ mbid }) => route.request().url().includes(mbid));
 		return row ? route.fulfill({ json: row }) : route.fulfill({ status: 404 });
 	});
-	await page.route(`${origin}/v1/me/devices/**`, (route) => {
-		const call = route.request(), [target, action] = new URL(call.url()).pathname.split('/').slice(4);
-		if (target === 'sync') return route.fulfill({ json: store.sync(call.postDataJSON()) });
-		if (action === 'commands') store.command(target!, call.postDataJSON());
-		return route.fulfill({ status: 202, json: { ok: true } });
-	});
+	await page.route(`${origin}/v1/me/devices/**`, store.answer);
 	await page.goto(`${origin}/album/${album.mbid}`);
 	await expect(page.getByRole('button', { name: 'Play Harbor Hits', exact: true })).toBeVisible();
 	return page;
@@ -119,7 +95,7 @@ for (const [here, there] of [['phone', 'desktop'], ['desktop', 'phone']] as cons
 				await expect.poll(() => unseen(watching, name), `${name} at ${width} px`).toBe('');
 				await expect.poll(() => overlaps(watching), `the bar at ${width} px`).toEqual([]);
 			}
-			expect(store.tracks()).toContain(`${songs[index]!.mbid}_${songs[index]!.track_id}`);
+			expect([...store.rows.values()].map(({ state }) => state?.track_id)).toContain(`${songs[index]!.mbid}_${songs[index]!.track_id}`);
 		};
 
 		await playing.getByRole('button', { name: 'Play Harbor Hits', exact: true }).click();

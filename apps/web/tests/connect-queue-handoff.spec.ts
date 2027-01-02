@@ -3,11 +3,12 @@ import { fileURLToPath } from 'node:url';
 import { expect, test as base, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
-import { openQueue } from './helpers/library-page.js';
+import { deviceStore } from './helpers/device-store.js';
+import { openQueue, pageAction } from './helpers/library-page.js';
 import { fixtureCookie, serveRangedAudio } from './helpers/private-music-fixture.js';
 
-// Two of a member's devices, a desktop and a phone-sized Chromium, share one in-memory /v1/me/devices store that answers
-// as member_devices.rs does, handoffs included. Audio is runtime-generated tones; nothing leaves the loopback origin.
+// Two of a member's devices, a desktop and a phone-sized Chromium, share one in-memory device store. Audio is
+// runtime-generated tones; nothing leaves the loopback origin.
 const binding = 'A'.repeat(43);
 const { library, player: contract } = PRIVATE_MUSIC;
 const SECONDS = 120;
@@ -25,90 +26,6 @@ function tone(hz: number): Buffer {
 	wav.writeUInt32LE(samples * 2, 40);
 	for (let n = 0; n < samples; n++) wav.writeInt16LE(Math.round(3_000 * Math.sin((2 * Math.PI * hz * n) / rate)), 44 + n * 2);
 	return wav;
-}
-
-type Queue = { rev: string; ids: string[] };
-type Row = { label: string; kind: string; state: Record<string, any> | null; stateAt: number; seenAt: number; queue?: Queue;
-	reported?: number; takenSeq?: number; taken?: number };
-type Handoff = { seq: number; destination: string; source: string; waits: string[]; delivered: boolean; at: number };
-function deviceStore() {
-	const rows = new Map<string, Row>();
-	const inbox = new Map<string, (Record<string, unknown> & { at: number })[]>();
-	// The starts handoffs delivered, in order.
-	const transfers: { queue: string[]; track_id: string; position_ms: number }[] = [];
-	let id = 0, clock = 0, current: Handoff | undefined;
-	const live = (device: string) => Date.now() - (rows.get(device)?.seenAt ?? -Infinity) < 45_000;
-	const paused = (row: Row | undefined) => row?.state?.paused ?? true;
-	// As STEP_SQL: a device answers handoff `seq` with a paused report after the sync that first showed it `seq`.
-	const answered = (device: string, seq: number) => {
-		const row = rows.get(device);
-		return !!row && (row.takenSeq ?? 0) >= seq && paused(row) && (row.reported ?? 0) > (row.taken ?? Infinity);
-	};
-	const post = (target: string, body: Record<string, unknown>) =>
-		inbox.set(target, [...(inbox.get(target) ?? []), { ...body, id: ++id, at: Date.now() }]);
-	return {
-		rows, transfers,
-		sync(body: { device_id: string; label: string; kind: string; state?: Record<string, unknown>; queue?: Queue; accepted?: number }) {
-			const now = Date.now(), self = body.device_id, row = rows.get(self);
-			const mine: Row = { ...row, label: body.label, kind: body.kind, state: body.state ?? row?.state ?? null,
-				stateAt: body.state ? now : row?.stateAt ?? now, seenAt: now, queue: body.queue ?? row?.queue,
-				reported: body.state ? ++clock : row?.reported };
-			rows.set(self, mine);
-			const h = current;
-			if (h && h.destination !== self && mine.takenSeq !== h.seq) Object.assign(mine, { takenSeq: h.seq, taken: ++clock });
-			if (h?.delivered && h.destination === self && body.accepted === h.seq) mine.takenSeq = h.seq;
-			if (h?.delivered && h.destination === self && body.state) h.waits = paused(mine) ? [] : [self];
-			if (h && !h.delivered && answered(self, h.seq)) h.waits = h.waits.filter((id) => id !== self);
-			let start: Record<string, unknown> | undefined;
-			if (h && rows.get(h.source)?.state?.track_id && h.destination === self && !h.delivered && now - h.at < 30_000 && h.waits.every((wait) => answered(wait, h.seq))) {
-				h.delivered = true;
-				h.waits = [self];
-				const source = rows.get(h.source), track = source?.state?.track_id as string | undefined;
-				if (h.source === self) start = { id: -h.seq, kind: 'play', args: {}, handoff: h.seq };
-				else if (track) {
-					const args = { track_id: track, position_ms: source!.state!.position_ms, paused: false, queue: source!.queue?.ids ?? [] };
-					transfers.push(args);
-					start = { id: -h.seq, kind: 'transfer', args, handoff: h.seq };
-				}
-			}
-			const commands = [...(inbox.get(self) ?? []).filter(({ at }) => now - at < 30_000).map(({ at, ...command }) => command),
-				...(start ? [start] : [])];
-			inbox.delete(self);
-			const devices = [...rows].filter(([device_id]) => live(device_id)).map(([device_id, row]) => ({
-				device_id, label: row.label, kind: row.kind, is_self: device_id === self, seen_ago_ms: now - row.seenAt,
-				state: row.state && { ...row.state, state_ago_ms: now - row.stateAt }, queue_rev: row.queue?.rev ?? null }));
-			return { devices, commands, poll_hint_ms: devices.length > 1 ? 2_000 : 15_000,
-				handoff: h ? { seq: h.seq, destination: h.destination, source: h.source,
-				accepted: h.delivered && rows.get(h.destination)?.takenSeq === h.seq,
-				pending: h.delivered ? h.waits.includes(h.destination) : now - h.at < 30_000 } : null };
-		},
-		command(target: string, body: Record<string, any>) {
-			post(target, body);
-		},
-		// As HANDOFF_SQL: 404 for a device that is not live (or a source with no track), 409 for a stale fallback.
-		handoff(to: string, { from, after, local, follow }: { follow?: string; from: string; after?: number; local: boolean }): { status: number; seq?: number } {
-			if (typeof local !== 'boolean') return { status: 400 };
-			if (!live(to) || !live(from) || !rows.get(from)?.state?.track_id) return { status: 404 };
-			const prev = current;
-			if (after !== undefined && (prev?.seq !== after || prev.delivered)) return { status: 409 };
-			const startHeld = (device: string) => (inbox.get(device) ?? [])
-				.some(({ kind, at }) => (kind === 'play' || kind === 'transfer') && Date.now() - at < 30_000);
-			const sounding = [...rows.keys()].filter((device) => !paused(rows.get(device)) || startHeld(device));
-			const carried = prev ? prev.waits.filter((wait) => prev.delivered || !answered(wait, prev.seq)) : [];
-			let source = from;
-			if (prev?.delivered && !local && (prev.source === from || follow === prev.destination) && prev.destination !== to && paused(rows.get(from)) &&
-				((rows.get(prev.destination)?.takenSeq === prev.seq && rows.get(prev.destination)?.state?.track_id) || (follow === prev.destination &&
-					prev.waits.includes(prev.destination) && (prev.source === prev.destination || !rows.has(prev.destination))))) {
-				source = prev.destination;
-			} else if (prev && !prev.delivered && after === undefined && to === from && prev.destination === to && prev.waits.includes(prev.source)) {
-				source = prev.source;
-			}
-			const waits = [...new Set([source, ...sounding, ...carried])].filter((wait) => wait !== to).sort();
-			current = { seq: (prev?.seq ?? 0) + 1, destination: to, source, waits, delivered: false, at: Date.now() };
-			for (const wait of waits) post(wait, { kind: 'pause', args: {} });
-			return { status: 200, seq: current.seq };
-		}
-	};
 }
 
 const test = base.extend<{ origin: string }>({
@@ -137,7 +54,7 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 		: { viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
 	const audio = new Map<string, Buffer>();
 	const grants: { track_id: string }[] = [];
-	const link = { up: true };
+	const link = { up: true, devices: true };
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 	await context.addCookies([{ name: fixtureCookie, value: 'synthetic-listener', url: origin, httpOnly: true }]);
 	await context.route(`${origin}/v1/me/likes/session`, (route) => route.fulfill({ json: { session_binding: binding } }));
@@ -152,25 +69,20 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 			: route.fulfill({ status: 404 });
 	});
 	await context.route(`${origin}/v1/me/devices/**`, (route) => {
-		if (!link.up) return route.abort('internetdisconnected');
-		const call = route.request(), path = new URL(call.url()).pathname;
-		if (path === '/v1/me/devices/sync') return route.fulfill({ json: store.sync(call.postDataJSON()) });
-		const target = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path)?.[1];
-		if (target) { store.command(target, call.postDataJSON()); return route.fulfill({ status: 202, json: { ok: true } }); }
-		const to = /^\/v1\/me\/devices\/([^/]+)\/handoff$/.exec(path)?.[1];
-		if (to) {
-			const { status, seq } = store.handoff(to, call.postDataJSON());
-			return route.fulfill(seq ? { json: { seq } } : { status, json: { code: status === 409 ? 'conflict' : 'not_found', message: 'refused', retryable: false } });
-		}
-		return route.fulfill({ status: 204 });
+		if (!link.up || !link.devices) return route.abort('internetdisconnected');
+		return store.answer(route);
 	});
 	await context.route(origin + contract.plays, (route) => {
-		const { track_id, session_id } = route.request().postDataJSON();
+		if (!link.up) return route.abort('internetdisconnected');
+		const { track_id, session_id, play_id, check, device } = route.request().postDataJSON();
 		const index = TRACKS.findIndex(({ id }) => id === track_id);
 		if (index < 0) return route.fulfill({ status: 404 });
+		if (check) return route.fulfill({ json: { turnstile: null } });
+		const stop = device && store.report(session_id, device);
+		if (stop || device?.state.paused) return route.fulfill({ json: { stop } });
 		const playId = `private_browser_${String.fromCharCode(97 + (index % 26)).repeat(22)}`;
 		audio.set(`${origin}${contract.plays}/media/${track_id}/${session_id}/${playId}`, tone(200 + index * 20));
-		grants.push({ track_id });
+		if (!play_id) grants.push({ track_id });
 		return route.fulfill({ json: { trackId: track_id, playbackSessionId: session_id, sessionBinding: binding, playId, durationMs: SECONDS * 1000 } });
 	});
 	await context.route(`${origin}${contract.plays}/media/**`, (route) => {
@@ -180,7 +92,7 @@ async function device(browser: Browser, origin: string, store: ReturnType<typeof
 	const page = await context.newPage();
 	await page.goto(origin + library.path);
 	await expect(page.getByTestId(library.item)).toHaveCount(TRACKS.length);
-	return { context, page, grants, link, ...probes(page) };
+	return { context, page, phone, grants, link, ...probes(page) };
 }
 
 function probes(page: Page) {
@@ -365,6 +277,46 @@ test('Play here takes the order the playing phone has, on a computer that held a
 	}
 });
 
+// A phone plays a song from its row; a computer shows a play button on it.
+const press = (on: Device, place: number) => on.phone ? on.page.getByTestId(library.item).nth(place - 1).tap()
+	: on.page.getByRole('button', { name: `${place}. Play ${TRACKS[place - 1]!.title}`, exact: true }).click();
+
+test('a row pressed on the silent device plays there once the other one has stopped, both ways', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const { computer, phone, close } = await pair(browser, origin);
+	try {
+		for (const [to, from, presses] of [[phone, computer, [5]], [computer, phone, [30, 40, 8]]] as const) {
+			const before = to.grants.length, last = presses.at(-1)!;
+			// The other device hears of it after the last press, however slow the presses are.
+			from.link.up = false;
+			for (const place of presses) await press(to, place);
+			from.link.up = true;
+			await handover(to, from);
+			await expect.poll(to.queue).toEqual(ids.slice(last - 1));
+			expect(to.grants.slice(before)).toEqual([{ track_id: ids[last - 1] }]);
+			// Past the other device's next check: it stays silent.
+			for (const end = Date.now() + 4_000; Date.now() < end; await to.page.waitForTimeout(200)) expect([await to.sounding(), await from.sounding()]).toEqual([true, false]);
+		}
+	} finally {
+		await close();
+	}
+});
+
+test('a row pressed on a page that has just opened waits for the device that plays', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const { store, computer, close } = await pair(browser, origin);
+	const fresh = await device(browser, origin, store, false);
+	try {
+		await press(fresh, 5);
+		await handover(fresh, computer);
+		expect(fresh.grants).toEqual([{ track_id: ids[4] }]);
+		await expect.poll(fresh.queue).toEqual(ids.slice(4));
+	} finally {
+		await fresh.context.close();
+		await close();
+	}
+});
+
 for (const cut of ['the whole connection', 'only the devices link'] as const) {
 	test(`a computer that loses ${cut} mid-handover leaves one stream, then Play here resumes its own queue`, async ({ browser, origin }) => {
 		test.setTimeout(180_000);
@@ -372,7 +324,7 @@ for (const cut of ['the whole connection', 'only the devices link'] as const) {
 		try {
 			const move = await moveTo(computer, /Safari on iPhone/);
 			await expect.poll(() => store.transfers.length).toBe(1);
-			const lose = (down: boolean) => cut === 'only the devices link' ? void (computer.link.up = !down) : computer.context.setOffline(down);
+			const lose = (down: boolean) => cut === 'only the devices link' ? void (computer.link.devices = !down) : computer.context.setOffline(down);
 			await lose(true);
 			await expect.poll(phone.sounding, { timeout: 30_000 }).toBe(true);
 			await computer.page.waitForTimeout(25_000);
@@ -412,21 +364,16 @@ for (const [pause, seconds] of [['late', 5], ['lost', 35]] as const) {
 			for (const end = Date.now() + seconds * 1000; Date.now() < end; await computer.page.waitForTimeout(200)) {
 				expect([await computer.sounding(), await phone.sounding()], 'the phone has not paused').toEqual([false, true]);
 			}
-			phone.link.up = true;
-			if (pause === 'late') {
-				// The pause arrives; the computer starts only once the phone has reported it.
-				await handover(computer, phone);
-				expect(computer.grants.at(-1)).toEqual({ track_id: ids[1] });
-			} else {
-				// The handoff lapsed after 30 s with its pause undelivered: the computer never started and said so with the queue closed.
-				await expect(status).toHaveText('Listening on Safari on iPhone');
-				await expect(computer.page.getByRole('status').and(computer.page.getByTestId('player-announcement')))
-					.toHaveText('Could not reach Safari on iPhone.');
-				for (const end = Date.now() + 10_000; Date.now() < end; await computer.page.waitForTimeout(200)) {
-					expect(await computer.sounding()).toBe(false);
+			if (pause === 'late') phone.link.up = true;
+			// The phone reports the pause. Without its network it stops itself 43 s after its last answer, and the API gives up on it after 45.
+			await handover(computer, phone);
+			expect(computer.grants.at(-1)).toEqual({ track_id: ids[1] });
+			if (pause === 'lost') {
+				phone.link.up = true;
+				// Past the phone's next check: it stays silent.
+				for (const end = Date.now() + 20_000; Date.now() < end; await computer.page.waitForTimeout(200)) {
+					expect([await computer.sounding(), await phone.sounding()]).toEqual([true, false]);
 				}
-				await expect.poll(phone.sounding, { timeout: 15_000 }).toBe(true);
-				expect(computer.grants).toHaveLength(1);
 			}
 		} finally {
 			await close();
@@ -435,6 +382,7 @@ for (const [pause, seconds] of [['late', 5], ['lost', 35]] as const) {
 }
 
 test('remote Pause then Play resumes the phone at its place with the same queue', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
 	const { store, computer, phone, close } = await pair(browser, origin);
 	try {
 		await landed(phone, computer, await moveTo(computer, /Safari on iPhone/));
@@ -450,7 +398,125 @@ test('remote Pause then Play resumes the phone at its place with the same queue'
 		await expect.poll(phone.sounding, { timeout: 20_000 }).toBe(true);
 		await expect.poll(phone.position).toBeGreaterThan(at + 1);
 		expect(await computer.sounding()).toBe(false);
-		expect(phone.grants.map(({ track_id }) => track_id)).toEqual([ids[1], ids[1]]);
+		expect(phone.grants.map(({ track_id }) => track_id)).toEqual([ids[1]]);
 		expect(await phone.queue()).toEqual(ids.slice(1));
 	} finally { await close(); }
 });
+
+/** One page beside a phone outside this browser, which plays `order` and is `seconds` into its first song. */
+async function besidePhone(browser: Browser, origin: string, order: string[], seconds: number) {
+	const store = deviceStore();
+	const here = await device(browser, origin, store, false);
+	let paused = false;
+	const beat = setInterval(() => {
+		const { commands } = store.sync({ device_id: 'phone', label: 'Safari on iPhone', kind: 'phone', accepted: 0, queue: { rev: 'q5-phone', ids: order },
+			state: { track_id: order[0]!, position_ms: seconds * 1000, paused, volume: 70 } });
+		paused ||= commands.some((command) => (command as { kind?: string }).kind === 'pause');
+	}, 400);
+	const press = async (name: string) => {
+		const button = here.page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+		await button.focus();
+		await here.page.keyboard.press('Enter');
+	};
+	// The panel gives a row's buttons no width until the row has the focus.
+	const pressRow = async (name: string) => {
+		await here.page.getByTestId('queue-item').getByRole('button', { name, exact: true }).focus();
+		await here.page.keyboard.press('Enter');
+	};
+	return {
+		...here, press, pressRow,
+		rows: () => here.page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id'))),
+		granted: () => here.grants.map(({ track_id }) => track_id),
+		playNext: async () => {
+			await here.page.getByTestId('track-more').click();
+			await here.page.getByRole('menuitem', { name: 'Play next', exact: true }).click();
+		},
+		playHere: async () => {
+			await expect(here.page.getByRole('region', { name: 'Listening on another device' })).toBeVisible({ timeout: 20_000 });
+			await press('Play here');
+			await expect.poll(here.sounding, { timeout: 20_000 }).toBe(true);
+			expect(await here.position()).toBeGreaterThanOrEqual(seconds - 1);
+		},
+		close: async () => { clearInterval(beat); await here.context.close(); }
+	};
+}
+
+const pick = (...places: number[]) => places.map((at) => ids[at]!);
+
+test('songs that still load after a move stay through Play next, a skip, a removal and a reorder', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const here = await besidePhone(browser, origin, pick(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), 20);
+	const slow = Promise.withResolvers<void>();
+	try {
+		await here.context.route(`${origin}/v1/tracks/${ids[4]}*`, async (route) => { await slow.promise; await route.fallback(); });
+		await here.page.goto(`${origin}/track/${ids[6]}`);
+		await here.playHere();
+		await showQueue(here.page);
+		await expect.poll(here.rows).toEqual(pick(0, 1, 2, 3));
+		await here.playNext();
+		await expect.poll(here.rows).toEqual(pick(0, 6, 1, 2, 3));
+		await here.press('Next track');
+		await expect.poll(here.granted).toEqual(pick(0, 6));
+		await expect.poll(here.sounding).toBe(true);
+		// The panel lists the playing song and what follows it.
+		await here.pressRow(`Remove ${TRACKS[1]!.title} from queue`);
+		await expect.poll(here.rows).toEqual(pick(6, 2, 3));
+		await here.pressRow(`Move ${TRACKS[3]!.title} up`);
+		await expect.poll(here.rows).toEqual(pick(6, 3, 2));
+		slow.resolve();
+		await expect.poll(here.rows, { timeout: 20_000 }).toEqual(pick(6, 3, 2, 4, 5, 7, 8, 9));
+		await expect.poll(here.sounding).toBe(true);
+		expect(here.granted()).toEqual(pick(0, 6));
+	} finally {
+		slow.resolve();
+		await here.close();
+	}
+});
+
+test('Play next moves one copy of a song that is queued twice, and the later copy keeps its place', async ({ browser, origin }) => {
+	test.setTimeout(120_000);
+	const here = await besidePhone(browser, origin, pick(0, 1, 5, 2, 5, 3), 20);
+	try {
+		await here.page.goto(`${origin}/track/${ids[5]}`);
+		await here.playHere();
+		await showQueue(here.page);
+		await expect.poll(here.rows, { timeout: 20_000 }).toEqual(pick(0, 1, 5, 2, 5, 3));
+		await here.playNext();
+		await expect.poll(here.rows).toEqual(pick(0, 5, 1, 2, 5, 3));
+		await here.press('Next track');
+		await expect.poll(here.granted).toEqual(pick(0, 5));
+		await expect.poll(here.sounding).toBe(true);
+	} finally {
+		await here.close();
+	}
+});
+
+// The page has the songs in its own Library, which does not say who the artists are. The first song plays to its real end.
+for (const down of [false, true]) {
+	test(`after a move, ${down ? 'a Library song plays on although its artist cannot be looked up' : 'a Library song of a hidden artist is skipped'}`, async ({ browser, origin }) => {
+		test.setTimeout(120_000);
+		const artist = (id: string) => id.replace(/^0{8}/, '50000000');
+		const here = await besidePhone(browser, origin, pick(0, 1, 2), 112);
+		let asked = 0;
+		try {
+			await here.context.route('**/v1/me/hidden', (route) => route.fulfill({ json: { tracks: [], artists: down ? [] : [{ id: artist(ids[1]!), name: 'Hidden Band' }] } }));
+			await here.context.route(`${origin}/v1/tracks/*`, (route) => {
+				const id = new URL(route.request().url()).pathname.split('/').pop()!;
+				asked++;
+				return down ? route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Unavailable', retryable: true } })
+					: route.fulfill({ json: { mbid: id, title: 'Another edition', artist: 'Some Band', artist_mbid: artist(id), available: true, duration_ms: SECONDS * 1000 } });
+			});
+			await here.page.reload();
+			await expect(here.page.getByTestId(library.item)).toHaveCount(TRACKS.length);
+			await pageAction(here.page, 'Add all to queue');
+			await expect.poll(here.queue).toEqual(ids);
+			await here.playHere();
+			await expect.poll(here.queue).toEqual(pick(0, 1, 2));
+			await expect.poll(here.granted, { timeout: 30_000 }).toEqual(pick(0, down ? 1 : 2));
+			await expect.poll(here.sounding).toBe(true);
+			expect(asked).toBeGreaterThan(0);
+		} finally {
+			await here.close();
+		}
+	});
+}

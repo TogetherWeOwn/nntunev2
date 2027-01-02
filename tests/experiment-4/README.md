@@ -63,8 +63,8 @@ now gives `-n 1` in its usage text.
 
 ### Same rows, same links
 
-`facts.sql` prints a row count and a hash of the rows for each mirror table, the number of rows
-that each foreign key joins, the number it fails to join, and the dead letters by reason.
+The check recorded the row count and a hash of the rows for each mirror table.
+It also counted matches and misses for each foreign key and dead letters by reason.
 
 - Small dump: all 28 curated files are byte-identical, and all 69 lines of facts match.
 - Large dump: all 28 curated files are byte-identical. `import.sh` did not change, so both
@@ -79,7 +79,7 @@ before and 3.57 s after. The ranges overlap (3.20 to 4.45 and 3.34 to 4.09), so 
 
 ## The dump
 
-`snapshot.py` writes made-up rows in the MusicBrainz COPY format, the same bytes every time.
+Both versions used the same made-up rows in the MusicBrainz COPY format.
 The row counts come from the index sizes in `docs/ops/mb-mirror-disk.md`, so they are estimates.
 The large dump has the full number of linked URLs and 1/400 of the artists, releases,
 recordings and tracks. It includes bad country codes, negative lengths and positions, bad ISRCs
@@ -89,40 +89,7 @@ A real full dump was not measured. It has more relationship links than this dump
 kept those ids in a set as well. Its track table splits into about 30,000 chunks, and that list of
 file names should add 3 to 5 MB to `import.sh`. That is an estimate.
 
-## Repeat it
-
-You need Linux with cgroup v2, a systemd user session, PostgreSQL 18, `lbzip2`, and `mb-validate`
-from `cargo build --locked --release -p mb-import-validate`. The large dump takes
-1 GB, each ETL run on it 1 GB more, and its database about 3 GB.
-
-```sh
-export W=$(mktemp -d) MB_VALIDATE_BIN=/path/to/mb-validate MB_IMPORT_CREDITS=1
-git worktree add --detach "$W/old" d8779fe294
-cd tests/experiment-4
-python3 -B snapshot.py "$W/small"
-python3 -B snapshot.py "$W/large" --urls 1
-
-# Peak memory of the ETL, before and after.
-python3 -B measure.py "$W/old" "$W/large" "$W/large-old" --stages etl
-python3 -B measure.py ../..    "$W/large" "$W/large-new" --stages etl
-(cd "$W/large-old/dump/curated/" && sha256sum *) | (cd "$W/large-new/dump/curated/" && sha256sum -c --quiet) && echo same files
-
-# Rows and links after a whole import. Loading "$W/large" instead takes about 20 minutes a side.
-mkdir "$W/pg" && bash mirror.sh start "$W/pg"
-for side in old new; do
-  tree=$([ $side = old ] && echo "$W/old" || echo ../..)
-  bash mirror.sh reset "$W/pg" $side
-  DATABASE_URL="host=$W/pg user=postgres dbname=$side" python3 -B measure.py "$tree" "$W/small" "$W/small-$side"
-  bash mirror.sh facts "$W/pg" $side > "$W/$side.facts"
-done
-diff "$W/old.facts" "$W/new.facts" && echo same rows and links
-
-# Hard limits, in MB, and speed.
-bash floor.sh "$W/old" "$W/large" "$W/limits-old" etl 256 288 296
-bash floor.sh ../..    "$W/large" "$W/limits-new" etl 29
-bash speed.sh "$W/old" ../.. "$W/small" "$W/speed"
-bash mirror.sh stop "$W/pg"
-```
+## Regression tests
 
 The regression tests are `EtlMemoryTest` in
 [`test_stream_extract.py`](../../containers/mb-import/tests/test_stream_extract.py). The memory

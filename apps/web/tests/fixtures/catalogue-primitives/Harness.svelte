@@ -1,15 +1,23 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { ApiClient } from '../../../src/lib/api/client.js';
 	import { artAt } from '../../../src/lib/library/art.js';
 	import { artistImagePath, searchCatalogue, type SearchResults } from '../../../src/lib/catalogue/client.js';
+	import { listener } from '../../../src/lib/listener/index.svelte.js';
 	import MediaCard from '../../../src/lib/catalogue/MediaCard.svelte';
 	import Shelf from '../../../src/lib/catalogue/Shelf.svelte';
 	import TrackList from '../../../src/lib/catalogue/TrackList.svelte';
 
 	let results = $state<SearchResults>();
 	let played = $state('');
-	onMount(async () => { results = await searchCatalogue(new ApiClient({ baseUrl: '' }), '', undefined, new AbortController().signal); });
+	onMount(() => {
+		const controller = new AbortController();
+		void (async () => {
+			const owner = await listener.acquire(controller.signal);
+			if (!owner || controller.signal.aborted) return;
+			results = await searchCatalogue(owner, '', undefined, controller.signal);
+		})();
+		return () => controller.abort();
+	});
 </script>
 
 <main class="nt-signed-page" style="padding: 24px; display: grid; gap: 32px;">

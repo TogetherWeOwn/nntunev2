@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
+import { deviceStore } from './helpers/device-store.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
 import { nextButton, queueSong } from './helpers/library-page.js';
 
@@ -475,6 +476,8 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 		playableTrackId: (id) => tracks.find((track) => track.id === id)?.id,
 		audio: privateStagingAudio().find(({ file }) => file === 'tone-a.flac')!.body
 	});
+	const devices = deviceStore();
+	await page.route(`${origin}/v1/me/devices/**`, (route) => devices.answer(route));
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	await expectShellPresent(page, library.path);

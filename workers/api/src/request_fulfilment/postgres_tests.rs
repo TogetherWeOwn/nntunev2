@@ -2,6 +2,7 @@ use serde_json::json;
 use tokio_postgres::{config::Host, Client, Config, NoTls};
 
 use super::fixtures::REL;
+use super::TargetKind::{Recording, Release};
 use super::{FulfilmentJob, FulfilmentStore, Origin, PgFulfilmentStore, State};
 
 const NOW: i64 = 1_796_212_800;
@@ -55,6 +56,10 @@ fn fetching(source_job_id: Option<&str>) -> State {
 async fn await_blocked(blocker: &Client) {
     let sql = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
                WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))";
+    await_queued(blocker, sql).await;
+}
+
+async fn await_queued(blocker: &Client, sql: &str) {
     for _ in 0..400 {
         if blocker.query_one(sql, &[]).await.unwrap().get(0) {
             return;
@@ -157,6 +162,240 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     assert_eq!(got, format!("req-a:rf-a:{0},req-a:rf-c:{0}", NOW + 5));
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
     assert_eq!(store.get("req-c").await.unwrap().unwrap().version, 0);
+}
+
+#[tokio::test]
+async fn the_postgres_store_keeps_the_contract() {
+    let store = PgFulfilmentStore::new(connect_to("nntune_admission_ci").await);
+    super::contract_tests::joins_and_saves(&store).await;
+}
+
+#[tokio::test]
+async fn a_playable_save_fulfils_the_join_it_waited_for() {
+    const MBID: &str = "c0c00000-0000-4000-8000-000000000004";
+    let (pg, rival) = (connect().await, connect().await);
+    let (joiner, saver) = (connect().await, connect().await);
+    let (joiner, saver) = (
+        PgFulfilmentStore::new(joiner),
+        PgFulfilmentStore::new(saver),
+    );
+    let seed = format!(
+        "INSERT INTO users (id, email, created_at) VALUES ('sj-a', 'sj-a@example.test', 1); \
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+           VALUES ('sj-request', 'recording', '{MBID}', 'Song', 1); \
+         INSERT INTO track_request_supporters VALUES ('sj-request', 'sj-a', 1);"
+    );
+    pg.batch_execute(&seed).await.unwrap();
+    assert!(admit(&saver, "sj-feed", MBID, Origin::AutoPopular).await);
+    let mut done = saver.get("sj-feed").await.unwrap().unwrap();
+    done.state = State::Playable;
+
+    // The rival stops the join after it changed the job and before it commits.
+    let hold = "BEGIN; INSERT INTO fulfilment_job_requests VALUES ('sj-request', 'sj-feed')";
+    rival.batch_execute(hold).await.unwrap();
+    let save = async {
+        await_blocked(&rival).await;
+        saver.save(&done, 0).await.unwrap()
+    };
+    let release = async {
+        let queued = "SELECT EXISTS (SELECT FROM pg_stat_activity save JOIN pg_stat_activity held \
+                        ON held.pid = ANY (pg_blocking_pids(save.pid)) \
+                      WHERE pg_backend_pid() = ANY (pg_blocking_pids(held.pid)))";
+        await_queued(&rival, queued).await;
+        rival.batch_execute("ROLLBACK").await.unwrap();
+    };
+    let join = admit(&joiner, "sj-request", MBID, Origin::Human);
+    let (joined, saved, ()) = tokio::join!(join, save, release);
+    assert!(joined && saved);
+    let job = saver.job_for_request("sj-request").await.unwrap().unwrap();
+    let seen = (job.request_id.as_str(), job.origin, job.state);
+    assert_eq!(seen, ("sj-feed", Origin::Human, State::Playable));
+    let told = "SELECT r.status || ':' || n.user_id FROM track_requests r \
+                JOIN track_request_notices n ON n.request_id = r.id WHERE r.id = 'sj-request'";
+    assert_eq!(text(&pg, told).await, "fulfilled:sj-a");
+}
+
+#[tokio::test]
+async fn a_weekly_restart_leaves_one_live_job_for_its_target() {
+    const MBID: &str = "c0c00000-0000-4000-8000-000000000022";
+    let (pg, store) = (connect().await, PgFulfilmentStore::new(connect().await));
+    let old = job("weekly-parked", "recording", MBID, Origin::AutoPopular);
+    assert!(store.insert(&old).await.unwrap());
+    let old = super::transitions::not_on_source(old, NOW);
+    assert!(store.save(&old, old.version).await.unwrap());
+    let weekly = old.due_at;
+    let due = async || {
+        store
+            .due(weekly, 1000)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.request_id == old.request_id)
+    };
+    let parked = due().await.unwrap();
+
+    // Admission may commit after the tick reads its due batch.
+    let upper = MBID.to_ascii_uppercase();
+    let mut other = job("weekly-new", "recording", &upper, Origin::Human);
+    let admission = PgFulfilmentStore::new(connect().await);
+    assert!(admission.insert(&other).await.unwrap());
+    let mut next = parked.clone();
+    next.created_at = weekly;
+    let next = super::transitions::transition(next, State::Queued, weekly, weekly);
+    let saved = store.save(&next, parked.version).await.unwrap();
+    let live = "SELECT request_id FROM fulfilment_jobs WHERE target_kind = 'recording'
+                AND lower(target_mbid) = $1 AND state NOT IN ('playable', 'failed')
+                ORDER BY request_id";
+    let rows = pg.query(live, &[&MBID]).await.unwrap();
+    let ids: Vec<&str> = rows.iter().map(|row| row.get(0)).collect();
+    assert_eq!(ids, [other.request_id.as_str()]);
+    assert!(!saved);
+    assert_eq!(
+        store.get(&old.request_id).await.unwrap(),
+        Some(parked.clone())
+    );
+    assert!(due().await.is_none());
+
+    other.state = State::Failed {
+        reason: "cancelled".into(),
+    };
+    assert!(admission.save(&other, other.version).await.unwrap());
+    assert_eq!(due().await, Some(parked.clone()));
+    assert!(store.save(&next, parked.version).await.unwrap());
+    assert_eq!(
+        text(
+            &pg,
+            "SELECT state FROM fulfilment_jobs WHERE request_id = 'weekly-parked'"
+        )
+        .await,
+        "queued"
+    );
+}
+
+#[tokio::test]
+async fn an_owner_retry_leaves_one_live_job_for_its_target() {
+    const MBID: &str = "c0c00000-0000-4000-8000-000000000003";
+    const WEEK: i64 = 7 * 86_400;
+    let (pg, store) = (connect().await, PgFulfilmentStore::new(connect().await));
+    let seed = format!(
+        "INSERT INTO users (id, email, created_at, role) \
+           VALUES ('rt-owner', 'rt-owner@example.test', 1, 'admin'); \
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+           VALUES ('rt-request', 'recording', '{MBID}', 'Song', 1); \
+         INSERT INTO track_request_supporters VALUES ('rt-request', 'rt-owner', 1);"
+    );
+    pg.batch_execute(&seed).await.unwrap();
+    let live = format!(
+        "SELECT string_agg(request_id || ':' || state, ',' ORDER BY request_id) \
+         FROM fulfilment_jobs WHERE target_mbid = '{MBID}' AND state <> 'failed'"
+    );
+    let stop = async |id: &str, reason: &str, now| {
+        let mut job = store.get(id).await.unwrap().unwrap();
+        job.state = State::Failed {
+            reason: reason.into(),
+        };
+        (job.due_at, job.updated_at) = (now, now);
+        assert!(store.save(&job, job.version).await.unwrap());
+    };
+    let client = futures_util::lock::Mutex::new(connect().await);
+    let retry = async |now: i64| {
+        let version = store.get("rt-request").await.unwrap().unwrap().version;
+        let client = &mut *client.lock().await;
+        super::retry_owner_request(client, "rt-owner", "rt-request", version, now as u64)
+            .await
+            .unwrap()
+    };
+
+    // A follow-up for the song stopped first, then the owner's own request did.
+    let follow_up = super::follow_up(Recording, MBID, NOW).request_id;
+    assert!(store.queue_follow_up(Recording, MBID, NOW).await.unwrap());
+    stop(&follow_up, "not_on_source", NOW + WEEK).await;
+    assert!(admit(&store, "rt-request", MBID, Origin::Human).await);
+    stop("rt-request", "source_job_failed", NOW).await;
+
+    assert!(store
+        .queue_follow_up(Recording, MBID, NOW + WEEK)
+        .await
+        .unwrap());
+    let running = format!("{follow_up}:queued");
+    assert!(!retry(NOW + WEEK).await, "the follow-up is on it already");
+    assert_eq!(text(&pg, &live).await, running);
+
+    stop(&follow_up, "not_on_source", NOW + 2 * WEEK).await;
+    assert!(retry(NOW + WEEK).await, "nothing else works on the song");
+    assert_eq!(text(&pg, &live).await, "rt-request:queued");
+    assert!(!store
+        .queue_follow_up(Recording, MBID, NOW + 2 * WEEK)
+        .await
+        .unwrap());
+
+    // A retry waits for an admission that holds the target, then sees its job.
+    stop("rt-request", "source_job_failed", NOW).await;
+    let rival = connect().await;
+    let admit_first = format!(
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:recording:{MBID}')); \
+         UPDATE fulfilment_jobs SET job = jsonb_set(job, '{{state}}', '{{\"state\": \"queued\"}}') \
+         WHERE request_id = '{follow_up}'"
+    );
+    rival.batch_execute(&admit_first).await.unwrap();
+    let commit = async {
+        await_blocked(&rival).await;
+        rival.batch_execute("COMMIT").await.unwrap();
+    };
+    assert!(!tokio::join!(retry(NOW + 2 * WEEK), commit).0);
+    assert_eq!(text(&pg, &live).await, running);
+    stop(&follow_up, "source_rejected", NOW).await;
+
+    // An edition job (<request>.<release>) in needs_review does not block its own retry,
+    // and still refuses while another live job works on the same release.
+    const ED_MBID: &str = "c0c00000-0000-4000-8000-000000000014";
+    const REL: &str = "c0c00000-0000-4000-8000-000000000013";
+    pg.batch_execute(&format!(
+        "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+           VALUES ('rt-edition', 'recording', '{ED_MBID}', 'Edition Song', 1); \
+         INSERT INTO track_request_supporters (request_id, user_id, requested_at, release_mbid) \
+           VALUES ('rt-edition', 'rt-owner', 1, '{REL}');"
+    ))
+    .await
+    .unwrap();
+    let ed_job_id = format!("rt-edition.{REL}");
+    assert!(store
+        .insert(&job(&ed_job_id, "release", REL, Origin::Human))
+        .await
+        .unwrap());
+    let mut ed = store.get(&ed_job_id).await.unwrap().unwrap();
+    ed.state = State::NeedsReview {
+        reasons: vec!["ambiguous_match".into()],
+        candidates: Vec::new(),
+    };
+    assert!(store.save(&ed, ed.version).await.unwrap());
+    let ed_retry = async |now: i64| {
+        let version = store.get(&ed_job_id).await.unwrap().unwrap().version;
+        let client = &mut *client.lock().await;
+        super::retry_owner_request(client, "rt-owner", "rt-edition", version, now as u64)
+            .await
+            .unwrap()
+    };
+    assert!(
+        ed_retry(NOW + 3 * WEEK).await,
+        "edition job in needs_review must not block its own retry"
+    );
+    assert_eq!(
+        store.get(&ed_job_id).await.unwrap().unwrap().state,
+        State::Queued
+    );
+    stop(&ed_job_id, "source_job_failed", NOW + 3 * WEEK).await;
+    assert!(store
+        .insert(&job("rt-edition-rival", "release", REL, Origin::Human))
+        .await
+        .unwrap());
+    assert!(
+        !ed_retry(NOW + 3 * WEEK).await,
+        "another live job on the same release must block the retry"
+    );
+    stop("rt-edition-rival", "source_rejected", NOW + 3 * WEEK).await;
+    assert!(ed_retry(NOW + 3 * WEEK).await);
+    stop(&ed_job_id, "source_rejected", NOW + 3 * WEEK).await;
 }
 
 #[tokio::test]
@@ -316,7 +555,7 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         panic!("expected exactly one owner job");
     };
     assert_eq!(only.request_id, "rf-private-request");
-    let follow_up = super::follow_up("a0a00000-0000-4000-8000-0000000000f1", NOW);
+    let follow_up = super::follow_up(Recording, "a0a00000-0000-4000-8000-0000000000f1", NOW);
     assert!(all.insert(&follow_up).await.unwrap());
     let due = scoped.due(NOW, 16).await.unwrap();
     assert_eq!(due.len(), 2);
@@ -326,8 +565,9 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         all.jobs_waiting_above(follow_up.priority).await.unwrap(),
     );
     assert_eq!(ahead, (1, 2));
-    let retry = |actor, version| {
-        super::retry_owner_request(&observer, actor, &only.request_id, version, NOW as u64)
+    let retry = async |actor, version| {
+        let mut client = connect_to(database).await;
+        super::retry_owner_request(&mut client, actor, &only.request_id, version, NOW as u64).await
     };
     let mut stopped = only.clone();
     for (version, reason, can_retry) in [
@@ -467,6 +707,7 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
             FIXTURE_REC,
             *chosen.clone(),
             NOW,
+            4,
         );
         assert_eq!(started.await.unwrap(), LiveStart::Started);
     }
@@ -637,7 +878,10 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     };
     assert_eq!(room(6, NOW + 1).await, Ok(3));
     for n in 10..13 {
-        assert!(store.queue_follow_up(&mbid(n), NOW).await.unwrap());
+        assert!(store
+            .queue_follow_up(Recording, &mbid(n), NOW)
+            .await
+            .unwrap());
     }
     assert_eq!(room(6, NOW + 1).await, Ok(0));
     assert_eq!(room(6, NOW + 3600).await, Ok(3));
@@ -646,6 +890,7 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert_eq!(admitted(1, 600, NOW + 1).await, ["b1"]);
     creek_releases(database, true).await;
     creek_releases("nntune_manual_album_ci", false).await;
+    song_listed_twice("nntune_manual_album_ci").await;
     assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
     follow_ups_of_every_kind_leave_members_half_of_each_hour(&pg, database).await;
     follow_ups_keep_moving_at_a_limit_of_one(&pg, database).await;
@@ -702,7 +947,11 @@ async fn follow_ups_of_every_kind_leave_members_half_of_each_hour(pg: &Client, d
     for n in 0..12 {
         let mbid = format!("c1c00000-0000-4000-8000-{n:012}");
         tick.fakes.mirror.hints.insert(mbid.clone(), hints.clone());
-        assert!(tick.store.queue_follow_up(&mbid, start).await.unwrap());
+        assert!(tick
+            .store
+            .queue_follow_up(Recording, &mbid, start)
+            .await
+            .unwrap());
     }
     super::run_tick(&tick, start).await.unwrap();
     let parked = "SELECT count(*) FROM fulfilment_jobs WHERE target_mbid LIKE 'c1c%' \
@@ -736,7 +985,11 @@ async fn follow_ups_of_every_kind_leave_members_half_of_each_hour(pg: &Client, d
     assert_eq!(room, Ok(6));
     for n in 0..6 {
         let fresh = format!("c2c00000-0000-4000-8000-{n:012}");
-        assert!(tick.store.queue_follow_up(&fresh, mixed).await.unwrap());
+        assert!(tick
+            .store
+            .queue_follow_up(Recording, &fresh, mixed)
+            .await
+            .unwrap());
     }
     for (hour, rechecked, left) in [(0, 0, 12), (1, 6, 6), (2, 6, 0)] {
         let now = mixed + hour * HOUR;
@@ -802,7 +1055,8 @@ impl<'a> Cron<'a> {
                     WEEKLY => super::RECHECKED[n % super::RECHECKED.len()],
                     _ => "source_unavailable",
                 };
-                let mut failed = super::follow_up(&sim_mbid(kind, week, n), start - 86_400);
+                let mut failed =
+                    super::follow_up(Recording, &sim_mbid(kind, week, n), start - 86_400);
                 failed.state = State::Failed {
                     reason: reason.into(),
                 };
@@ -872,7 +1126,7 @@ impl<'a> Cron<'a> {
         for n in 0..self.each {
             for kind in [NEW, TRANSIENT] {
                 let mbid = sim_mbid(kind, self.week(), n);
-                if room > 0 && store.queue_follow_up(&mbid, now).await.unwrap() {
+                if room > 0 && store.queue_follow_up(Recording, &mbid, now).await.unwrap() {
                     room -= 1;
                 }
             }
@@ -1042,7 +1296,7 @@ async fn an_early_cron_gives_members_the_hour_and_follow_ups_what_they_leave(
 async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of_times() {
     let store = PgFulfilmentStore::new(connect().await);
     let mbid = "c0c00000-0000-4000-8000-000000000001";
-    let id = super::follow_up(mbid, NOW).request_id;
+    let id = super::follow_up(Recording, mbid, NOW).request_id;
     let fail = |reason: &'static str, now| {
         let (store, id) = (&store, &id);
         async move {
@@ -1054,16 +1308,22 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
             assert!(store.save(&job, job.version).await.unwrap());
         }
     };
-    assert!(store.queue_follow_up(mbid, NOW).await.unwrap());
-    assert!(!store.queue_follow_up(mbid, NOW + 9_999_999).await.unwrap());
+    assert!(store.queue_follow_up(Recording, mbid, NOW).await.unwrap());
+    assert!(!store
+        .queue_follow_up(Recording, mbid, NOW + 9_999_999)
+        .await
+        .unwrap());
 
     let (mut now, mut retries) = (NOW, 0);
     for reason in ["source_unavailable", "source_throttled"].iter().cycle() {
         fail(reason, now).await;
         let wait = 3600 << retries;
-        assert!(!store.queue_follow_up(mbid, now + wait - 1).await.unwrap());
+        assert!(!store
+            .queue_follow_up(Recording, mbid, now + wait - 1)
+            .await
+            .unwrap());
         now += wait;
-        if !store.queue_follow_up(mbid, now).await.unwrap() {
+        if !store.queue_follow_up(Recording, mbid, now).await.unwrap() {
             break;
         }
         retries += 1;
@@ -1075,10 +1335,14 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
 
     // A weekly reason is asked again each week, for as long as it lasts.
     const WEEK: i64 = 7 * 86_400;
-    for (n, reason) in super::RECHECKED.into_iter().enumerate() {
+    let kinds = [Recording, Release].into_iter();
+    for (n, (kind, reason)) in kinds
+        .flat_map(|kind| super::RECHECKED.map(|reason| (kind, reason)))
+        .enumerate()
+    {
         let mbid = format!("c0c00000-0000-4000-8000-1{n:011}");
-        let id = super::follow_up(&mbid, NOW).request_id;
-        assert!(store.queue_follow_up(&mbid, NOW).await.unwrap());
+        let id = super::follow_up(kind, &mbid, NOW).request_id;
+        assert!(store.queue_follow_up(kind, &mbid, NOW).await.unwrap());
         for week in 1..=9 {
             let mut job = store.get(&id).await.unwrap().unwrap();
             assert_eq!((&job.state, job.requeues), (&State::Queued, 0), "{reason}");
@@ -1087,23 +1351,32 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
             };
             job.due_at = NOW + week * WEEK;
             assert!(store.save(&job, job.version).await.unwrap());
-            let early = store.queue_follow_up(&mbid, job.due_at - 1).await;
+            let early = store.queue_follow_up(kind, &mbid, job.due_at - 1).await;
             assert_eq!(early, Ok(false), "{reason}");
-            let due = store.queue_follow_up(&mbid, job.due_at).await;
+            let due = store.queue_follow_up(kind, &mbid, job.due_at).await;
             assert_eq!(due, Ok(true), "{reason}");
         }
     }
+    // Other tests count what the hour before their own clock created.
+    let done = "DELETE FROM fulfilment_jobs WHERE target_mbid LIKE 'c0c00000-0000-4000-8000-1%'";
+    assert_eq!(
+        connect().await.execute(done, &[]).await.unwrap(),
+        2 * super::RECHECKED.len() as u64
+    );
 
     let refused = "c0c00000-0000-4000-8000-000000000002";
-    let id = super::follow_up(refused, NOW).request_id;
-    assert!(store.queue_follow_up(refused, NOW).await.unwrap());
+    let id = super::follow_up(Recording, refused, NOW).request_id;
+    assert!(store
+        .queue_follow_up(Recording, refused, NOW)
+        .await
+        .unwrap());
     let mut job = store.get(&id).await.unwrap().unwrap();
     job.state = State::Failed {
         reason: "source_rejected".into(),
     };
     assert!(store.save(&job, 0).await.unwrap());
     assert!(!store
-        .queue_follow_up(refused, NOW + 9_999_999)
+        .queue_follow_up(Recording, refused, NOW + 9_999_999)
         .await
         .unwrap());
 
@@ -1113,9 +1386,89 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
     assert!(store.save(&job, 1).await.unwrap());
     assert!(admit(&store, "fu-member", refused, Origin::Human).await);
     assert!(!store
-        .queue_follow_up(refused, NOW + 9_999_999)
+        .queue_follow_up(Recording, refused, NOW + 9_999_999)
         .await
         .unwrap());
+}
+
+#[tokio::test]
+async fn a_live_play_starts_on_a_stream_its_revoked_key_still_held() {
+    use crate::private_listening::PrivateListening;
+    use crate::private_playback::{browser::ServiceOpen, PrivatePlayback};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut client = connect_to("nntune_admission_ci").await;
+    let mbid = "0a0a0a0a-0000-4000-8000-0000000000c2";
+    let held = |play: &str| {
+        format!(
+            r#"'t', '{play}', 1, {end}, 1, '{{"play":"{play}","epoch":1,"service_credential":"ntc-old"}}'"#,
+            end = NOW + 900
+        )
+    };
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('rotate-owner', 'rotate-owner@example.test', 1, 'admin', NULL),
+               ('rotate-bot', 'rotate-bot@example.test', 1, 'member', 'h-rotate-bot');
+             INSERT INTO service_accounts (user_id, created_at, max_concurrent_streams)
+               VALUES ('rotate-bot', 1, 2);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (712, 'h-rotate-bot', TRUE, 1, 'rotate-owner', 'admin',
+                'rotate-bot@example.test', 100, 'rotate-bot', 2);
+             INSERT INTO native_rest_credentials (id, user_id, key_prefix, key_hmac,
+                 pepper_version, scopes, created_at, expires_at, created_from_ip) VALUES
+               ('ntc-old', 'rotate-bot', 'ntk_fixture', 'ntc-old', 1, ARRAY['stream:read'], 1,
+                4000000000, '192.0.2.1');
+             INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch,
+                 expires_at, updated_at, browser_receipt)
+               VALUES ('rotate-bot', 'guild-1', {});
+             INSERT INTO playback_lease_slots (user_id, slot, session_id, track_id, play_id, epoch,
+                 expires_at, updated_at, browser_receipt, continuation_deadline)
+               VALUES ('rotate-bot', 1, 'guild-2', {}, {end});
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('rotate-play', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES ('rotate-play', 'rotate-bot', 1);",
+            held("private_browser_a"),
+            held("private_browser_b"),
+            end = NOW + 900,
+        ))
+        .await
+        .unwrap();
+    let observer = connect_to("nntune_admission_ci").await;
+    let store = PgFulfilmentStore::new(connect_to("nntune_admission_ci").await);
+    let mut live = job("rotate-play", "recording", mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-rotate-play"));
+    assert!(store.insert(&live).await.unwrap());
+
+    let policy = PrivateListening::parse(
+        r#"{"owner_user_id":"rotate-owner","invite_ids":[712],"expires_at":4000000000}"#,
+    );
+    let service = PrivatePlayback {
+        policy: policy.as_ref(),
+        grant_secret: b"synthetic live play grant secret 02",
+    };
+    let mut start = async || {
+        let at = || UNIX_EPOCH + Duration::from_secs(u64::try_from(NOW).unwrap());
+        service
+            .open_live_key(&mut client, "rotate-bot", mbid, "guild-3", at)
+            .await
+            .unwrap()
+    };
+    assert!(matches!(
+        start().await,
+        ServiceOpen::Held {
+            max_streams: 2,
+            retry_after_secs: 900
+        }
+    ));
+    let revoke = "UPDATE native_rest_credentials SET revoked_at = 2 WHERE id = 'ntc-old'";
+    observer.batch_execute(revoke).await.unwrap();
+    assert!(
+        matches!(start().await, ServiceOpen::Opened(_)),
+        "a revoked key's library plays no longer hold the streams"
+    );
 }
 
 #[tokio::test]
@@ -1338,8 +1691,11 @@ async fn a_reopened_delivery_stays_open_until_the_owner_resolves_it() {
 
     let all_open = "ro-back:open,ro-job:open,ro-shared:open,ro-undo:open";
     let queue = admin_queue_on(&mut pg, "ro-admin", 60).await.unwrap();
-    assert!(queue.unwrap().iter().all(|row| row.status == "open"));
-    assert!(member_sweep_on(&mut pg, "ro-a", 61).await.unwrap());
+    assert!(queue
+        .unwrap()
+        .iter()
+        .all(|row| row.request.status == "open"));
+    assert_eq!(member_sweep_on(&mut pg, "ro-a", 61).await.unwrap(), 0);
     assert_eq!(sweep_fulfilled_on(&pg, 62, None).await.unwrap(), 0);
     deliver("ro-job", 63).await;
     assert_eq!(statuses().await, all_open);
@@ -1390,7 +1746,7 @@ async fn a_reopened_delivery_stays_open_until_the_owner_resolves_it() {
     }
     let feed = format!("auto-popular.recording.{}", mbid(8));
     assert!(admit(&store, &feed, &mbid(8), Origin::AutoPopular).await);
-    let follow_up = super::follow_up(&mbid(9), NOW).request_id;
+    let follow_up = super::follow_up(Recording, &mbid(9), NOW).request_id;
     assert!(admit(&store, &follow_up, &mbid(9), Origin::AutoPopular).await);
     for (id, n) in ids.into_iter().zip([5, 6, 7, 9]) {
         assert!(admit(&store, id, &mbid(n), Origin::Human).await);
@@ -1607,6 +1963,7 @@ async fn a_held_request_finishes_from_the_catalogue_once_and_only_while_it_waits
             track_no: n,
             recording_mbid: rec(n),
             title: "Song".into(),
+            printed: None,
             length_ms: None,
         })
         .collect();
@@ -1701,7 +2058,7 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
     let release = |n: u32| format!("5e770000-0000-4000-8000-0000000002{n:02}");
     // Release, position, recording, owner, library, accepted: A, B and C are
     // the owner's; D waits unreleased, E is in another library, F is
-    // another account's.
+    // another account's. G to J are the owner's but no longer whole objects.
     let (x, y) = (rec(1), rec(2));
     let other = "5e770000-0000-4000-8000-0000000000e3";
     let rows = [
@@ -1712,6 +2069,10 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
         (4, 1, &x, "st-owner", library, -5),
         (5, 1, &x, "st-owner", other, 6),
         (6, 1, &x, "st-a", library, 7),
+        (7, 1, &x, "st-owner", library, 8),
+        (8, 1, &x, "st-owner", library, 9),
+        (9, 1, &x, "st-owner", library, 10),
+        (10, 1, &x, "st-owner", library, 11),
     ];
     let mut seed = "SET session_replication_role = replica;
         CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (track_id UUID PRIMARY KEY,
@@ -1737,7 +2098,21 @@ async fn catalogue_answers_each_walk(observer: &Client, rec: &dyn Fn(u32) -> Str
             release(at)
         );
     }
-    seed += "SET session_replication_role = origin;";
+    // B was uploaded two days ago. Its window lets storage delete it only while nothing plays it.
+    let object = |n: u32| format!("object_id = '5e770000-0000-4000-8000-0000000004{n:02}'");
+    seed += &format!(
+        "UPDATE storage_validated_digest_winners SET retain_until = now() - interval '1 day' WHERE {};
+         UPDATE storage_validated_digest_winners SET quarantined = true WHERE {};
+         UPDATE storage_validated_digest_winners SET deleting_at = now() WHERE {};
+         UPDATE storage_validated_digest_winners SET delete_until = now() + interval '1 hour' WHERE {};
+         DELETE FROM storage_validated_digest_references WHERE {};
+         SET session_replication_role = origin;",
+        object(2),
+        object(8),
+        object(9),
+        object(10),
+        object(11),
+    );
     observer.batch_execute(&seed).await.unwrap();
 
     let target = |kind, mbid: &str| Target {
@@ -1799,7 +2174,8 @@ const HOURS: &str = "d8a2b2d3-2e25-54b1-98aa-6d2f9dfbf2ef";
 // The same song on Paper Boats (track two) and Small Hours (track one).
 async fn creek_releases(db: &str, automatic: bool) {
     use crate::track_requests::{
-        member_job_states_on, member_requests_on, member_stage, sweep_fulfilled_on,
+        admin_requests_on, member_job_states_on, member_requests_on, member_stage,
+        sweep_fulfilled_on,
     };
     let pg = connect_to(db).await;
     pg.batch_execute(&format!(
@@ -1834,6 +2210,15 @@ async fn creek_releases(db: &str, automatic: bool) {
         let jobs = member_job_states_on(&pg, user).await.unwrap();
         member_stage(&rows[0].status, jobs.get("creek").map(String::as_str))
     };
+    // What the owner's queue says is still wanted, and whether it is already published.
+    let wanted = async || {
+        let queue = admin_requests_on(&pg).await.unwrap();
+        let row = queue.into_iter().find(|row| row.request.id == "creek");
+        (row.unwrap().wanted.into_iter())
+            .map(|choice| (choice.release_mbid.unwrap(), choice.published))
+            .collect::<Vec<_>>()
+    };
+    let choice = |release: &str, published| (release.to_string(), published);
     let store = PgFulfilmentStore::new(connect_to(db).await);
     let waiting = async || {
         let budget = super::fair_share::SourceBudget {
@@ -1860,6 +2245,8 @@ async fn creek_releases(db: &str, automatic: bool) {
         }
     }
     assert_eq!(snapshot().await, "open/0/-");
+    let both = [choice(PAPER, false), choice(HOURS, false)];
+    assert_eq!(wanted().await, both);
     for (release, at) in [(HOURS, 10), (PAPER, 20)] {
         let key = submissions
             .iter()
@@ -1871,20 +2258,36 @@ async fn creek_releases(db: &str, automatic: bool) {
             job("album", "release", release, Origin::Human).target,
             job("song", "recording", CREEK, Origin::Human).target,
         ];
+        if automatic {
+            let mut j = store.get(key).await.unwrap().unwrap();
+            j.state = State::Failed {
+                reason: "source_start_unconfirmed".into(),
+            };
+            assert!(store.save(&j, 0).await.unwrap());
+        }
         let publish = "UPDATE catalogue_s3_sources src SET accepted_seq = 1 FROM tracks t
                        WHERE t.id = src.track_id AND t.release_id = $1::text::uuid";
         assert_eq!(pg.execute(publish, &[&release]).await.unwrap(), 1);
+        let published = choice(release, true);
+        assert!(
+            wanted().await.contains(&published),
+            "published, not yet told"
+        );
         if automatic {
-            let mut j = store.get(key).await.unwrap().unwrap();
+            // The upload published this edition but was cut off before it settled the job.
+            let mut held = store.held(100).await.unwrap();
+            held.retain(|j| j.request_id.starts_with("creek"));
+            let mut j = held.pop().expect("the cron still finds the edition's job");
+            assert_eq!((j.request_id.as_str(), held.len()), (key, 0));
             j.state = State::Playable;
             j.updated_at = at;
             let race = PgFulfilmentStore::new(connect_to(db).await);
-            let (a, b) = tokio::join!(store.save(&j, 0), race.save(&j, 0));
+            let (a, b) = tokio::join!(store.save(&j, 1), race.save(&j, 1));
             assert_ne!(a.unwrap(), b.unwrap());
             j.state = State::Failed {
                 reason: "source_job_failed".into(),
             };
-            assert!(!store.save(&j, 0).await.unwrap());
+            assert!(!store.save(&j, 1).await.unwrap());
         } else {
             super::manual_album::settle(&store, &album, at)
                 .await
@@ -1904,6 +2307,7 @@ async fn creek_releases(db: &str, automatic: bool) {
             .unwrap();
             sweep_fulfilled_on(&pg, 15, Some("boats")).await.unwrap();
             assert_eq!(snapshot().await, "open/0/hours");
+            assert_eq!(wanted().await, both[..1]);
             assert_eq!(stage("boats").await, "queued");
             assert_eq!(stage("hours").await, "ready");
             if !automatic {
@@ -1913,6 +2317,7 @@ async fn creek_releases(db: &str, automatic: bool) {
         }
     }
     assert_eq!(snapshot().await, "fulfilled/1/boats,hours");
+    assert!(wanted().await.is_empty());
     assert_eq!(stage("boats").await, "ready");
     assert!(waiting().await.is_empty());
     let heard = text(
@@ -1927,4 +2332,633 @@ async fn creek_releases(db: &str, automatic: bool) {
     )
     .await;
     assert_eq!(heard, "hours/10/1,boats/20/2");
+}
+
+#[tokio::test]
+async fn a_live_play_follows_the_private_listening_cohort_and_its_deadline() {
+    use crate::private_listening::PrivateListening;
+    use crate::private_playback::{browser::ServiceOpen, PrivatePlayback};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut client = connect_to("nntune_admission_ci").await;
+    let mbid = "0a0a0a0a-0000-4000-8000-0000000000c1";
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('live-owner', 'live-owner@example.test', 1, 'admin', NULL),
+               ('live-bot', 'live-bot@example.test', 1, 'member', 'h-live-bot');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('live-bot', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (711, 'h-live-bot', TRUE, 1, 'live-owner', 'admin', 'live-bot@example.test', 100,
+                'live-bot', 2);
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('live-play', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES ('live-play', 'live-bot', 1);"
+        ))
+        .await
+        .unwrap();
+    let observer = connect_to("nntune_admission_ci").await;
+    let store = PgFulfilmentStore::new(connect_to("nntune_admission_ci").await);
+    let mut live = job("live-play", "recording", mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-live-play"));
+    assert!(store.insert(&live).await.unwrap());
+
+    let now = u64::try_from(NOW).unwrap();
+    let mut end_of_play = async |invites: &str, deadline: u64| {
+        let policy = PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"live-owner","invite_ids":{invites},"expires_at":{deadline}}}"#
+        ));
+        let service = PrivatePlayback {
+            policy: policy.as_ref(),
+            grant_secret: b"synthetic live play grant secret 01",
+        };
+        let at = || UNIX_EPOCH + Duration::from_secs(now);
+        match service
+            .open_live_key(&mut client, "live-bot", mbid, "guild-1", at)
+            .await
+            .unwrap()
+        {
+            ServiceOpen::Opened(play) => {
+                assert_eq!(play.grant.exp_unix, play.lease.expires_at);
+                Some(play.lease.expires_at - now)
+            }
+            ServiceOpen::Refused => None,
+            _ => panic!("expected an opened or a refused live play"),
+        }
+    };
+    let far = now + 86_400;
+    let named = end_of_play("[711]", far).await;
+    let near_the_deadline = end_of_play("[711]", now + 60).await;
+    let after_the_deadline = end_of_play("[711]", now).await;
+    let removed_from_the_cohort = end_of_play("[]", far).await;
+    let revoke = "UPDATE invite_codes SET revoked_at = 3 WHERE id = 711";
+    observer.batch_execute(revoke).await.unwrap();
+    let revoked_invite = end_of_play("[711]", far).await;
+    assert_eq!(
+        [
+            named,
+            near_the_deadline,
+            after_the_deadline,
+            removed_from_the_cohort,
+            revoked_invite
+        ],
+        [Some(900), Some(60), None, None, None]
+    );
+}
+
+#[tokio::test]
+async fn a_live_request_is_charged_and_started_only_inside_the_private_listening_cohort() {
+    use super::fixtures::{confirmed_match, deps, REC as SONG};
+    use crate::handlers::tests::live_request_on;
+    use crate::private_listening::PrivateListening;
+    use crate::worker_entry::{search_store_for_postgres_test, TEST_LIVE_SOURCE};
+
+    let database = "nntune_request_quota_ci";
+    let client = connect_to(database).await;
+    client
+        .batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS public.catalogue_s3_sources (track_id UUID,
+               source_job_id TEXT, accepted_seq BIGINT, object_id UUID);
+             INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('ask-owner', 'ask-owner@example.test', 1, 'admin', NULL),
+               ('ask-bot', 'ask-bot@example.test', 1, 'member', 'h-ask-bot');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('ask-bot', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (721, 'h-ask-bot', TRUE, 1, 'ask-owner', 'admin', 'ask-bot@example.test', 100,
+                'ask-bot', 2);
+             INSERT INTO mb_artist (mbid, name)
+               VALUES ('0a0a0a0a-0000-4000-8000-0000000000d1', 'Artist');
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES
+               ('0a0a0a0a-0000-4000-8000-0000000000d2', '0a0a0a0a-0000-4000-8000-0000000000d1',
+                'Album');
+             INSERT INTO mb_recording (mbid, release_mbid, title)
+               VALUES ('{SONG}', '0a0a0a0a-0000-4000-8000-0000000000d2', 'Song');"
+        ))
+        .await
+        .unwrap();
+    let source = std::rc::Rc::new(deps(confirmed_match()));
+    TEST_LIVE_SOURCE.set(Some(source.clone()));
+    let connect = move || async move { Ok(connect_to(database).await) };
+    let scope = ([1; 16], [2; 16], [3; 16], "synthetic-bucket", [4; 16]);
+    let store = search_store_for_postgres_test(connect, scope);
+
+    let now = u64::try_from(NOW).unwrap();
+    let ask = async |cohort: Option<(&str, u64)>| {
+        let policy = cohort.map(|(invites, deadline)| {
+            PrivateListening::parse(&format!(
+                r#"{{"owner_user_id":"ask-owner","invite_ids":{invites},"expires_at":{deadline}}}"#
+            ))
+            .unwrap()
+        });
+        let response = live_request_on(&store, policy, ("ask-bot", SONG), now).await;
+        let said: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let charged =
+            "SELECT count(*)::text FROM track_request_supporters WHERE user_id = 'ask-bot'";
+        let charged = text(&client, charged).await;
+        let started = source.source.started.borrow_mut().drain(..).count();
+        client
+            .batch_execute(&format!(
+                "DELETE FROM fulfilment_jobs WHERE target_mbid = '{SONG}';
+                 DELETE FROM track_requests WHERE target_mbid = '{SONG}';"
+            ))
+            .await
+            .unwrap();
+        let status = said["status"].as_str().unwrap_or_default();
+        format!(
+            "{} {status}, charged {charged}, started {started}",
+            response.status
+        )
+    };
+    let far = now + 86_400;
+    let unset = ask(None).await;
+    let named = ask(Some(("[721]", far))).await;
+    let after_the_deadline = ask(Some(("[721]", now))).await;
+    let removed_from_the_cohort = ask(Some(("[]", far))).await;
+    let revoke = "UPDATE invite_codes SET revoked_at = 3 WHERE id = 721";
+    client.batch_execute(revoke).await.unwrap();
+    let revoked_invite = ask(Some(("[721]", far))).await;
+    TEST_LIVE_SOURCE.set(None);
+
+    let live = "200 live, charged 1, started 1";
+    let refused = "200 not_available, charged 0, started 0";
+    assert_eq!(
+        [
+            unset,
+            named,
+            after_the_deadline,
+            removed_from_the_cohort,
+            revoked_invite
+        ],
+        [live, live, refused, refused, refused]
+    );
+}
+
+#[tokio::test]
+async fn a_release_follow_up_can_repair_a_playable_job_and_recheck_the_same_edition() {
+    let store = PgFulfilmentStore::new(connect().await);
+    let mbid = "a0a00000-0000-4000-8000-000000000ecd";
+    let mut old = job("old-release", "release", mbid, Origin::Human);
+    old.state = State::Playable;
+    assert!(store.insert(&old).await.unwrap());
+    let id = format!("follow-up.release.{mbid}");
+    let targets = [mbid];
+    let reasons = || store.follow_up_reasons(Release, &targets);
+    assert!(reasons().await.unwrap().is_empty());
+    let mut repair = job(&id, "release", mbid, Origin::AutoPopular);
+    assert!(store.insert(&repair).await.unwrap());
+    assert!(!store.insert(&repair).await.unwrap());
+    assert!(!store.queue_follow_up(Release, mbid, NOW).await.unwrap());
+    assert_eq!(
+        reasons().await.unwrap()[mbid].as_deref(),
+        Some("fetch_pending")
+    );
+    let week = 7 * 86400;
+    repair.state = State::Failed {
+        reason: "not_on_source".into(),
+    };
+    repair.due_at = NOW + week;
+    assert!(store.save(&repair, 0).await.unwrap());
+    assert_eq!(
+        reasons().await.unwrap()[mbid].as_deref(),
+        Some("not_on_source")
+    );
+    let budget = super::fair_share::SourceBudget {
+        max_jobs_per_hour: 12,
+        max_concurrent: 1,
+    };
+    assert_eq!(
+        store.recheck_follow_ups(budget, NOW + week - 1).await,
+        Ok(0)
+    );
+    assert_eq!(store.recheck_follow_ups(budget, NOW + week).await, Ok(1));
+    let requeued = store.get(&id).await.unwrap().unwrap();
+    assert_eq!(requeued.state, State::Queued);
+    assert_eq!(requeued.target, old.target);
+    assert_eq!(store.follow_up_room(budget, NOW + week).await, Ok(5));
+    assert_eq!(store.get("old-release").await.unwrap(), Some(old));
+}
+
+#[tokio::test]
+async fn weekly_recheck_bounds_the_due_batch_and_keeps_a_busy_target_due() {
+    let own = connect().await;
+    own.batch_execute(
+        "CREATE TEMP TABLE fulfilment_jobs (LIKE public.fulfilment_jobs INCLUDING ALL)",
+    )
+    .await
+    .unwrap();
+    let ids = ["first", "second", "third", "fourth", "later"]
+        .map(|mbid| format!("follow-up.recording.{mbid}"));
+    for (i, id) in ids.iter().enumerate() {
+        let due = if i == 4 {
+            NOW + 7200
+        } else {
+            NOW - 10 + i as i64
+        };
+        let mut job = job(
+            id,
+            "recording",
+            id.rsplit('.').next().unwrap(),
+            Origin::AutoPopular,
+        );
+        job.state = State::Failed {
+            reason: "not_on_source".into(),
+        };
+        job.created_at = NOW - 86400;
+        job.due_at = due;
+        job.requeues = 3;
+        let doc = serde_json::to_string(&job).unwrap();
+        own.execute(
+            "INSERT INTO fulfilment_jobs (request_id, job, holds_slot) VALUES ($1, $2::text::jsonb, false)",
+            &[id, &doc],
+        )
+        .await
+        .unwrap();
+    }
+    let store = PgFulfilmentStore::new(own);
+    let mut other = connect().await;
+    let lock = other.transaction().await.unwrap();
+    lock.query_one(
+        "SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:recording:first'))",
+        &[],
+    )
+    .await
+    .unwrap();
+    let budget = super::fair_share::SourceBudget {
+        max_jobs_per_hour: 4,
+        max_concurrent: 1,
+    };
+
+    assert_eq!(store.recheck_follow_ups(budget, NOW).await, Ok(1));
+    assert_eq!(store.get(&ids[0]).await.unwrap().unwrap().version, 0);
+    let second = store.get(&ids[1]).await.unwrap().unwrap();
+    assert_eq!(
+        (second.state, second.version, second.requeues),
+        (State::Queued, 1, 3)
+    );
+    assert_eq!(store.get(&ids[2]).await.unwrap().unwrap().version, 0);
+    lock.commit().await.unwrap();
+
+    assert_eq!(store.recheck_follow_ups(budget, NOW).await, Ok(1));
+    assert_eq!(store.recheck_follow_ups(budget, NOW).await, Ok(0));
+    assert_eq!(store.recheck_follow_ups(budget, NOW + 3600).await, Ok(2));
+    for id in &ids[..4] {
+        let job = store.get(id).await.unwrap().unwrap();
+        assert_eq!(
+            (job.state, job.version, job.requeues),
+            (State::Queued, 1, 3)
+        );
+    }
+    assert_eq!(store.get(&ids[4]).await.unwrap().unwrap().version, 0);
+}
+
+/// What the member list says of a gap: nothing is known of it, or the stage of its follow-up.
+async fn stage(pg: &Client, kind: super::TargetKind, mbid: &str) -> Option<Option<String>> {
+    let jobs = super::follow_up_jobs(pg, kind, &[mbid]).await.unwrap();
+    jobs.into_values().next().map(|job| job.1)
+}
+
+#[tokio::test]
+async fn a_follow_up_is_promised_only_while_it_runs_or_will_be_tried_again() {
+    let pg = connect().await;
+    let store = PgFulfilmentStore::new(connect().await);
+    let queued = Some(Some("queued".to_owned()));
+    for (kind, mbid) in [
+        (Release, "a0a00000-0000-4000-8000-000000000ed1"),
+        (Recording, "a0a00000-0000-4000-8000-000000000ed2"),
+    ] {
+        let fail = |reason: &'static str, now| {
+            let (store, id) = (&store, super::follow_up(kind, mbid, NOW).request_id);
+            async move {
+                let mut job = store.get(&id).await.unwrap().unwrap();
+                (job.state, job.updated_at) = (
+                    State::Failed {
+                        reason: reason.into(),
+                    },
+                    now,
+                );
+                job.due_at = now + 7 * 86_400;
+                let version = job.version;
+                assert!(store.save(&job, version).await.unwrap());
+            }
+        };
+        assert_eq!(stage(&pg, kind, mbid).await, None);
+        assert!(store.queue_follow_up(kind, mbid, NOW).await.unwrap());
+        assert_eq!(stage(&pg, kind, mbid).await, queued);
+
+        let mut now = NOW;
+        for retries in 0..7 {
+            fail("source_unavailable", now).await;
+            assert_eq!(stage(&pg, kind, mbid).await, queued, "{retries}");
+            now += 3600 << retries;
+            assert!(store.queue_follow_up(kind, mbid, now).await.unwrap());
+        }
+        for reason in [
+            "source_unavailable",
+            "not_on_source",
+            "album_tracklist_mismatch",
+        ] {
+            fail(reason, now).await;
+            assert_eq!(stage(&pg, kind, mbid).await, Some(None), "{reason}");
+        }
+
+        let mut job = store
+            .get(&super::follow_up(kind, mbid, NOW).request_id)
+            .await;
+        let job = job.as_mut().unwrap().as_mut().unwrap();
+        job.state = fetching(Some("source-job"));
+        assert!(store.save(job, job.version).await.unwrap());
+        assert_eq!(stage(&pg, kind, mbid).await, Some(Some("fetching".into())));
+        job.version += 1;
+        job.state = State::Playable;
+        assert!(store.save(job, job.version).await.unwrap());
+        assert_eq!(stage(&pg, kind, mbid).await, Some(None));
+    }
+
+    // Nothing tries a member's own failed job again, so it is no promise either.
+    let song = "a0a00000-0000-4000-8000-000000000ed3";
+    let mut own = job("stage-own", "recording", song, Origin::Human);
+    own.state = State::Failed {
+        reason: "source_unavailable".into(),
+    };
+    assert!(store.insert(&own).await.unwrap());
+    assert_eq!(stage(&pg, Recording, song).await, Some(None));
+}
+
+#[tokio::test]
+async fn the_member_list_keeps_a_link_that_plays_for_an_edition_the_mirror_has_no_tracks_of() {
+    use crate::handlers::tests::track_requests_http::{listed_on, RELEASE, SONG_A, SONG_B};
+    let group = "7a1c0e1e-0000-4000-8000-0000000000e0";
+    let sibling = "7a1c0e1e-0000-4000-8000-0000000000e1";
+    let pg = connect().await;
+    pg.batch_execute(&format!(
+        "INSERT INTO mb_release_group (mbid, name) VALUES ('{group}', 'Fixture');
+         INSERT INTO mb_release (mbid, title, year, release_group_mbid) VALUES
+           ('{RELEASE}', 'Fixture', 2020, '{group}'), ('{sibling}', 'Fixture', 2000, '{group}');
+         INSERT INTO mb_recording (mbid, title) VALUES ('{SONG_A}', 'A'), ('{SONG_B}', 'B');
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           VALUES ('{sibling}', '{SONG_B}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    // What the row's link opens: the edition shown, its playable songs and the editions that play.
+    let opened = async |pg: &Client, song: &str, release: &str| {
+        let mut copies = crate::catalogue::Playable::default();
+        let audio = crate::catalogue::Audio {
+            release: Some(release.into()),
+            track_id: None,
+            position: Some((1, 1)),
+        };
+        copies.add(song.into(), audio);
+        let kind = crate::catalogue_detail::Kind::ReleaseGroup;
+        let page = crate::catalogue_detail::read(pg, kind, RELEASE, None).await;
+        let page = page.unwrap().unwrap().render(
+            &copies,
+            &Default::default(),
+            true,
+            &Default::default(),
+            &Default::default(),
+        );
+        let ids = |list: &str, key: &str| -> Vec<String> {
+            let rows = page[list].as_array().unwrap().iter();
+            rows.map(|row| row[key].as_str().unwrap().into()).collect()
+        };
+        (
+            page["album"]["release_mbid"].as_str().unwrap().to_owned(),
+            ids("tracks", "mbid"),
+            ids("versions", "release_mbid"),
+        )
+    };
+    let page = |shown: &str, songs: &[&str], versions: &[&str]| {
+        let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        (shown.to_owned(), owned(songs), owned(versions))
+    };
+    assert_eq!(
+        opened(&pg, SONG_B, sibling).await,
+        page(sibling, &[SONG_B], &[sibling])
+    );
+    let mut pg = pg;
+    for copies in [&[(SONG_B, sibling)][..], &[]] {
+        let (back, progress, playable) = listed_on(pg, copies).await;
+        assert_eq!((progress.as_str(), playable), ("incomplete", Some(true)));
+        pg = back;
+    }
+    pg.batch_execute(&format!(
+        "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           VALUES ('{RELEASE}', '{SONG_A}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        opened(&pg, SONG_A, RELEASE).await,
+        page(RELEASE, &[SONG_A], &[RELEASE])
+    );
+    assert_eq!(
+        opened(&pg, SONG_B, sibling).await,
+        page(RELEASE, &[], &[sibling, RELEASE])
+    );
+    for (copies, expected) in [
+        (&[(SONG_A, RELEASE)][..], ("ready", None)),
+        (&[(SONG_B, sibling)], ("incomplete", Some(true))),
+        (&[], ("incomplete", Some(false))),
+    ] {
+        let (back, progress, playable) = listed_on(pg, copies).await;
+        assert_eq!((progress.as_str(), playable), expected, "{copies:?}");
+        pg = back;
+    }
+}
+
+#[tokio::test]
+async fn the_member_list_can_look_up_an_edition_by_release_without_losing_its_siblings() {
+    let pg = connect().await;
+    let group = "a0a00000-0000-4000-8000-000000000ec0";
+    let first = "a0a00000-0000-4000-8000-000000000ec1";
+    let later = "a0a00000-0000-4000-8000-000000000ec2";
+    let song = "a0a00000-0000-4000-8000-000000000ec3";
+    pg.batch_execute(&format!(
+        "INSERT INTO mb_release_group (mbid, name) VALUES ('{group}', 'Fixture');
+         INSERT INTO mb_release (mbid, title, year, release_group_mbid) VALUES
+           ('{first}', 'Fixture', 2000, '{group}'), ('{later}', 'Fixture', 2020, '{group}');
+         INSERT INTO mb_recording (mbid, title) VALUES ('{song}', 'Song');
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
+           ('{first}', '{song}', 1, 1), ('{later}', '{song}', 1, 1);"
+    ))
+    .await
+    .unwrap();
+    let mut copies = crate::catalogue::Playable::default();
+    copies.add(
+        song.into(),
+        crate::catalogue::Audio {
+            release: Some(first.into()),
+            track_id: None,
+            position: Some((1, 1)),
+        },
+    );
+    let pages = crate::catalogue_detail::group_editions(&pg, &[later])
+        .await
+        .unwrap();
+    assert_eq!(pages.len(), 1);
+    let mut page = pages.into_iter().next().unwrap();
+    page.requested = Some(later.into());
+    assert_eq!(page.shown_playable(&copies), (Some(later.into()), false));
+    let pages = crate::catalogue_detail::group_editions(&pg, &[group])
+        .await
+        .unwrap();
+    assert_eq!(
+        pages[0].clone().shown_playable(&copies),
+        (Some(first.into()), true)
+    );
+}
+
+#[tokio::test]
+async fn a_wait_for_the_import_rights_spends_no_pull_deadline() {
+    let store = PgFulfilmentStore::new(connect().await);
+    let mut pulling = job(
+        "pause-pulling",
+        "recording",
+        "a0a00000-0000-4000-8000-000000000ee1",
+        Origin::Human,
+    );
+    let mut state = serde_json::to_value(fetching(Some("source-job"))).unwrap();
+    state["state"] = "pulling".into();
+    state["files"] = json!([]);
+    pulling.state = serde_json::from_value(state).unwrap();
+    let mut started = pulling.clone();
+    started.request_id = "pause-fetching".into();
+    started.target.mbid = "a0a00000-0000-4000-8000-000000000ee2".into();
+    started.state = fetching(Some("other-job"));
+    for job in [&pulling, &started] {
+        assert!(store.insert(job).await.unwrap());
+    }
+
+    assert_eq!(store.pause_pulls().await, Ok(1));
+    assert_eq!(store.pause_pulls().await, Ok(0), "marked once");
+    let marked = store.get("pause-pulling").await.unwrap().unwrap();
+    // The worker restarts the deadline of a job that carries this mark.
+    pulling.last_error = Some(super::transitions::IMPORTS_PAUSED.into());
+    pulling.version = 1;
+    assert_eq!(marked, pulling);
+    assert_eq!(store.get("pause-fetching").await.unwrap(), Some(started));
+    let done = "DELETE FROM fulfilment_jobs WHERE request_id LIKE 'pause-%'";
+    connect().await.execute(done, &[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn expired_publication_can_retry_staging_and_promotion_but_a_wrong_position_cannot() {
+    use super::import_failure::{failure, Failure};
+    let mut pg = connect().await;
+    let tx = pg
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+        .start()
+        .await
+        .unwrap();
+    tx.batch_execute(include_str!("../../tests/fixtures/flac_import_fixture.sql"))
+        .await
+        .unwrap();
+    tx.batch_execute(
+        "SELECT pg_temp.seed_scopes();
+        SELECT pg_temp.record(1, 'flac-owner', pg_temp.u(11), pg_temp.u(201), 1, 1);
+        SELECT pg_temp.track(pg_temp.u(201), 1, 1);
+        SELECT pg_temp.track(pg_temp.u(201), 1, 2);",
+    )
+    .await
+    .unwrap();
+    for (track, until, expected) in [
+        ("NULL", "clock_timestamp()", Failure::Unconfirmed),
+        (
+            "pg_temp.track(pg_temp.u(201), 1, 1)",
+            "clock_timestamp()",
+            Failure::Unconfirmed,
+        ),
+        (
+            "pg_temp.track(pg_temp.u(201), 1, 2)",
+            "'infinity'",
+            Failure::Refused,
+        ),
+    ] {
+        tx.batch_execute("SAVEPOINT attempt").await.unwrap();
+        let query = format!(
+            "SELECT public.flac_import_publish('flac-owner', pg_temp.u(101), {track}, {until})"
+        );
+        let error = tx.batch_execute(&query).await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION)
+        );
+        assert_eq!(failure(error), expected);
+        tx.batch_execute("ROLLBACK TO attempt").await.unwrap();
+    }
+    tx.rollback().await.unwrap();
+}
+
+// Paper Boats lists Lake at 1-1 and 2-1. A choice without a position is the song anywhere on the
+// release, so either copy delivers it, while a choice of 2-1 waits for that one.
+async fn song_listed_twice(db: &str) {
+    use crate::member_playlists::Place;
+    use crate::track_requests::admin_requests_on;
+    const LAKE: &str = "334941db-38b9-5e42-8363-010e7811a3f6";
+    let pg = connect_to(db).await;
+    pg.batch_execute(&format!(
+        "INSERT INTO users (id,email,created_at) VALUES
+          ('anywhere','anywhere@example.test',1),('second','second@example.test',1);
+         INSERT INTO track_requests (id,target_kind,target_mbid,title,created_at)
+          VALUES ('lake','recording','{LAKE}','Lake',1);
+         INSERT INTO track_request_supporters
+          (request_id,user_id,requested_at,release_mbid,medium_no,track_no)
+          VALUES ('lake','anywhere',1,'{PAPER}',NULL,NULL),('lake','second',2,'{PAPER}',2,1);
+         WITH held AS (INSERT INTO tracks (id,mbid,release_id,title,medium_no,track_no,duration_ms)
+           VALUES (gen_random_uuid(),'{LAKE}','{PAPER}','Lake',1,1,180000),
+                  (gen_random_uuid(),'{LAKE}','{PAPER}','Lake',2,1,180000) RETURNING id)
+         INSERT INTO catalogue_s3_sources SELECT id,-1 FROM held;"
+    ))
+    .await
+    .unwrap();
+    let wanted = async || {
+        let queue = admin_requests_on(&pg).await.unwrap();
+        let row = queue.into_iter().find(|row| row.request.id == "lake");
+        (row.unwrap().wanted.into_iter())
+            .map(|choice| (choice.place, choice.published))
+            .collect::<Vec<_>>()
+    };
+    let told = async || {
+        let sql = "SELECT COALESCE(string_agg(user_id, ',' ORDER BY user_id), '-') \
+                   FROM track_request_notices WHERE request_id = 'lake'";
+        text(&pg, sql).await
+    };
+    let second = Some(Place {
+        medium_no: 2,
+        track_no: 1,
+    });
+    assert_eq!(wanted().await, [(None, false), (second, false)]);
+    let store = PgFulfilmentStore::new(connect_to(db).await);
+    let album = [
+        job("album", "release", PAPER, Origin::Human).target,
+        job("song", "recording", LAKE, Origin::Human).target,
+    ];
+    let mut steps = Vec::new();
+    for disc in [1i32, 2] {
+        let publish = "UPDATE catalogue_s3_sources src SET accepted_seq = 1 FROM tracks t \
+                       WHERE t.id = src.track_id AND t.mbid = $1::text::uuid AND t.medium_no = $2";
+        assert_eq!(pg.execute(publish, &[&LAKE, &disc]).await.unwrap(), 1);
+        let listed = wanted().await;
+        let at = 30 + i64::from(disc);
+        super::manual_album::settle(&store, &album, at)
+            .await
+            .unwrap();
+        steps.push((listed, wanted().await, told().await));
+    }
+    assert_eq!(
+        steps,
+        [
+            (
+                vec![(None, true), (second, false)],
+                vec![(second, false)],
+                "anywhere".to_string()
+            ),
+            (vec![(second, true)], vec![], "anywhere,second".to_string()),
+        ]
+    );
 }

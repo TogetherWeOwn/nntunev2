@@ -8,8 +8,8 @@ use super::import::Decoded;
 use super::matching::{match_target, still_matched};
 use super::placement::{codes, place, Delivered, Placement, Reference, Slot};
 use super::transitions::{
-    fail, mismatch, not_on_source, retry, source_failure, transition, wait, IMPORTS_PAUSED,
-    PLACEMENT_CLOSED, POLL_SECS,
+    fail, mismatch, nobody_waits, not_on_source, retry, source_failure, transition, wait,
+    IMPORTS_PAUSED, PLACEMENT_CLOSED, POLL_SECS,
 };
 use super::{
     is_follow_up, Checked, Chosen, Entry, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
@@ -43,6 +43,8 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
         return Ok(report);
     }
     let (mut at, pull_by) = (now, now + PULL_BUDGET_SECS);
+    let held = deps.store().source_starts().await?;
+    deps.source().settle_starts(&held).await;
     while run_round(deps, at, pull_by, &mut report).await? {
         match clock(deps) {
             Some(clock) if clock - now < PULL_WINDOW_SECS => at = clock.max(now),
@@ -140,6 +142,31 @@ fn unconfirmed(s: &FulfilmentSettings, job: Job, now: i64) -> Job {
     retry(&endless, job, "source_unconfirmed", now)
 }
 
+/// What a job that its source no longer has becomes. A restore of the source's ledger ended or
+/// forgot it, so the request is still unmet, and it looks for its audio again. That needs a new
+/// start, and only the final close of the old one makes room for it. `None` is any other answer.
+async fn lost<S: MusicSource>(
+    source: &S,
+    read: &Result<FetchJob, MusicSourceError>,
+    job: &Job,
+    now: i64,
+) -> Option<Job> {
+    let undone = matches!(read, Ok(f) if f.state == JobState::Undone);
+    // Without a start, a 404 can also hide a job that runs.
+    let forgotten = read == &Err(E::NotFound) && job.source_start.is_some();
+    if !undone && !forgotten {
+        return None;
+    }
+    let over = match &job.source_start {
+        Some(start) => source.close_start(start).await,
+        None => true,
+    };
+    match over {
+        true => Some(transition(job.clone(), State::Matching, now, now)),
+        false => undone.then(|| later(job.clone(), now + POLL_SECS)),
+    }
+}
+
 fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
     let (slot_reserved, source_job_id) = (true, id);
     State::Fetching {
@@ -147,6 +174,15 @@ fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
         chosen,
         slot_reserved,
         source_job_id,
+    }
+}
+
+fn unreserved(scope: FetchScope, chosen: Chosen) -> State {
+    State::Fetching {
+        scope,
+        chosen,
+        slot_reserved: false,
+        source_job_id: None,
     }
 }
 
@@ -217,7 +253,10 @@ async fn step<D: FulfilmentDeps>(
             {
                 return Ok(wait(job, None, "waiting_for_slot", now));
             }
-            transition(job, held(scope, chosen, None), now, now)
+            // Only a job that the source accepted ends a row of failed tries to open a start.
+            let attempts = job.attempts;
+            let next = transition(job, held(scope, chosen, None), now, now);
+            Job { attempts, ..next }
         }
         State::Fetching {
             scope,
@@ -229,20 +268,52 @@ async fn step<D: FulfilmentDeps>(
             else {
                 return Ok(fail(job, "invalid_source_id", now));
             };
+            let source = deps.source();
             if job.last_error.as_deref() == Some(START_SENT) && !claimed {
+                if let Some(start) = &job.source_start {
+                    source.close_start(start).await;
+                }
                 return Ok(fail(job, "source_start_unconfirmed", now));
             }
             if !claimed {
+                // An earlier start of this job is over, and only someone who waits is worth another.
+                if job.source_start.is_some() && !deps.store().still_wanted(&job.request_id).await?
+                {
+                    return Ok(nobody_waits(job, now));
+                }
+                let start = match source.open_start(settings.max_simultaneous).await {
+                    Ok(start) => start,
+                    Err(e) => {
+                        job.state = unreserved(scope, chosen);
+                        return Ok(match e {
+                            E::NoSlot(why) => wait(job, None, why, now),
+                            e => source_failure(settings, job, e, now),
+                        });
+                    }
+                };
+                job.source_start = start;
                 job.last_error = Some(START_SENT.to_owned());
                 return Ok(job);
             }
-            match deps.source().start_fetch(&request).await {
+            let start = job.source_start.clone();
+            let answer = source.start_as(&request, start.as_ref()).await;
+            // Whatever went wrong, a closed start can no longer make a job.
+            let over = match (&answer, &start) {
+                (Err(_), Some(start)) => source.close_start(start).await,
+                _ => start.is_none(),
+            };
+            match answer {
                 Ok(fetch) => {
                     let state = held(scope, chosen, Some(fetch.job_id.to_string()));
                     transition(job, state, now, now)
                 }
                 Err(E::Timeout | E::Transport | E::Server { .. } | E::BadResponse(_)) => {
                     fail(job, "source_start_unconfirmed", now)
+                }
+                Err(E::NotFound) if !over => fail(job, "source_start_unconfirmed", now),
+                Err(E::NoSlot(why)) => {
+                    job.state = unreserved(scope, chosen);
+                    wait(job, None, why, now)
                 }
                 Err(e) => held_failure(settings, job, e, now),
             }
@@ -256,7 +327,17 @@ async fn step<D: FulfilmentDeps>(
             let Ok(job_id) = JobId::parse(&id) else {
                 return Ok(fail(job, "invalid_source_id", now));
             };
-            match deps.source().job_status(&job_id).await {
+            let read = deps.source().job_status(&job_id).await;
+            if let Some(next) = lost(deps.source(), &read, &job, now).await {
+                return Ok(next);
+            }
+            if let Some(start) = &job.source_start {
+                let ended = matches!(&read, Ok(f) if f.job_id == job_id && !matches!(f.state, JobState::Queued | JobState::Running));
+                if ended {
+                    deps.source().close_start(start).await;
+                }
+            }
+            match read {
                 Ok(f) if f.job_id != job_id => unconfirmed(settings, job, now),
                 Ok(f) if !same_item(scope, &chosen, &job.request_id, &f) => {
                     // A cancellation for another item cannot release this reservation.
@@ -273,7 +354,7 @@ async fn step<D: FulfilmentDeps>(
                         wait(job, Some(3600), "fetch_overdue", now)
                     }
                     JobState::Queued | JobState::Running => later(job, now + POLL_SECS),
-                    JobState::Failed { .. } | JobState::Cancelled => {
+                    JobState::Failed { .. } | JobState::Cancelled | JobState::Undone => {
                         fail(job, "source_job_failed", now)
                     }
                     JobState::Completed { files } if files.len() > MAX_JOB_FILES => {
@@ -290,7 +371,8 @@ async fn step<D: FulfilmentDeps>(
                             }
                             _ => None,
                         };
-                        let mut files = identify_files(&job.target, &chosen, files);
+                        let mut files =
+                            identify_files(&job.target, &chosen, files, album.is_some());
                         // Every expected disc and track must arrive as its own recording
                         // before any new track of the release is published.
                         match album {
@@ -328,7 +410,9 @@ async fn step<D: FulfilmentDeps>(
                         transition(job, state, now, now)
                     }
                 },
-                Err(e) => held_failure(settings, job, e, now),
+                // No refusal proves the accepted job ended: a 404 also covers
+                // a running job that this key cannot see.
+                Err(_) => unconfirmed(settings, job, now),
             }
         }
         // Paused: nothing is pulled, so no import starts. Tracks the job
@@ -429,7 +513,13 @@ async fn step<D: FulfilmentDeps>(
                     // A file already held there, such as an owner's upload,
                     // counts only as the exact audio it holds.
                     Ok(Pulled::Checked(Checked::Serving(ticket))) => {
-                        let audio = deps.ingest().audio(&ticket).await.ok().flatten();
+                        let audio = match deps.ingest().audio(&ticket).await {
+                            Ok(audio) => audio,
+                            Err(e) => {
+                                failed.get_or_insert(PullError::Handoff(e));
+                                continue;
+                            }
+                        };
                         files[i].ticket = Some(ticket);
                         Delivered {
                             audio,
@@ -482,10 +572,17 @@ async fn step<D: FulfilmentDeps>(
             }
             if let Some(e) = failed {
                 let job = keep(files);
+                if matches!(e, PullError::Source(E::NotFound)) {
+                    let read = deps.source().job_status(&job_id).await;
+                    if let Some(next) = lost(deps.source(), &read, &job, now).await {
+                        return Ok(next);
+                    }
+                }
                 return Ok(match e {
                     PullError::FileId => fail(job, "invalid_source_id", now),
-                    PullError::Link => retry(settings, job, "link_unusable", now),
                     PullError::TimedOut => retry(settings, job, "pull_timed_out", now),
+                    PullError::Source(E::LinkExpired) => retry(settings, job, "link_expired", now),
+                    PullError::Source(E::BadResponse(_)) => fail(job, "link_unusable", now),
                     PullError::Source(e) => source_failure(settings, job, e, now),
                     PullError::Handoff(e) if e.code == DIGEST_RESERVED => {
                         wait(job, Some(RESERVED_RECHECK_SECS), e.code, now)
@@ -537,10 +634,13 @@ async fn step<D: FulfilmentDeps>(
                 let Some(release) = choice.release_mbid.as_deref() else {
                     return Ok(not_on_source(job, now));
                 };
-                if !still_matched(deps.mirror(), &job.target, choice).await?
-                    || !still_proven(deps.ingest(), release, &files).await
-                {
+                if !still_matched(deps.mirror(), &job.target, choice).await? {
                     return Ok(not_on_source(job, now));
+                }
+                match still_proven(deps.ingest(), release, &files).await {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(not_on_source(job, now)),
+                    Err(e) => return Ok(handoff_failure(settings, job, e, now)),
                 }
                 let entries: Vec<Entry> = files.iter().filter_map(FileProgress::entry).collect();
                 let tickets = entries.iter().map(|e| e.ticket.clone()).collect();
@@ -597,7 +697,6 @@ async fn step<D: FulfilmentDeps>(
 
 enum PullError {
     FileId,
-    Link,
     TimedOut,
     Source(MusicSourceError),
     Handoff(HandoffError),
@@ -620,11 +719,8 @@ async fn pull_file<D: FulfilmentDeps>(
     let file_id = FileId::parse(&file.file_id).map_err(|_| PullError::FileId)?;
     let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
     let sent = deps.source().signed_link(job_id, &file_id, &clock);
-    let link = match sent.await {
-        Ok(link) if link.is_usable(clock()) => link,
-        Ok(_) | Err(MusicSourceError::BadResponse(_)) => return Err(PullError::Link),
-        Err(e) => return Err(PullError::Source(e)),
-    };
+    let link = sent.await.map_err(PullError::Source)?;
+    link.check(clock()).map_err(PullError::Source)?;
     let pulled = PulledFile {
         request_id: request_id.to_owned(),
         source_job_id: job_id.to_string(),
@@ -649,6 +745,7 @@ pub(super) fn slots(listed: &MbTracklist, approved: &[Reference]) -> Vec<Slot> {
                 at,
                 recording: t.recording_mbid.clone(),
                 title: t.title.clone(),
+                printed: t.printed.clone(),
                 length_ms: t.length_ms,
                 approved,
             }
@@ -680,26 +777,26 @@ async fn whole<I: IngestHandoff>(ingest: &I, target: &Target, releasing: &Releas
 }
 
 /// Whether every file still has a proof that holds against the audio approved
-/// now and against the audio its ticket stores. A lookup that fails holds
-/// nothing.
-async fn still_proven<I: IngestHandoff>(ingest: &I, release: &str, files: &[FileProgress]) -> bool {
-    let Ok(approved) = ingest.approved(release).await else {
-        return false;
-    };
+/// now and against the audio its ticket stores. A failed read blocks release
+/// but preserves the tickets for a retry.
+async fn still_proven<I: IngestHandoff>(
+    ingest: &I,
+    release: &str,
+    files: &[FileProgress],
+) -> Result<bool, HandoffError> {
+    let approved = ingest.approved(release).await?;
     for f in files {
         let (Some(proof), Some(_)) = (&f.proof, &f.ticket) else {
-            return false;
+            return Ok(false);
         };
         let at = f.disc_number.zip(f.track_number).unwrap_or_default();
-        let Ok(stored) = stored(ingest, f).await else {
-            return false;
-        };
+        let stored = stored(ingest, f).await?;
         if !proof.approved_by(release, at, &approved) || !proof.holds(release, at, stored.as_ref())
         {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// The exact audio a file stores: its staged copy, or once a release has
@@ -729,20 +826,22 @@ fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
             }))
 }
 
-fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
+/// `confirmed` says the delivery is an album the mirror matched. In any other album a
+/// position is no evidence, so only the ISRC the song was matched by can name its file.
+fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>, confirmed: bool) -> Vec<FileProgress> {
     let c = &ch.candidate;
+    let slot = |f: &JobFile| f.disc_number.zip(f.track_number);
+    let wanted = c.disc_number.zip(c.track_number);
+    let shared = fs.iter().filter(|f| slot(f) == wanted).count() > 1;
     let mut out: Vec<FileProgress> = fs
         .into_iter()
         .map(|f| {
             let isrc = f.isrc.as_ref().map(|v| v.as_str().to_owned());
             let same_isrc = match (&isrc, &c.isrc) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                _ => true,
+                _ => confirmed,
             };
-            let same_slot = f.disc_number.is_some()
-                && f.disc_number == c.disc_number
-                && f.track_number.is_some()
-                && f.track_number == c.track_number;
+            let same_slot = wanted.is_some() && slot(&f) == wanted && !shared;
             let is_target = t.kind == TargetKind::Recording && same_isrc && same_slot;
             let recording_mbid = ch.recording_mbid.clone().filter(|_| is_target);
             FileProgress {

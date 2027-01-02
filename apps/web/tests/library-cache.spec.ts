@@ -238,16 +238,20 @@ test('fresh library success replaces the snapshot and hides the badge', async ({
 });
 
 test('magic-link redemption invalidates another tab library snapshot', async ({ page }) => {
+	let items = SEEDED.items;
 	await page.route('**/api/library', (route) =>
 		route.fulfill({
 			status: 200,
 			contentType: 'application/json',
-			body: JSON.stringify(SEEDED.items)
+			body: JSON.stringify(items)
 		})
 	);
 	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
+	const oldContext = await page.evaluate((key) => window.sessionStorage.getItem(key), AUTH_CONTEXT_KEY);
+	expect(oldContext).toBeTruthy();
 
+	items = [{ id: 'track-new-1', title: 'New Account Song', artist: 'New Artist' }];
 	const magicTab = await page.context().newPage();
 	await magicTab.route('**/v1/auth/magic/finish', (route) =>
 		route.fulfill({
@@ -260,16 +264,71 @@ test('magic-link redemption invalidates another tab library snapshot', async ({ 
 		route.fulfill({
 			status: 200,
 			contentType: 'application/json',
-			body: JSON.stringify(SEEDED.items)
+			body: JSON.stringify(items)
 		})
 	);
 	await magicTab.goto('/auth/magic?token=test-magic-token');
 	await magicTab.getByRole('button', { name: 'Sign in with this link' }).click();
 	await expect(magicTab).toHaveURL(/\/library$/);
 
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
+	await expect(page.getByTestId('library-list')).toContainText('New Account Song');
+	await expect(page.getByTestId('library-list')).not.toContainText('Seeded Song One');
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	const after = await page.evaluate(
+		({ key, contextKey, previous }) => ({
+			oldSnapshot: window.sessionStorage.getItem(`${key}.${previous}`),
+			currentContext: window.sessionStorage.getItem(contextKey)
+		}),
+		{ key: SNAPSHOT_KEY, contextKey: AUTH_CONTEXT_KEY, previous: oldContext! }
+	);
+	expect(after.oldSnapshot).toBeNull();
+	expect(after.currentContext).not.toBe(oldContext);
+	const stored = await readSnapshot(page);
+	expect(JSON.parse(stored as string).items.map((item: { id: string }) => item.id)).toEqual([
+		'track-new-1'
+	]);
+	await magicTab.close();
+});
+
+test('magic-link redemption does not resurrect the prior account snapshot if reload fails', async ({
+	page
+}) => {
+	let failNext = false;
+	await page.route('**/api/library', (route) => {
+		if (failNext) return route.abort('failed');
+		return route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify(SEEDED.items)
+		});
+	});
+	await page.goto('/library/tracks');
+	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
+	const oldContext = await page.evaluate((key) => window.sessionStorage.getItem(key), AUTH_CONTEXT_KEY);
+	expect(oldContext).toBeTruthy();
+
+	failNext = true;
+	const magicTab = await page.context().newPage();
+	await magicTab.route('**/v1/auth/magic/finish', (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: 'application/json',
+			body: JSON.stringify({ ok: true, email: 'new-account@example.test' })
+		})
+	);
+	await magicTab.goto('/auth/magic?token=test-magic-token');
+	await magicTab.getByRole('button', { name: 'Sign in with this link' }).click();
+	await expect(magicTab).toHaveURL(/\/library$/);
+
+	await expect(page.getByRole('alert')).toContainText(/not reachable/i);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 	expect(await readSnapshot(page)).toBeNull();
+	expect(
+		await page.evaluate(
+			({ key, previous }) => window.sessionStorage.getItem(`${key}.${previous}`),
+			{ key: SNAPSHOT_KEY, previous: oldContext! }
+		)
+	).toBeNull();
 	await magicTab.close();
 });
 

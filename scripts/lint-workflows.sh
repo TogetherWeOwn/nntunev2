@@ -149,6 +149,12 @@ def is_action_doc(doc):
     using = runs.get("using")
     return isinstance(using, str) and using.strip() != ""
 
+def is_action_file(path):
+    try:
+        return is_action_doc(load_yaml_file(path))
+    except Exception:
+        return False
+
 def is_reusable_doc(doc):
     if not isinstance(doc, dict):
         return False
@@ -342,7 +348,7 @@ if cmd == "ext-actions":
     scan_files = sys.argv[3:sep]
     candidates = sys.argv[sep + 1:]
     referenced_dirs = set()
-    for rf in scan_files:
+    for rf in scan_files + candidates:
         full = os.path.join(workdir, rf)
         if not os.path.isfile(full):
             continue
@@ -403,6 +409,18 @@ if cmd == "check-refs":
                     rc = 1
             else:
                 prefix = f"{rel}/" if rel else ""
+                manifest = next(
+                    (
+                        f"{prefix}{name}"
+                        for name in ("action.yml", "action.yaml")
+                        if os.path.isfile(os.path.join(workdir, f"{prefix}{name}"))
+                    ),
+                    None,
+                )
+                if manifest and not is_action_file(os.path.join(workdir, manifest)):
+                    sys.stderr.write(f'{rf}: local action "{raw_ref}" is broken: {manifest} has no valid runs.using\n')
+                    rc = 1
+                    continue
                 ok = any(
                     os.path.isfile(os.path.join(workdir, f"{prefix}{name}"))
                     for name in ("action.yml", "action.yaml", "Dockerfile")
@@ -465,6 +483,12 @@ def action_doc?(doc)
   return false unless runs.is_a?(Hash)
   using = runs["using"]
   using.is_a?(String) && !using.strip.empty?
+end
+
+def action_file?(path)
+  action_doc?(load_yaml_file(path))
+rescue StandardError
+  false
 end
 
 def reusable_doc?(doc)
@@ -650,7 +674,7 @@ when "ext-actions"
   scan_files = ARGV[2...sep]
   candidates = ARGV[(sep + 1)..] || []
   referenced_dirs = {}
-  scan_files.each do |rf|
+  (scan_files + candidates).each do |rf|
     full = File.join(workdir, rf)
     next unless File.file?(full)
     begin
@@ -710,6 +734,12 @@ when "check-refs"
         end
       else
         prefix = rel.empty? ? "" : "#{rel}/"
+        manifest = %w[action.yml action.yaml].map { |n| "#{prefix}#{n}" }.find { |m| File.file?(File.join(workdir, m)) }
+        if manifest && !action_file?(File.join(workdir, manifest))
+          $stderr.puts("#{rf}: local action \"#{raw_ref}\" is broken: #{manifest} has no valid runs.using")
+          rc = 1
+          next
+        end
         ok = %w[action.yml action.yaml Dockerfile].any? { |n| File.file?(File.join(workdir, "#{prefix}#{n}")) }
         if !ok && !ref_tree.empty? && !rel.start_with?(".github/")
           ok = %w[action.yml action.yaml Dockerfile].any? { |n| git_cat_exists?(ref_tree, "#{prefix}#{n}") }

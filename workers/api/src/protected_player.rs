@@ -1,7 +1,8 @@
 use crate::handlers::Store;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u8 = 2;
+pub const PROTOCOL: u8 = 3;
+pub const LEGACY_PROTOCOL: u8 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ProtectedPlayer {
@@ -55,6 +56,7 @@ pub fn is_public_key_hex(text: &str) -> bool {
 
 #[derive(Serialize)]
 pub struct PlayOpen<'a> {
+    pub protocol: u8,
     pub user_id: &'a str,
     pub play_id: &'a str,
     pub epoch: u64,
@@ -63,14 +65,14 @@ pub struct PlayOpen<'a> {
     pub expires_at: u64,
 }
 
-pub fn server_pub(reply: &[u8]) -> Option<String> {
+pub fn server_pub(reply: &[u8], expected: u8) -> Option<String> {
     #[derive(Deserialize)]
     struct Opened {
         server_pub: String,
         protocol: u8,
     }
     let opened = serde_json::from_slice::<Opened>(reply).ok()?;
-    (opened.protocol == PROTOCOL && is_public_key_hex(&opened.server_pub))
+    (opened.protocol == expected && is_public_key_hex(&opened.server_pub))
         .then_some(opened.server_pub)
 }
 
@@ -110,8 +112,11 @@ mod tests {
         let reply = |key: &str, protocol: u8| {
             format!(r#"{{"server_pub":"{key}","protocol":{protocol}}}"#).into_bytes()
         };
-        assert_eq!(server_pub(&reply(&key, PROTOCOL)), Some(key.clone()));
-        assert_eq!(server_pub(&reply(&key, PROTOCOL + 1)), None);
-        assert_eq!(server_pub(&reply("04", PROTOCOL)), None);
+        assert_eq!(
+            server_pub(&reply(&key, PROTOCOL), PROTOCOL),
+            Some(key.clone())
+        );
+        assert_eq!(server_pub(&reply(&key, PROTOCOL + 1), PROTOCOL), None);
+        assert_eq!(server_pub(&reply("04", PROTOCOL), PROTOCOL), None);
     }
 }

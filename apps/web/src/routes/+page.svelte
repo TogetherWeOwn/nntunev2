@@ -1,5 +1,14 @@
 <script lang="ts">
-	import Icon from '#lib/design/Icon.svelte';
+	import { onMount } from 'svelte';
+	import ShellIcon from '#lib/design/ShellIcon.svelte';
+
+	onMount(() => {
+		try {
+			if (window.localStorage.getItem('nntune.auth.pending-signout.v1')) {
+				void import('#lib/shell/resume-sign-out.js').then(({ resumePendingSignOut }) => resumePendingSignOut()).catch(() => {});
+			}
+		} catch {}
+	});
 </script>
 
 <svelte:head>
@@ -19,11 +28,11 @@
 			</p>
 			<div class="nt-public-actions">
 				<a class="nt-button" href="/login">Log in</a>
-				<a class="nt-button nt-button--ghost" href="/signup">Register <Icon name="arrow-right" size={18} /></a>
+				<a class="nt-button nt-button--ghost" href="/signup">Register <ShellIcon name="arrow-right" size={18} /></a>
 			</div>
 		</div>
 		<div class="landing-art" aria-hidden="true">
-			<div class="landing-record"><Icon name="mark" size="32%" /></div>
+			<div class="landing-record"><ShellIcon name="mark" size="32%" /></div>
 		</div>
 	</section>
 </main>

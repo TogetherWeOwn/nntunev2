@@ -83,9 +83,81 @@ signed-in admin gets the plain 404 first. A
 navigation cannot send the header, so it cannot reach the queue read's
 sweep. Member rows carry no `revision`.
 
+`GET /v1/me/likes/session` takes the header too, but there it is optional and names
+an earlier session by its mark, the SHA-256 of the 32 bytes of its binding in base64url.
+A browser keeps the mark and not the binding of a session that has left it. The answer
+then adds `same_member`, `true` only if that session, ended or not, was this member's,
+and `ended`, `true` only if nothing that it sent can still change who can open a
+playlist. `DELETE /v1/me/likes/session` with the same header ends such a session. It
+answers `404` for a session of someone else and for the current one.
+
+A request to a playlist route may name its session with the header. If the cookie is of
+another one by then, the answer is `412` and nothing changes.
+
+`POST /v1/me/playlists/import/key` gives the key that locks playlists which are still
+only in a browser. The body names their session by its mark as `sign_in`. Without
+`nonce` the answer is a new `nonce` and `key` for anyone who is signed in. With a
+`nonce` from before it is the same `key` again, and only for the member of that
+session. Anyone else gets `403`. Keys come from the KEK whose version the `nonce`
+starts with, so a retired KEK must stay in `prior_keks` as long as such playlists do.
+
+`POST /v1/me/playlists/import` takes the binding as `session_binding` in its body,
+next to `playlists`. A missing binding, or one of another session, answers `412` and
+stores nothing. A page from before this sends none. It deletes what it could not send when
+it signs someone in, or when `GET /api/library` answers `401`. So a refused import without a
+binding also sets the cookie `__Host-nntune-old-page`. With that cookie, a request that has
+no `x-nntune-session-binding` header gets `503` from the three routes that finish a sign-in,
+before anything is used up, and `404` instead of `401` from `/api/library`. The web app of
+now sends the header there, so a reload is all it takes. No date makes this safe to leave
+out, because a page can stay open for any time. It goes out in the same deploy as the page
+check below, which decides the order. In a browser that has the cookie, a web app from before
+cannot finish a sign-in for as long as the API has this requirement.
+
+A page from before this can still show the listener before, and nothing gives it away. It can ask
+who is signed in and name that one, its Save and Hide name nobody, and a session from before
+does not know who was in the browser. So the web app of now sends `x-nntune-page` with every
+request, and a write that has a session cookie and no `x-nntune-page` answers `412` and
+changes nothing. That starts with the first request to the new API. Every tab that was open
+before has to be reloaded once, also in browsers where nobody else ever signed in. Until then
+it can read, sign in and sign out. Requests with a bearer token are not affected.
+
+An old page does not say any of this. Hide and Play next do nothing, Save says that it could
+not make the playlist, and music stops at the end of the song without a message, because each
+song starts with a write (`POST /v1/plays`). A reload that a cache answers with the old page
+needs a second one. What an old page already stored for the next listener stays.
+
+[Releases that old pages cannot write to](ops.md#releases-that-old-pages-cannot-write-to) has
+the order of a release, what to check before it, and how to go back. The header is a promise
+that the page acts only for the listener it shows, so do not add it to an older web app.
+
+`POST /v1/me/library/import`, for saved albums and artists, works the same way, with
+`session_binding` next to `items`. `PUT` and `DELETE` below `/v1/me/library/` can name the
+binding in the header; one of another session answers `412`. `GET /v1/me/library` and the
+import also return `session_binding`, so the page can tell whose items it got.
+
+Hide, the account settings and the taste profile require the header on every change:
+`PUT` and `DELETE` below `/v1/me/hidden/`, `PUT /v1/me/settings`, and `PUT` and `DELETE
+/v1/me/taste-exclusions`. The binding comes from the `GET` of the same routes. A change without
+it, or with one of another session, answers `412` and stores nothing.
+
+The web app names the binding that it knew when the listener pressed. Each of the three keeps the
+one of its own answer. A Hide that is pressed while a page reads the list for the first time waits
+for that answer. If a read failed or gave no binding, the web app names the one that the library
+data in this browser was last checked for, as long as nobody has signed in or out since. The
+first likes session check can also identify the page. After a failed list read, an independent
+likes check alone can reveal a switch but cannot authorize a change. If the page has no binding or likes check yet,
+it asks alongside the first hidden list so a delayed failure cannot start a check for someone
+else. A menu that just settled a switch can ask at the press. No change uses a check started
+after the press. After a
+`412` for another binding, every tab drops what it had for the earlier listener, as it does when
+someone signs in in another tab. If there was none to name, the header is left out: an API from
+before this stores the change, and this one refuses it. The page asks the listener to reload it. The
+affected store also tries to reload its choices automatically unless a newer read has already
+started. The next change can use the binding from the new answer.
+
 | Route | Purpose |
 |---|---|
-| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
+| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready`, `incomplete` or `not_found`, which never names the music source. A ready album that the caller can't play in full also has `playable`, see [below](#ready-requests-play-in-full) |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
 | `POST /v1/track-requests` `{kind, mbid, release_mbid?}` | Request a `recording` or `release`, or join its open request. Session-bound. A recording may name the release the member picked it on; the mirror must list it on that release, or the answer is 404. Each supporter keeps their own release, so joining never overwrites another member's edition. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review; a request the source is asked about again each week (`not_on_source` or `album_tracklist_mismatch`) can still be joined |
@@ -116,7 +188,7 @@ the API cannot check that:
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows), each with its `revision`, and `session_binding` |
+| `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows), each with its `revision`, and `session_binding`. An open song request lists in `wanted` each edition and position a supporter still waits for, once, without saying who or how many chose it. A null `release_mbid` means no edition was chosen, a null `place` that none was recorded, and a null `edition` that the mirror can't name it. `published` marks a choice whose music is already here, so only the fulfilment rule or an admin is left to act. `start_unconfirmed` marks a choice, or on the row itself an album request, whose one download was never confirmed. It is never asked for again, so an admin has to upload the album. No other failure is named. `reopened` marks a request only an admin can close |
 | `PUT /v1/admin/track-requests/{id}` `{status, expected_status, expected_revision}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed`. Session-bound. `409 conflict` with nothing written when the current status is not `expected_status` or the revision is not `expected_revision` |
 | `GET /v1/admin/plan-features` | Every plan's `track_requests` switch, quota and `revision`, with `session_binding` |
 | `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota, expected_revision}` | Edit one paid plan; quota 0–10000 per billing period, or `-1` for unlimited; audited as `plan_feature.changed`. Session-bound. `409 conflict` with nothing written when the revision is not `expected_revision` |
@@ -159,7 +231,7 @@ cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
 (a Worker secret of at least 32 characters, from the production Environment
 secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
 or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
-open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. `POST /v1/internal/track-requests/retry` with `{id, expected_version}` (the `retry_version` that list shows) requeues a failed or parked request as the owner's retry button does. Revoke or rotate it by
+open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. `POST /v1/internal/track-requests/retry` with `{id, expected_version}` (the `retry_version` that list shows) requeues a failed or parked request as the owner's retry button does. Both answer `409 conflict` while another job works on the same song or album. Revoke or rotate it by
 setting the Environment secret to a new value and re-arming. Deleting it does not
 clear the Worker secret, because Wrangler keeps secrets across deploys.
 
@@ -198,8 +270,20 @@ the queue. The source takes album jobs only at normal priority, and the
 recording plays once its complete release is published, like any request. The
 request is charged like any other (a repeat or a join costs what ADR 0018 says),
 and the normal callback, pull and ingest finish it, so the next play comes from
-the library. A source that is down gives 503 and the request it made is declined
-and refunded.
+the library.
+
+It also answers `live` when all source slots are taken. No fetch runs yet then: the
+request keeps its charge and waits first in the queue, and the cron starts it when a
+slot is free. When no fetch can start at all, it answers 503, and the request it
+made is declined and refunded. That covers a source that is down, a missing
+[record of source starts](ops.md#source-start-record-binding) and every other
+reason why no start can open. A request that others made stays open. Joining one
+costs a unit and is not refunded, and answers `live` also while that request waits.
+
+While `PRIVATE_LISTENING_COHORT` is set, only an account in the cohort can start
+a fetch. For a song that is not in the shared library, an account outside the
+cohort, one whose invite was revoked, or any account once `expires_at` has passed
+gets `{"status":"not_available"}`: nothing is fetched or charged.
 
 ## Fulfilment
 
@@ -275,7 +359,8 @@ The cron records references on its API login. The fulfilment writer never reads
 the import tables: it delivers through the shared catalogue's
 `request_fulfilment_references` and `request_fulfilment_decoded` views and the
 four import entry points. Until both logins hold what they need, each cron logs
-`fulfilment_imports_not_ready` and leaves every request as it was, so code that
+`fulfilment_imports_not_ready` and starts nothing. It marks a request that is at
+its files as paused, so the wait spends none of its pull deadline: code that
 ships before its grants delays fulfilment and fails no request. This includes
 a reference view that predates the recording ID. Before reverting to a writer
 that ignores recording IDs, pause imports, drain work and withdraw the import
@@ -301,11 +386,14 @@ are another position's reference, whose length is not its position's, or whose
 comments name another position, edition or recording fails as
 `album_tracklist_mismatch`: a title, disc or track number,
 MusicBrainz release or recording id, or an ISRC or barcode the mirror lists
-elsewhere. Every value of every comment counts on its own, so order and repeats
-hide nothing. A value that does not read as its kind, such as `ISRC=XX` or a
-superscript track number, and a comment block that does not read whole, hold
-the delivery as `not_on_source`; a file without comments is judged by its
-samples alone. Release-track ids, album and artist names, and codes the mirror
+elsewhere. A title fits a position when it is the recording's title, edition
+labels aside, or word for word the title the edition prints there, labels
+included. The printed title counts only while the mirror confirms its printed
+titles, and never when it also names another recording on the release. Every
+value of every comment counts on its own, so order and repeats hide nothing. A
+value that does not read as its kind, such as `ISRC=XX` or a superscript track
+number, and a comment block that does not read whole, hold the delivery as
+`not_on_source`; a file without comments is judged by its samples alone. Release-track ids, album and artist names, and codes the mirror
 does not list are not compared. Before the new tracks are released, each file's
 proof is checked again against the current reference and the audio its ticket
 stores; one that no longer holds releases nothing and the delivery waits as
@@ -332,6 +420,11 @@ when their decoded samples and format are exactly the same, so a retagged or
 re-encoded copy reuses it while clean and explicit copies stay separate. Each
 release keeps its own titles, order and cover.
 
+Publishing also needs the API's own path to the placement gate, the
+[`MB_PLACEMENT_DB` binding](ops.md#placement-coordinator-binding). Without it, or
+while it reaches anything but the gate's writable primary, a whole delivery
+waits with `fulfilment_placement_closed` and the owner's Complete returns 503.
+
 New imports stay staged until the entire release can be published in one
 transaction. Older jobs may already have held tracks with a negative
 `catalogue_s3_sources.accepted_seq`. Readers require `accepted_seq > 0`.
@@ -344,6 +437,8 @@ its samples in the layout of an import's `decoded_sha256`.
 `POST /v1/admin/albums/identify` nominates positions whose references have
 the same samples. The client ranks editions by how many positions the files
 fill, counting each file and position once. A tie requires an explicit choice.
+From a song request, up to eight editions its supporters still wait for are
+listed even when no file matches them. The request never selects one.
 The client compares tags with the listing, including its barcode and ISRCs.
 Tags can flag a discrepancy for the owner but never place a file or prove it.
 The upload must match the reference samples at the confirmed release, disc
@@ -457,61 +552,17 @@ Keep stored audio and publication receipts in place for replay.
 
 ### Going back to an older build
 
-Production goes back by reverting on `main`, which deploys the older code. A
+Production goes back by reverting on `main` and then
+[starting a deploy](ops.md#production-deploys). A merge alone deploys nothing. A
 build from before one job per edition does not recognise these jobs. With
 fulfilment on, it starts open requests again, even one whose start was never
 confirmed or whose source job still runs. So switch fulfilment off before
 reverting to such a build, and keep it off until this build is live again.
 
-For a planned rollback, [check for open claims](#check-for-open-claims-before-shutdown) before step 1.
-
-1. **Switch off.** The switch is the `production` Environment variable
-   `REQUEST_FULFILMENT_PRODUCTION_ENABLED`. First check that no other level has
-   a copy. This prints a count for each level and no values:
-
-   ```bash
-   for level in environments/production/variables actions/variables actions/organization-variables; do
-     if names=$(gh api --paginate "repos/TogetherWeOwn/nntunev2/$level" --jq '.variables[].name'); then
-       echo "$level $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
-     else
-       echo "$level unreadable"
-     fi
-   done
-   ```
-
-   The counts must be `1`, `0` and `0`, in that order. On any other answer,
-   stop: do not change, deploy or revert anything until the owner has said
-   which copy is meant and only the Environment has one.
-
-   Then set it to `false` and redeploy `main`:
-
-   ```bash
-   gh variable set REQUEST_FULFILMENT_PRODUCTION_ENABLED --repo TogetherWeOwn/nntunev2 \
-     --env production --body false
-   ```
-
-   Without `--env production` this writes a repository copy and fulfilment
-   stays on. Do not delete the variable either:
-   [what happens then](#source-connection-fulfilment) depends on the other
-   levels. The first deploy after the change logs
-   `Request fulfilment goes off with this deploy`. If it fails, or no deploy
-   since the change logged that line, treat fulfilment as still on: stop here.
-   This is a pause, so keep the source key and both Worker secrets: the jobs
-   resume with them.
-2. **Verify it stopped.** `https://nntune.com/healthz` reports the redeployed
-   commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
-   answers 404, not 401. Then run this block twice on the app primary with app
-   reader access, at least 10 minutes apart. `running` must be `0` both times
-   and `steps` must not change. A tick that began before the deploy counts as
-   running until it ends, or for 15 minutes if it was cut off.
-
-   ```sql
-   SELECT (SELECT count(*) FROM public.fulfilment_run_locks
-            WHERE name = 'popular_feed' AND expires_at > extract(epoch FROM now())) AS running,
-          (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
-   ```
-
-3. **Revert** the code only after step 2, with the variable still `false`. Keep
+1. **Switch off.** Follow steps 1 and 2 of [switching fulfilment off](#switching-fulfilment-off).
+   Keep the source key and both Worker secrets so jobs can resume.
+2. **Verify it stopped.** Follow step 3 of [switching fulfilment off](#switching-fulfilment-off).
+3. **Revert** the code and deploy it only after step 2, with the variable still `false`. Keep
    the `migrations/` files and their manifest entries: the deploy refuses a
    ledger that lists more than the manifest. Finished albums keep playing.
    Request routes answer 404 until fulfilment is back.
@@ -521,7 +572,7 @@ For a planned rollback, [check for open claims](#check-for-open-claims-before-sh
    start that was never confirmed may still be running at the source.
 5. **Go forward.** Deploy this build with the variable still `false` and check
    that `/healthz` reports it. Only then repeat the check in step 1, set the
-   same Environment variable to `true` and redeploy. Each job carries on from
+   same Environment variable to `true` and start another deploy. Each job carries on from
    the source job it recorded. A start that was never confirmed is not sent
    again: the owner uploads that album.
 
@@ -767,17 +818,45 @@ still run on the server process that ran the write.
 
 ### Ready requests play in full
 
-Releases can list the same recordings in a different order or across
-different discs. A release request completes when every position plays the
-recording listed there on that release, and
-a recording request when the recording plays on the chosen release. Only a
-request without a release accepts a playable copy anywhere.
+Each edition of an album is its own page and plays only copies published under
+that release, each at the disc and track it was published for. A copy on another
+edition never counts, not even for the same recording. So a release request is
+complete when every position of the release it names has such a copy, and a
+recording request when the recording plays on the chosen release. Only a request
+without a release accepts a playable copy anywhere. A song with the same title
+does not stand in for another: an album can have both a stereo and a mono version.
+The request list and the hourly check use this same rule (`AlbumPage::unplayable`).
 
-The cron checks every ready request on its first run of each hour
-(`request_fulfilment/ready_check.rs`). A release track that is not in the
-library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
-to it, so nothing is charged, it yields the source slot to requested work, and
-it shares the hourly job budget with member jobs. New follow-ups, retries and
+For a ready release that the member can't play in full, the list says what is
+still coming. The stored status stays unchanged.
+
+| `progress` | Meaning |
+| --- | --- |
+| `queued`, `fetching` | A job works on a missing song or on the edition, or a failed follow-up will be tried again, or the hourly check has yet to queue one |
+| `incomplete` | Nothing more is planned but the weekly look for what the source lacks. Also when the list can't read the album or its jobs |
+
+`playable` says whether the member can play any song of the album, on this
+edition or another. The web app then links the row to `/album/<requested release>`.
+That page shows the requested edition and lists the others. If the requested one
+has no track list, the page shows the edition that plays most. `playable` is also
+`true` when the list can't tell, for example because the edition has no track list. The check
+goes by the owner's copies, so a song that only this member can't play is
+`incomplete`. What's new lists only albums that play in full.
+
+On the hour, the cron calls the API through the `READY_CHECK` service binding
+so the check runs beside the databases. Only that binding sets the
+`ready_check` context property. The check uses the hour to rotate the release
+list so repeated timeouts do not always skip the same releases
+(`request_fulfilment/ready_check.rs`).
+
+It still checks fulfilled requests and playable jobs while the album is held
+back. If a song missing from the page is in the library, but not on that edition or
+not at that disc and track,
+one `follow-up.release.<mbid>` job fetches the requested release. The worker
+rejects a different edition with `album_tracklist_mismatch`. A track missing
+from the library gets a `follow-up.recording.<mbid>` job. Neither follow-up adds
+a supporter or charges a request. Both yield the source slot to requested work
+and share the hourly job budget with member jobs. New follow-ups, retries and
 weekly rechecks together take at most half of it, rounded down, in any hour. At
 a budget of 1 they take the slot only while no request that can be admitted is
 waiting. While paid members are off, only the owner's own requests count as
@@ -795,9 +874,10 @@ delivery fell short of what was asked: a different disc and track list, codes
 that name no listed position, a job for another item, or files without the
 requested recording (`album_tracklist_mismatch`,
 `fulfilment_occurrence_unconfirmed`, `source_job_mismatch`,
-`target_file_missing`). For a follow-up the ready check does this, oldest first,
-with what is left of the half; the rest stay due for a later hour. An owner
-approval the source cannot deliver as a confirmed album waits the same way.
+`target_file_missing`). An owner approval the source cannot deliver as a
+confirmed album waits the same way. For a follow-up the ready check gives due
+weekly retries 15 seconds, oldest first, before the 120-second scan. The scan
+uses the remaining follow-up slots, and the rest stay due for a later hour.
 `needs_review` is kept for a real doubt between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
@@ -808,7 +888,7 @@ Results are in the API Worker's logs, under one `trace_id` per run:
 | `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
 | `api.ready_check.skipped` (error) | One release, or the recordings together, could not be checked; `stage` says why and the run goes on |
 | `api.ready_check.done` | The run's totals |
-| `api.ready_check.failed` (error) | The run did not finish; `stage` says where, with the totals so far |
+| `api.ready_check.failed` (error) | `stage` says where the check failed. Compare `checked` and `skipped` with `ready`, which is null until the list loads |
 
 ## Data
 
@@ -826,34 +906,113 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. The fulfilment worker uses this configuration for the source connection.
 
-Production arms it only when the `production` Environment variable
-`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
-adds the var and both secrets from the same Environment, or fails.
+Production renders fulfilment on when the resolved
+`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`. Set the variable in
+the `production` Environment. The deployed API Worker holds the music-source
+secrets.
+Pausing live fulfilment requires an exact `false` in the workflow and
+confirmation of the same value from the GitHub API for the `production`
+Environment. That deploy removes the catalogue writer and placement coordinator
+bindings and the vars `REQUEST_FULFILMENT_ENABLED`,
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, `REQUEST_FULFILMENT_START_IMPORTS`,
+`MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The cron stays while
+`PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID` is set, because only a scheduled run
+can close starts that are still open. The music-P1 fixture shares the writer and
+`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. The fixture
+cannot be on together with fulfilment, so this matters only when the same deploy
+switches it on. The config also leaves out the 300-second CPU limit; which limit
+the live Worker then runs under is unverified.
+
+While fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
+fulfilment stays on, when the switch arrives empty, when the Environment
+lookup fails or disagrees, when the config is only partly off, or when any other
+live var would go.
+
+Keep the variable in the Environment only. The API deploy step reads the switch
+after the runner declares the `production` Environment. A repository or
+organization copy can affect the rendered configuration. The deploy guard also
+reads the Environment directly before accepting a pause.
+[GitHub configuration variable precedence](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
+
+### Switching fulfilment off
+
+While fulfilment is off, every request route answers 404. So do the bot's
+`POST /v1/live-requests` and the
+[service-account key routes](#service-account-keys) that list, issue and revoke.
+Keys already issued stay valid for their other scopes and cannot be revoked
+there until fulfilment is back. So first:
+
+- Let every `live-play-probe` run finish and confirm that it revoked its key. A
+  run cut off by the switch-off cannot.
+- Revoke any service-account key that needs revoking. The others can stay.
+
 Before a planned shutdown, [check for open claims](#check-for-open-claims-before-shutdown).
-Only a set `false` switches it off again. That deploy removes the cron, the
-catalogue writer and placement coordinator bindings and the vars
-`REQUEST_FULFILMENT_ENABLED`, `REQUEST_FULFILMENT_SOURCE_AUDIO`,
-`REQUEST_FULFILMENT_START_IMPORTS`, `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. It leaves the writer's database rights as
-they are. The music-P1 fixture shares the writer and
-`REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. While
-fulfilment is live, `ci/production_worker_state.py` fails the deploy, and
-fulfilment stays on, when the switch arrives empty, when the config is only
-partly off, or when any other live var would go.
 
-Keep the variable in the Environment only. GitHub
-[takes the Environment's copy](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)
-over a repository copy, and a repository copy over an organization one:
+Then:
 
-- With `true` in the Environment, a repository or organization `false` does
-  nothing and fulfilment stays on.
-- Deleting the Environment's copy hands the switch to the next copy down. A
-  `true` there keeps fulfilment on, or turns it back on after a pause. A `false`
-  there switches it off.
-- With no copy left the switch arrives empty, so the deploy fails while
-  fulfilment is live.
+1. Check that only the Environment has the switch. This prints a count for each
+   level and no values:
 
-To pause, follow steps 1 and 2 of [going back](#going-back-to-an-older-build)
-and keep the key and both secrets. To remove fulfilment for good, follow the
-same two steps, leave the variable at `false`, then revoke the key at the
+   ```bash
+   for endpoint in repos/TogetherWeOwn/nntunev2/environments/production/variables \
+     repos/TogetherWeOwn/nntunev2/actions/variables orgs/TogetherWeOwn/actions/variables; do
+     if names=$(gh api --paginate "$endpoint" --jq '.variables[].name'); then
+       echo "$endpoint $(grep -cx REQUEST_FULFILMENT_PRODUCTION_ENABLED <<<"$names")"
+     else
+       echo "$endpoint unreadable"
+     fi
+   done
+   ```
+
+   The counts must be `1`, `0` and `0`, in that order. On any other answer,
+   stop until the owner has said which copy is meant and only the Environment
+   has one.
+2. Ensure the `production` Environment has a
+   `PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN` secret. Use a fine-grained token
+   scoped to `TogetherWeOwn/nntunev2` with **Environments: read**. The deploy
+   uses it to read the Environment's switch during the pause. An absent, expired,
+   or insufficiently scoped credential blocks the pause.
+   [GitHub's Environment variable API permissions](https://docs.github.com/en/rest/actions/variables#get-an-environment-variable)
+
+   Set the Environment variable to `false` and redeploy `main`.
+
+   ```bash
+   gh variable set REQUEST_FULFILMENT_PRODUCTION_ENABLED --repo TogetherWeOwn/nntunev2 \
+     --env production --body false
+   gh workflow run deploy-production.yml --repo TogetherWeOwn/nntunev2 --ref main
+   ```
+
+   The first deploy after the change logs
+   `Request fulfilment goes off with this deploy`. Even if a later step of the
+   deploy fails, the API upload may already have paused fulfilment; run the
+   checks in step 3 regardless of the workflow result.
+3. Verify it stopped. `https://nntune.com/healthz` reports the redeployed
+   commit, and a signed-out `GET https://nntune.com/v1/me/track-requests`
+   answers 404, not 401. Then run this block twice on the app primary with app
+   reader access, at least 10 minutes apart. `running` must be `0` both times
+   and `steps` must not change. A tick that began before the deploy counts as
+   running until it ends, or for up to 15 minutes from acquisition if it was cut off.
+
+   ```sql
+   SELECT (SELECT count(*) FROM public.fulfilment_run_locks
+            WHERE name = 'popular_feed' AND expires_at > extract(epoch FROM now())) AS running,
+          (SELECT coalesce(sum(version), 0) FROM public.fulfilment_jobs) AS steps;
+   ```
+
+Requests, jobs, database rights and Worker secrets all stay. A fetch already
+running at the source is not cancelled. To resume, repeat step 1, set the same
+variable to `true` and redeploy: each job carries on from the source job it
+recorded. To remove fulfilment for good, leave the variable at `false`, then
+wait until the record of source starts shows none open. Revoke the key at the
 source and delete both Worker secrets, which survive deploys.
+
+Fulfilment starts nothing without the
+[record of source starts](ops.md#source-start-record-binding). A start whose
+reply is lost is never sent again. The request fails as
+`source_start_unconfirmed`, and its slot stays taken until the source itself
+says `closed`. A 404, an empty count or time that has passed frees nothing.
+
+The source shows a job only to the key that started it. Let fetches in
+flight finish before you revoke or replace the key. Otherwise each one
+keeps its slot, and is read about once an hour, until that key works again.

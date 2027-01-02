@@ -1,8 +1,10 @@
+import { createTestListener } from '../listener/testing.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryItem } from '../library/cache.js';
 import { createQueue } from '../player/queue.js';
 import { createQueueController } from '../player/queueController.js';
 import { hidden } from '../settings/hidden.svelte.js';
+import type { PickedId } from './ids.js';
 import { playAll, playTracks } from './play.js';
 import { libraryItemRow, libraryItemTrack } from './track-rows.js';
 
@@ -12,11 +14,13 @@ const byLibraryId = { id: 'library-track-1', title: 'First', artist_mbid: null, 
 const next = { id: '33333333-3333-4333-8333-333333333333', title: 'Next' };
 
 async function starts(first: LibraryItem, hide?: string, pick = false): Promise<string> {
+	vi.spyOn(hidden, 'known').mockResolvedValue(true);
 	vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid, artistMbid }) => !!hide && [recordingMbid, artistMbid].includes(hide));
 	const playSelected = vi.fn().mockResolvedValue(undefined);
 	const player = { queue: createQueueController(createQueue([])), media: { playSelected } } as never;
-	const tracks = [first, next].map(libraryItemTrack);
-	await (pick ? playTracks(player, tracks, tracks[0]) : playAll(player, tracks));
+	const tracks = createTestListener().owner.ownAll([first, next].map(libraryItemTrack));
+	const picked = first.id as PickedId;
+	await (pick ? playTracks(player, tracks, tracks[0], picked) : playAll(player, tracks));
 	const [queue, index] = playSelected.mock.calls[0]!;
 	return queue.tracks[index].id;
 }

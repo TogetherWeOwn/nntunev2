@@ -60,7 +60,8 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 		const isListener = async (request: Request) => hasFixtureSession(await request.headerValue('cookie'), listener);
 		await context.route('**/*', (route) => {
 			const url = new URL(route.request().url());
-			return url.origin !== origin || /^\/(?:api|v1)\//.test(url.pathname) ? route.abort() : route.continue();
+			if (url.origin !== origin) return route.abort();
+			return /^\/(?:api|v1)\//.test(url.pathname) ? route.fulfill({ status: 404 }) : route.continue();
 		});
 		await context.addCookies([{ name: fixtureCookie, value: listener, url: origin, httpOnly: true }]);
 		await page.route(`${origin}/v1/me/likes/session`, async (route) => await isListener(route.request())
