@@ -227,15 +227,22 @@ async fn an_import_and_a_saved_daylist_stay_apart_whatever_the_import_is_called(
 async fn imports_and_daylist_saves_at_once_find_their_own_playlist_and_listener() {
     let db = connect().await;
     let (alice, bob) = (listener(&db).await, listener(&db).await);
+    let repeated = [4, 1, 4, 3, 2];
     let local_id = format!("daylist:{SLOT}");
     let (imported, saved, imported_too, saved_too, theirs) = tokio::join!(
-        alice.import(&local_id, &OLD_SONGS),
+        alice.import(&local_id, &repeated),
         alice.save(&DAY_SONGS),
-        alice.import(&local_id, &OLD_SONGS),
+        alice.import(&local_id, &repeated),
         alice.save(&DAY_SONGS),
         bob.import(&local_id, &DAY_SONGS),
     );
     assert_eq!((&imported, &saved), (&imported_too, &saved_too));
+    let path = format!("/v1/me/playlists/{imported}?positions=0");
+    let (status, reopened) = alice.call("GET", &path, Value::Null).await;
+    assert_eq!(status, 200);
+    let entries = reopened["entries"].as_array().unwrap();
+    let songs: Vec<_> = entries.iter().map(|entry| &entry["track_mbid"]).collect();
+    assert_eq!(json!(songs), json!(mbids(&repeated)));
     bob.holds(&[(&theirs, "Old player", None, &DAY_SONGS)])
         .await;
     let own = bob.save(&OLD_SONGS).await;

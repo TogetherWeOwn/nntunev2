@@ -467,11 +467,16 @@ async fn over_limits(
     over_track_limit(db, user).await
 }
 
-async fn append_export(
+enum ImportEntry {
+    Legacy(String),
+    Export(ExportRow),
+}
+
+async fn append_import(
     db: &impl PgQuery,
     user: &str,
     id: &str,
-    rows: Vec<ExportRow>,
+    rows: impl Iterator<Item = ImportEntry>,
     now: i64,
 ) -> Result<Option<&'static str>, StoreError> {
     let (mut tracks, mut releases) = (Vec::new(), Vec::new());
@@ -479,11 +484,12 @@ async fn append_export(
     let (mut discs, mut numbers) = (Vec::new(), Vec::new());
     for row in rows {
         let (track, release, place, title, artist, album) = match row {
-            ExportRow::Song {
+            ImportEntry::Legacy(track) => (Some(track), None, None, None, None, None),
+            ImportEntry::Export(ExportRow::Song {
                 track_mbid,
                 release_mbid,
                 place,
-            } => (
+            }) => (
                 Some(track_mbid),
                 Some(release_mbid),
                 place,
@@ -491,11 +497,11 @@ async fn append_export(
                 None,
                 None,
             ),
-            ExportRow::Unmatched {
+            ImportEntry::Export(ExportRow::Unmatched {
                 title,
                 artist,
                 album,
-            } => (None, None, None, Some(title), Some(artist), Some(album)),
+            }) => (None, None, None, Some(title), Some(artist), Some(album)),
         };
         tracks.push(track);
         releases.push(release);
@@ -918,8 +924,8 @@ async fn write(
             for item in items {
                 let (id, made) = claim_import(tx, user, &item.name, &item.local_id, now).await?;
                 if made {
-                    let tracks: Vec<NewSong> = item.tracks.into_iter().map(NewSong::from).collect();
-                    if let Some(why) = append(tx, user, &id, &tracks, None, now).await? {
+                    let rows = item.tracks.into_iter().map(ImportEntry::Legacy);
+                    if let Some(why) = append_import(tx, user, &id, rows, now).await? {
                         return Ok(Outcome::Invalid(why));
                     }
                 }
@@ -933,7 +939,8 @@ async fn write(
         Command::ImportExport { key, name, rows } => {
             let (id, made) = claim_import(tx, user, &name, &key, now).await?;
             if made {
-                if let Some(why) = append_export(tx, user, &id, rows, now).await? {
+                let rows = rows.into_iter().map(ImportEntry::Export);
+                if let Some(why) = append_import(tx, user, &id, rows, now).await? {
                     return Ok(Outcome::Invalid(why));
                 }
                 if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {

@@ -3068,7 +3068,7 @@ it('moves device-local playlists to the account once the list has loaded, and dr
 	const { memberPlaylists } = await import('./member-playlists.svelte.js');
 	await memberPlaylists.load();
 	await vi.waitFor(() => expect(calls()).toHaveLength(2));
-	expect(bodyOf(1)).toEqual({ session_binding: expect.any(String), playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1)] }] });
+	expect(bodyOf(1)).toEqual({ session_binding: expect.any(String), playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1), MBID(1)] }] });
 	await new Promise((resolve) => setTimeout(resolve));
 	expect(legacy.dropped).toEqual([]);
 });

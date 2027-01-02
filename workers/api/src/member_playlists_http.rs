@@ -245,13 +245,11 @@ fn import_item(item: ImportItem) -> Option<ImportRow> {
     if local_id.is_empty() || local_id.chars().count() > 128 {
         return None;
     }
-    let mut seen = HashSet::new();
     let tracks = item
         .track_mbids
         .iter()
         .filter(|m| is_mbid(m))
         .map(|m| m.to_ascii_lowercase())
-        .filter(|m| seen.insert(m.clone()))
         .take(MAX_TRACKS)
         .collect();
     Some(ImportRow {
@@ -981,6 +979,19 @@ where
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn legacy_import_keeps_each_valid_occurrence_in_order() {
+        let a = "aaaaaaaa-0000-4000-8000-000000000000";
+        let b = "bbbbbbbb-0000-4000-8000-000000000000";
+        let row = import_item(ImportItem {
+            local_id: "old".into(),
+            name: "Old".into(),
+            track_mbids: vec![a.into(), "queue-id".into(), b.into(), a.to_uppercase()],
+        })
+        .unwrap();
+        assert_eq!(row.tracks, [a, b, a]);
+    }
 
     #[test]
     #[cfg(not(feature = "browser-playback-worker"))]

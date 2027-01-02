@@ -907,7 +907,7 @@ function createMemberPlaylists() {
 			const parts: LocalPlaylist[][] = [];
 			let size = 0;
 			for (const { id, title, trackIds } of playlists) {
-				const row = { local_id: id, name: cleanName(title) || 'My playlist', track_mbids: [...new Set(trackIds.filter(isMbid))] };
+				const row = { local_id: id, name: cleanName(title) || 'My playlist', track_mbids: trackIds.filter(isMbid) };
 				const bytes = JSON.stringify(row).length;
 				if (!parts.length || size + bytes > 200_000) {
 					parts.push([]);

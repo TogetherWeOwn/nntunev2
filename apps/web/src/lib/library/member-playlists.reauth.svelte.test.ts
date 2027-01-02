@@ -414,7 +414,7 @@ it('keeps the earlier change at whatever write a tab dies while it stores the ne
 const track = (letter: string) => `${letter.repeat(8)}-0000-4000-8000-000000000000`;
 /** As the version stored it that kept playlists in the browser, with songs that repeat. */
 const OLD = { kind: 'playlist', id: 'old', title: 'Old of A', subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds: ['c', 'a', 'c', 'b', 'a'].map(track) };
-const SENT = { local_id: 'old', name: 'Old of A', track_mbids: ['c', 'a', 'b'].map(track) };
+const SENT = { local_id: 'old', name: 'Old of A', track_mbids: OLD.trackIds };
 /** What this tab offers to send, once it had the time to. */
 async function offered() {
 	const { saved } = await import('./saved.svelte.js');
