@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
-import { nextButton, openQueue, pageAction, queueSong, setRepeat } from './helpers/library-page.js';
+import { nextButton, openQueue, pageAction, queueSong, setRepeat, visitNewSongs } from './helpers/library-page.js';
 import { pinEndOfTrackAdvance, queuedPlayName, serveFlac, test as armed } from './helpers/private-music-fixture.js';
 
 const armedTest = armed.extend({ baseURL: async ({ origin }, use) => use(origin) });
@@ -223,6 +223,63 @@ armedTest('album song queued first keeps blocked artist across reload against an
 
 	await nextButton(page).click();
 	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
+});
+
+armedTest('a song queued from Liked Songs still skips its blocked artist after reload', async ({ page }) => {
+	await page.route((url) => url.pathname.startsWith('/v1/plays/'), (route) => route.abort());
+	const writes = await openLibrary(page, [lib.cur, { id: RECORDING, title: song.title, artist: song.artist }, lib.vis], none());
+	await page.route('**/v1/me/likes', (route) => route.fulfill({
+		json: { session_binding: SESSION_BINDING, items: [
+			{ kind: 'track', target_id: RECORDING, release_mbid: song.release_mbid, created_at: 1_700_000_000 }
+		] }
+	}));
+	await page.route((url) => url.pathname === `/v1/tracks/${RECORDING}`, (route) => route.fulfill({
+		json: { ...song, track_id: RECORDING }
+	}));
+	await queueIds(page, ['cur-1']);
+
+	await page.getByRole('link', { name: /^Liked Songs/ }).click();
+	const likedRow = page.getByRole('main').getByRole('listitem').filter({ hasText: song.title });
+	await queueSong(likedRow);
+	await expect(page.getByTestId('queue-item').nth(1)).toHaveAttribute('data-track-id', RECORDING);
+
+	await likedRow.getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Don’t play this artist', exact: true }).click();
+	await expect.poll(() => writes).toEqual([`PUT /v1/me/hidden/artists/${ARTIST}`]);
+	await visitNewSongs(page);
+	await queueSong(libraryRow(page, 'vis-1'));
+	await expect(page.getByTestId('queue-item')).toHaveCount(3);
+
+	const hiddenReloaded = page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/me/hidden');
+	await page.reload();
+	await hiddenReloaded;
+	await expect(page.getByTestId('library-item')).toHaveCount(3);
+	await openQueue(page);
+	await expect(page.getByTestId('queue-item')).toHaveCount(3);
+	await expect(page.getByTestId('queue-item').nth(1)).toHaveAttribute('data-track-id', RECORDING);
+	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'cur-1');
+
+	await nextButton(page).click();
+	await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
+});
+
+armedTest('reload restores an ordinary Library queue of 1,678 songs', async ({ page }) => {
+	const items = Array.from({ length: 1_678 }, (_, index) => ({
+		id: `60000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+		title: `Song ${String(index).padStart(4, '0')}`,
+		artist: song.artist,
+		artist_mbid: ARTIST
+	}));
+	await openLibrary(page, items, none());
+	await pageAction(page, 'Add all to queue');
+	await openQueue(page);
+	const position = page.getByTestId('queue-position');
+	await expect(position).toContainText('of 1678');
+	const selected = await position.innerText();
+
+	await page.reload();
+	await openQueue(page);
+	await expect(position).toHaveText(selected);
 });
 
 async function delayGrant(page: Page, trackId: string) {
