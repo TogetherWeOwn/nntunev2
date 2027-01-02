@@ -1009,3 +1009,93 @@ async fn an_album_of_one_release_is_found_past_twenty_namesakes() {
     let (found, ()) = tokio::join!(search_as(&tx, &query, None, seen), let_go);
     assert!(found.is_err());
 }
+
+#[tokio::test]
+async fn ordinary_album_search_ranks_every_match_before_the_top_twenty() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute(
+        "SET LOCAL pg_trgm.word_similarity_threshold = 0.8;
+         CREATE TEMP TABLE album_rank_fixture ON COMMIT DROP AS
+         SELECT md5(kind || n)::uuid AS mbid, md5(kind || 'artist' || (n % 41))::uuid AS artist_mbid,
+                CASE WHEN kind = 'pair' THEN 'Zzrank Artist' ELSE 'Unrelated Artist' END AS artist,
+                CASE WHEN n > 900 THEN prefix || ' Z'
+                     ELSE prefix || ' ' || lpad(n::text, 4, '0') ||
+                          CASE WHEN kind = 'pair' THEN '' ELSE ' Songs from a Very Long Collection' END
+                END AS title,
+                CASE WHEN kind = 'view' THEN CASE WHEN n > 900 THEN 2 ELSE 3 END ELSE 1 END AS releases,
+                1980 + n % 40 AS year
+         FROM (VALUES ('view', 'Zzviewrank'), ('live', 'Zzliverank'), ('pair', 'Zzpairrank')) k(kind, prefix)
+         CROSS JOIN generate_series(1, 960) n;
+         INSERT INTO public.mb_artist (mbid, name)
+           SELECT DISTINCT artist_mbid, artist FROM album_rank_fixture;
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid, type)
+           SELECT mbid, title, artist_mbid, 'Album' FROM album_rank_fixture;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5(mbid::text || n)::uuid, artist_mbid, title, year + n - 1, mbid
+           FROM album_rank_fixture CROSS JOIN LATERAL generate_series(1, releases) n;
+         REFRESH MATERIALIZED VIEW public.mb_search_album;
+         -- Model a selective estimate left over from before a bulk import.
+         SELECT pg_restore_relation_stats('schemaname', 'public', 'relname', relation,
+                                          'relpages', 1, 'reltuples', 1::real)
+         FROM unnest(ARRAY['mb_artist', 'mb_release_group', 'mb_release', 'mb_search_album']) relation;
+         SELECT pg_restore_attribute_stats('schemaname', 'public', 'relname', 'mb_release',
+                                           'attname', 'release_group_mbid', 'inherited', false,
+                                           'n_distinct', 1::real);",
+    )
+    .await
+    .unwrap();
+
+    for text in ["zzviewrank", "zzliverank", "zzrank artist zzpairrank"] {
+        let expected: Vec<_> = tx
+            .query(
+                "SELECT mbid::text, title, artist, artist_mbid::text, year::smallint, 'Album'::text
+                 FROM album_rank_fixture
+                 WHERE lower(title) LIKE $1 || '%'
+                    OR (position(' ' in $1) > 0 AND $1 <% (title || ' ' || artist))
+                 ORDER BY greatest(similarity(title, $1), similarity(title || ' ' || artist, $1),
+                                   0.8 * word_similarity($1, title || ' ' || artist))
+                          + CASE WHEN lower(title) LIKE $1 || '%' THEN 0.35 ELSE 0 END
+                          + CASE WHEN lower(title) = $1 THEN 0.5 ELSE 0 END
+                          + 0.3 * ln(1 + releases) DESC, title, mbid
+                 LIMIT 20",
+                &[&text],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)))
+            .collect();
+        assert_eq!(expected.len(), 20, "{text}");
+        let raw = url::form_urlencoded::Serializer::new("limit=20&type=album".to_owned())
+            .append_pair("q", text)
+            .finish();
+        let query = parse_search_query(&raw).unwrap();
+        tx.batch_execute("SET LOCAL statement_timeout = '2s'")
+            .await
+            .unwrap();
+        let start = std::time::Instant::now();
+        let found = search_mirror(&tx, &query, None)
+            .await
+            .unwrap()
+            .albums
+            .into_iter()
+            .map(|hit| {
+                (
+                    hit.mbid,
+                    hit.title,
+                    hit.artist.unwrap(),
+                    hit.artist_mbid.unwrap(),
+                    hit.year.unwrap(),
+                    hit.r#type.unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let elapsed = start.elapsed();
+        assert_eq!(found, expected, "{text}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{text}: {elapsed:?}"
+        );
+    }
+}
