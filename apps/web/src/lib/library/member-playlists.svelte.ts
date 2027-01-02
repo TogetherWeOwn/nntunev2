@@ -19,6 +19,9 @@ import { about, isAccessKey, settleAccess, storeAccess, storedAccess, type Playl
 import { playlistDialogs } from './playlist-dialogs.svelte.js';
 import { saved } from './saved.svelte.js';
 
+// Opening a single playlist can wait longer for busy Cache Storage to verify the sign-in.
+export const PLAYLIST_READ_FENCE = { cacheMs: 1500 };
+
 export const MAX_PLAYLIST_NAME = 100;
 export const MAX_PLAYLIST_DESCRIPTION = 300;
 /** How long edits can hold up a sign-out. */
@@ -526,11 +529,11 @@ function createMemberPlaylists() {
 	}
 
 	/** An edit gives the epoch it was asked for in, and goes out only for the sign-in of that moment. */
-	async function client(at?: number, entry?: PendingWriteEntry) {
+	async function client(at?: number, entry?: PendingWriteEntry, fence?: Parameters<typeof account.capture>[0]) {
 		account.prepare();
 		const asked = at === undefined ? undefined : heldAccountSession()?.generation ?? generation();
 		at ??= epoch;
-		const owner = await account.capture();
+		const owner = await account.capture(fence);
 		// Until this store has read something, nothing else tells it of another sign-in.
 		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
 		if (!owner || at !== epoch) throw new NotSent('No account session');
@@ -1168,7 +1171,7 @@ function createMemberPlaylists() {
 		holds: (id: string, mbid: RecordingId) => entries.get(id)?.some((entry) => entry.track_mbid === mbid) ?? false,
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
-			const api = await client(), at = epoch;
+			const api = await client(undefined, undefined, PLAYLIST_READ_FENCE), at = epoch;
 			void captureSessionBinding();
 			const playlist = await ask(api, id, signal);
 			if (at !== epoch) throw new Error('No account session');

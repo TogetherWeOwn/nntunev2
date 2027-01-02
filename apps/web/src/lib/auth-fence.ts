@@ -167,19 +167,19 @@ export function subscribeAuthFenceInvalidation(clear: () => void, signal: AbortS
 }
 
 const receiptsBlocked = () => withStorage((storage) => Object.keys(storage).some(pendingMarker), true);
-async function inTime<T>(work: Promise<T>): Promise<T | undefined> {
+async function inTime<T>(work: Promise<T>, ms = CACHES_MS): Promise<T | undefined> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	try { return await Promise.race([work, new Promise<undefined>((resolve) => (timer = setTimeout(resolve, CACHES_MS, undefined)))]); }
+	try { return await Promise.race([work, new Promise<undefined>((resolve) => (timer = setTimeout(resolve, ms, undefined)))]); }
 	catch { return undefined; } finally { clearTimeout(timer); }
 }
-async function cacheReceiptsBlocked(): Promise<boolean> {
+async function cacheReceiptsBlocked(ms?: number): Promise<boolean> {
 	const asked = account;
 	return await inTime((async () => {
 		const changing = (await caches.keys()).some(pendingMarker);
 		// The only sign of a sign-in where storage refuses writes. It counts even after the wait, while an answer that is only slow ends no session.
 		if (changing && asked === account) retireAccountSession();
 		return changing;
-	})()) ?? true;
+	})(), ms) ?? true;
 }
 const leftMarkers = async () => [...withStorage<string[]>(Object.keys, []), ...await inTime((async () => caches.keys())()) ?? []]
 	.filter((key) => pendingMarker(key) && !key.startsWith(UNLOCKED_PREFIX));
@@ -232,10 +232,10 @@ function invalidateGeneration(removeOnFailure = true): boolean {
 	if (withStorage<void | false>((storage) => storage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()), false) !== false) return true;
 	return removeOnFailure && withStorage<void | false>((storage) => storage.removeItem(AUTH_GENERATION_KEY), false) !== false;
 }
-async function readLock<T>(work: () => T | Promise<T>): Promise<T | undefined> {
+async function readLock<T>(work: () => T | Promise<T>, cacheMs?: number): Promise<T | undefined> {
 	try {
 		return await globalThis.navigator?.locks?.request(AUTH_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
-			if (lock && !pending && !(await cacheReceiptsBlocked()) && !pending) return work();
+			if (lock && !pending && !(await cacheReceiptsBlocked(cacheMs)) && !pending) return work();
 		});
 	} catch { return undefined; }
 }
@@ -315,13 +315,13 @@ export async function signInMarks(): Promise<string | undefined> {
 export const isSameListener = (session: AccountSession, from: string | null, marks: string) => session.isCurrent() &&
 	(session.generation === from || (settled?.to === session.generation && settled.from === from && settled.marks === marks));
 
-export function captureAuthFence({ readOnly = false } = {}) {
+export function captureAuthFence({ readOnly = false, cacheMs = CACHES_MS } = {}) {
 	const locks = globalThis.navigator?.locks;
 	if (!locks || typeof window === 'undefined') return;
-	return establish(locks, readOnly).then(async (scope) => scope || readOnly || !(await settleReceipts()) ? scope : establish(locks, readOnly));
+	return establish(locks, readOnly, cacheMs).then(async (scope) => scope || readOnly || !(await settleReceipts()) ? scope : establish(locks, readOnly, cacheMs));
 }
 
-function establish(locks: LockManager, readOnly: boolean) {
+function establish(locks: LockManager, readOnly: boolean, cacheMs: number) {
 	const epoch = localEpoch;
 	return readLock(async () => {
 		if (receiptsBlocked()) return;
@@ -330,7 +330,7 @@ function establish(locks: LockManager, readOnly: boolean) {
 		});
 		const id = generation();
 		const isCurrent = () => !pending && epoch === localEpoch && !receiptsBlocked() && generation() === id;
-		if (!id || (await cacheReceiptsBlocked()) || !isCurrent()) return;
+		if (!id || (await cacheReceiptsBlocked(cacheMs)) || !isCurrent()) return;
 		if (account?.scope.isCurrent()) return account.scope;
 		retireAccountSession();
 		// Abort listeners are synchronous and may start an auth transition.
@@ -350,7 +350,7 @@ function establish(locks: LockManager, readOnly: boolean) {
 			}
 		}, { signal: scope.signal });
 		return scope;
-	});
+	}, cacheMs);
 }
 
 export function observeAccountSession(clear: () => void) {
