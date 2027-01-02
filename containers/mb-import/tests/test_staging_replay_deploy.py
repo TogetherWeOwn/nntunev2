@@ -1540,7 +1540,7 @@ class MirrorPostgresTest(unittest.TestCase):
             INSERT INTO {loaded[1]} VALUES ('88888888-8888-4888-8888-888888888888', 'Red Bar');
             INSERT INTO mb_release_barcode VALUES ('55555555-5555-4555-8555-555555555555', '{1:014}');
             GRANT SELECT, INSERT, UPDATE ON mb_release_barcode TO {migrator};
-            GRANT SELECT ON {", ".join(loaded)} TO {api};
+            GRANT SELECT ON {", ".join(loaded)}, public.mb_release_barcode TO {api};
             GRANT TRIGGER, UPDATE ON {deploy.CHECKPOINT} TO {migrator};
             GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(loaded)} TO {migrator}""")
         self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
@@ -1655,14 +1655,14 @@ class MirrorPostgresTest(unittest.TestCase):
                     refused(early, switch)  # What comes before the first change to the host.
                 finally:
                     self.sql(mend)
-        self.sql(marks)
-        refused("host_changed", switch)
-        for table in loaded:
+        for table in (*loaded, "public.mb_release_barcode"):
             with self.subTest(hidden=table):  # From the packed view's owner alone, so its own look would miss nothing.
                 self.sql(f"""ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
                     CREATE POLICY api_only ON {table} TO {api} USING (true)""")
                 refused("psql_failed", deploy.activate_compact, replay, api)
                 self.sql(f"DROP POLICY api_only ON {table}; ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
+        self.sql(marks)
+        refused("host_changed", switch)
         self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
         refused("psql_failed", deploy.activate_compact, replay, api)
         self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
@@ -1748,6 +1748,24 @@ class MirrorPostgresTest(unittest.TestCase):
 
         def waits(work: Future[None] | Future[str], lock: str):
             until(f"SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND {lock})", lambda: not work.done())
+
+        def reload_barcode():
+            source = work / "barcodes.tsv"
+            source.write_text(f"55555555-5555-4555-8555-555555555555\t{5:014}\n")
+            loader = Path(deploy.__file__).with_name("release_barcode_load.py")
+            subprocess.run([sys.executable, "-I", str(loader), "load", str(source), "--pause", "0"],
+                           env=coordinator, check=True, timeout=30)
+
+        with self.subTest("undo during a post-packet barcode load"), ThreadPoolExecutor() as pool:
+            deploy.activate_compact(coordinator, replay, api)
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = sequence + 1")
+            with held("mb_pruned.delta_release_barcode", "SHARE"):
+                loading = pool.submit(reload_barcode)
+                waits(loading, "relation = 'mb_pruned.delta_release_barcode'::regclass")
+                deploy.undo_compact(coordinator)
+            loading.result()
+            self.assertEqual(self.sql("SELECT barcode FROM public.mb_release_barcode"), f"{5:014}")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = sequence - 1")
 
         for table, packet in ((t, p) for p in (False, True) for t in loaded):
             overlay = table.replace("public.mb_", "mb_pruned.delta_")

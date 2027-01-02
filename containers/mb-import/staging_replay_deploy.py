@@ -205,13 +205,19 @@ COMPACT_PROOF = """DO $proof$
             FROM public.mb_cc0_refresh_state WHERE singleton;
             IF EXISTS (""" + BARCODE_LOST + """)
             THEN RAISE EXCEPTION 'the packed layout lacks a barcode'; END IF;
-            SELECT * INTO printed FROM public.mb_release_barcode LIMIT 1;
             EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
             PERFORM s.sequence, (j ->> 'revision')::bigint
             FROM mb_pruned.mb_cc0_refresh_state s, to_jsonb(s) j
             WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text AND j ->> 'revision' IS NOT NULL;
             IF FOUND <> confirmed THEN RAISE EXCEPTION 'the API reader cannot confirm packed titles'; END IF;
             -- Either table may be empty. The login then has to find no row, which still takes the right to look.
+            SELECT * INTO printed FROM public.mb_release_barcode LIMIT 1;
+            -- Policies may hide only some of the reader's rows from the view owner.
+            IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.mb_release_barcode'::regclass) THEN
+                IF EXISTS (SELECT release_mbid, barcode FROM public.mb_release_barcode
+                           EXCEPT SELECT release_mbid, barcode FROM mb_pruned.mb_release_barcode)
+                THEN RAISE EXCEPTION 'the packed layout lacks a reader-visible barcode'; END IF;
+            END IF;
             SELECT * INTO credit FROM public.mb_recording_credit c WHERE NOT EXISTS (
                 SELECT FROM mb_pruned.delta_recording_credit d
                 WHERE (d.recording_mbid, d.position) = (c.recording_mbid, c.position)) LIMIT 1;

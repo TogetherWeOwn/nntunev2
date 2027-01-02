@@ -38,9 +38,22 @@ ON CONFLICT (release_mbid) DO UPDATE SET barcode = EXCLUDED.barcode;"""
 # The packed layout shows the rows under its own overlay, so write the rows first. The overlay then takes only what
 # they cannot hold. Each checkpoint's lock comes before its barcodes' own, in the order replay takes them.
 UPSERT_SQL = f"""\\.
--- Share COMPACT_GRANT_LOCK with staging_replay_deploy.py so activation and undo
--- cannot change the marker or schema grants underneath this decision.
-SELECT pg_advisory_xact_lock_shared(392204, 164);
+-- Undo cannot revoke the schema owner's access. Once packed replay is ahead,
+-- checkpoint locks alone serialize its writes with hand-back to the rows.
+DO $lock$
+BEGIN
+    IF EXISTS (SELECT FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+               WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_cutover_active'
+                 AND n.nspowner = current_user::regrole)
+       AND to_regclass('public.mb_cc0_refresh_state') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM public.mb_cc0_refresh_state r, mb_pruned.mb_cc0_refresh_state p
+                   WHERE p.sequence > r.sequence) THEN
+            RETURN;
+        END IF;
+    END IF;
+    PERFORM pg_advisory_xact_lock_shared(392204, 164);
+END
+$lock$;
 DO $load$
 DECLARE
     writable boolean;

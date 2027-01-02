@@ -294,7 +294,7 @@ class ReplayTest(unittest.TestCase):
             self.addCleanup(drop_role, role)
         sql("GRANT SELECT ON " + ",".join("mb_" + name for name in deploy.TABLES) + " TO " + self.reader)
 
-        sql(f"GRANT SELECT ON mb_recording_credit, mb_recording_display_title TO {self.reader}")
+        sql(f"GRANT SELECT ON mb_recording_credit, mb_recording_display_title, mb_release_barcode TO {self.reader}")
 
         def step(mode: str):
             receipt = deploy.compact_receipt(ref, *deploy.compact_status(self.env), self.env)
