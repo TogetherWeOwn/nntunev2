@@ -1831,23 +1831,32 @@ authenticated pieces from Stream through the API relay. Promotion requires
 audible output across piece boundaries for this run, candidate and commit.
 Synthetic upgrade and rollback tests cannot authorize it.
 
-The job checks the split again before changing traffic. On a confirmed 90/10
-split, missing, failed or stale proof (over 60 seconds old) restores the previous
-web version and fails the run. Stream and the API stay deployed. During the
-probe, a cancellation signal interrupts the shell's wait and asks the probe's
-process group to stop, with a one-second grace period before forced termination.
-Recovery runs once even if the shell receives further cancellation signals. It
-makes up to two attempts, each checking for this run's exact version IDs and
-90/10 weights before requesting restoration. Each recovery status call has
-1.5 seconds and each restore call has 2 seconds, with up to 0.25 seconds extra
-per call to terminate the process. A check that sees a completed promotion or
-another rollout skips the restore. The check and the write are separate
-requests, so avoid changing production traffic concurrently.
+The job checks the split again before changing traffic. Missing, failed or stale
+proof (over 60 seconds old) fails the run and triggers recovery. Stream and the
+API stay deployed. During the probe, a cancellation signal interrupts the shell's
+wait and asks the probe's process group to stop, with a one-second grace period
+before forced termination. Recovery runs once even if the shell receives further
+cancellation signals. It reads deployment status up to three times and requests
+restoration up to twice. Each write follows a fresh check for this run's exact
+version IDs and 90/10 weights. Each status call has 1 second and each restore
+call has 2 seconds, with up to 0.25 seconds extra per call to terminate the process.
+The job reports 100% on the previous version only if a status read after a
+restore attempt shows that configuration, even if the write response was lost.
+
+The workflow-level `nntune-production` group allows one production deploy run
+at a time, and `cancel-in-progress: false` keeps a new run from interrupting
+recovery. Cloudflare's deployment API has no documented conditional write.
+A dashboard, API or CLI change made after the last split check can be
+overwritten by the restore. A post-restore read shows the current configuration
+and can miss an external change that the restore already overwrote. Coordinate
+with other operators and wait for the deployment run to finish before changing
+production web traffic outside the workflow.
 
 A hard runner stop can interrupt or prevent cleanup. Slow Cloudflare responses
 can also leave the split in place or the outcome of a restore unknown. If
-recovery is unconfirmed, inspect production traffic and resolve any remaining
-split before retrying. The next protected deploy requires one version at 100%.
+recovery is unconfirmed, check the active deployment and its history in
+Cloudflare and resolve any remaining split before retrying. The next protected
+deploy requires one version at 100%.
 
 Each protected build snapshots its own immutable chunks, engine files and
 engine manifests under the commit SHA, run ID and attempt. The Worker tag

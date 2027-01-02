@@ -473,7 +473,14 @@ timeout() { :; }
 });
 
 test("the protected web canary recovers within the runner cancellation window", { concurrency: true }, async (t) => {
-  const step = parse(workflow("deploy-production.yml")).jobs.deploy.steps.find(
+  const deployment = parse(workflow("deploy-production.yml"));
+  assert.equal(deployment.concurrency.group, "nntune-production");
+  assert.equal(deployment.concurrency["cancel-in-progress"], "false");
+  const runbook = readFileSync(join(REPO_ROOT, "docs/ops.md"), "utf8").replace(/\s+/g, " ");
+  assert.match(runbook, /change made after the last split check can be overwritten by the restore/);
+  assert.match(runbook, /post-restore read shows the current configuration and can miss an external change/);
+  assert.match(runbook, /wait for the deployment run to finish before changing production web traffic/);
+  const step = deployment.jobs.deploy.steps.find(
     ({ name }) => name === "Upload the web version and send it live",
   );
   const previous = "11111111-1111-1111-1111-111111111111";
@@ -534,12 +541,23 @@ if (area === "tests/player-engine/member-probe.mjs") {
     log("canary");
     setTraffic(split(90, 10));
   } else if (args[0] === previous + "@100%") {
+    if (scenario === "changed-in-window") {
+      setTraffic(split(75, 25));
+      log("outside change");
+    }
     log("restore");
     if (scenario === "slow-restore") hang();
     else if (scenario === "changed-on-retry") {
       setTraffic(split(75, 25));
       process.exitCode = 1;
-    } else setTraffic([{ version_id: previous, percentage: 100 }]);
+    } else {
+      setTraffic([{ version_id: previous, percentage: 100 }]);
+      if (scenario === "changed-after-restore") {
+        setTraffic(split(75, 25));
+        log("outside change");
+      }
+      if (scenario === "lost-restore-response") process.exitCode = 1;
+    }
   } else {
     assert.equal(args[0], candidate + "@100%");
     log("promote");
@@ -549,14 +567,17 @@ if (area === "tests/player-engine/member-probe.mjs") {
 `;
   await Promise.all([
     ["pass", "canary,probe,status,promote", [[candidate, 100]]],
-    ["failed-probe", "canary,probe,status,status,restore", [[previous, 100]]],
-    ["cancel", "canary,probe,probe stopped,status,restore", [[previous, 100]]],
-    ["repeat", "canary,probe,probe stopped,status,restore", [[previous, 100]]],
-    ["changed", "canary,probe,probe stopped,status,status", [[candidate, 25], [previous, 75]]],
-    ["other-version", "canary,probe,probe stopped,status,status", [[previous, 90], ["other", 10]]],
+    ["failed-probe", "canary,probe,status,status,restore,status", [[previous, 100]]],
+    ["cancel", "canary,probe,probe stopped,status,restore,status", [[previous, 100]]],
+    ["repeat", "canary,probe,probe stopped,status,restore,status", [[previous, 100]]],
+    ["changed", "canary,probe,probe stopped,status", [[candidate, 25], [previous, 75]]],
+    ["other-version", "canary,probe,probe stopped,status", [[previous, 90], ["other", 10]]],
+    ["changed-in-window", "canary,probe,probe stopped,status,outside change,restore,status", [[previous, 100]]],
+    ["changed-after-restore", "canary,probe,probe stopped,status,restore,outside change,status", [[candidate, 25], [previous, 75]]],
     ["changed-on-retry", "canary,probe,probe stopped,status,restore,status", [[candidate, 25], [previous, 75]]],
-    ["slow-status", "canary,probe,probe stopped,status,status,restore", [[previous, 100]]],
-    ["slow-restore", "canary,probe,probe stopped,status,restore,status,restore", [[candidate, 10], [previous, 90]]],
+    ["lost-restore-response", "canary,probe,probe stopped,status,restore,status", [[previous, 100]]],
+    ["slow-status", "canary,probe,probe stopped,status,status,restore,status", [[previous, 100]]],
+    ["slow-restore", "canary,probe,probe stopped,status,restore,status,restore,status", [[candidate, 10], [previous, 90]]],
   ].map(([scenario, calls, traffic]) => t.test(scenario, async (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "production-web-canary-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -589,10 +610,11 @@ if (area === "tests/player-engine/member-probe.mjs") {
     const actual = JSON.parse(readFileSync(join(cwd, "traffic"), "utf8"));
     assert.deepEqual(actual.versions.map(({ version_id, percentage }) => [version_id, percentage]), traffic);
     assert.ok(!readdirSync(cwd).includes("web-secrets.json"));
-    if (["changed", "other-version", "changed-on-retry", "slow-restore"].includes(scenario)) {
+    if (["changed", "other-version", "changed-after-restore", "changed-on-retry", "slow-restore"].includes(scenario)) {
       assert.match(output, /Inspect production traffic before retrying/);
+      assert.doesNotMatch(output, /Cloudflare reported the previous web version at 100%/);
     } else if (scenario !== "pass") {
-      assert.match(output, /Restored previous web version/);
+      assert.match(output, /Cloudflare reported the previous web version at 100% after the restore attempt/);
     }
   })));
 });

@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
 
+# Serialize production deploys through canary recovery.
 concurrency:
   group: nntune-production
   cancel-in-progress: false
@@ -408,10 +409,13 @@ jobs:
             [[ "${PREVIOUS_VERSION:?}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
             [[ "$PREVIOUS_VERSION" != "$version" ]]
             export PLAYER_CANDIDATE="$version"
-            our_split() {
-              timeout -k 0.25s "$1" npx wrangler deployments status --env production --json | jq -e '
-                (.versions | length == 2) and (.versions | map({key:.version_id, value:.percentage}) | from_entries)
-                == { (env.PREVIOUS_VERSION):90, (env.PLAYER_CANDIDATE):10 }' >/dev/null
+            web_traffic() {
+              timeout -k 0.25s "$1" npx wrangler deployments status --env production --json | jq -er '
+                .versions
+                | if length == 2 and (map({key:.version_id, value:.percentage}) | from_entries)
+                    == { (env.PREVIOUS_VERSION):90, (env.PLAYER_CANDIDATE):10 } then "canary"
+                  elif length == 1 and (.[0] | .version_id == env.PREVIOUS_VERSION and .percentage == 100) then "previous"
+                  else "different" end'
             }
             probe_running=false
             # A failed command may have changed traffic before its response was lost.
@@ -423,14 +427,26 @@ jobs:
                 wait "$!" || true
               fi
               rm -f -- "$secrets_file"
-              # Leave room for probe shutdown and runner escalation after cancellation.
-              for _ in 1 2; do
-                if our_split 1.5s && timeout -k 0.25s 2s npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes; then
-                  echo "::error::Restored previous web version after interrupted canary."
+              local attempt traffic restore_requested=false restore_acknowledged=false
+              # Three reads and up to two writes leave time for probe shutdown and runner escalation.
+              for attempt in 1 2 3; do
+                traffic=$(web_traffic 1s) || traffic=unavailable
+                if [[ "$traffic" == previous && "$restore_requested" == true ]]; then
+                  echo "::error::Cloudflare reported the previous web version at 100% after the restore attempt."
                   exit 1
                 fi
+                if [[ "$attempt" == 3 || "$traffic" == different || "$traffic" == previous || "$restore_acknowledged" == true ]]; then
+                  break
+                fi
+                if [[ "$traffic" == canary ]]; then
+                  restore_requested=true
+                  # Cloudflare provides no conditional write for this split.
+                  if timeout -k 0.25s 2s npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes; then
+                    restore_acknowledged=true
+                  fi
+                fi
               done
-              echo "::error::Cannot confirm recovery of this run's split. Inspect production traffic before retrying."
+              echo "::error::Cannot confirm recovery of this run's split (last traffic check: $traffic). Inspect production traffic before retrying."
               exit 1
             }
             trap recover_split EXIT
@@ -452,7 +468,10 @@ jobs:
               passed=true
             fi
             probe_running=false
-            our_split 20s || { echo "::error::Web split changed or unknown. Refusing promotion."; exit 1; }
+            if ! traffic=$(web_traffic 20s) || [[ "$traffic" != canary ]]; then
+              echo "::error::Web split changed or unknown. Refusing promotion."
+              exit 1
+            fi
             if [[ "$passed" != true ]] || ! jq -se '
               length == 1 and (.[0] |
                 keys == ["measured","member","pos","rms","samples","sha","silence","version"] and
@@ -464,7 +483,7 @@ jobs:
                 ([.samples,.rms,.silence,.pos] | all(type == "number")) and
                 .samples > 800000 and .rms > 0.1 and .silence >= 0 and .silence < 128 and .pos >= 21500)
               ' "$proof/result.json" >/dev/null; then
-              echo "::error::No fresh passing playback evidence. Restoring previous web version."
+              echo "::error::No fresh passing playback evidence."
               exit 1
             fi
           fi
