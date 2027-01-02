@@ -19,13 +19,13 @@ function openWhenMade() {
 	return (row: PlaylistSummary) => { if (location.pathname === pathname) open(row); };
 }
 
-/** Set while a click on the playlist page is still loading; resolves once the last such click has ended. */
-export const leaving: { page?: Promise<void> } = {};
+/** Waits for the navigation in progress to settle while the playlist page is open. */
+export const leaving: { wait?: () => Promise<void> | undefined } = {};
 
 /** Opens the library from the page of a deleted playlist, unless the member is on the way elsewhere or another account signs in. */
 async function leavePlaylist(id: string) {
 	const session = heldAccountSession();
-	await leaving.page;
+	await leaving.wait?.();
 	if (!session?.isCurrent() || location.pathname !== playlistHref(id)) return;
 	// SvelteKit cannot cancel a navigation, so one that stays on this page takes its place.
 	const stay = () => void goto(location.href, { shallow: true, replace: true });

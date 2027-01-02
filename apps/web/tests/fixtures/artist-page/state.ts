@@ -3,3 +3,5 @@ export const page = {
 	get params() { return { mbid: new URLSearchParams(window.location.search).get('mbid') ?? '' }; },
 	get url() { return new URL(window.location.href); }
 };
+
+export const navigating = { complete: null };

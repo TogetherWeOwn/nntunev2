@@ -370,6 +370,7 @@ jobs:
           python3 .github/scripts/test_migrations_gate_manifest_shape.py
           python3 .github/scripts/test_migrations_gate_renamed_from.py
           python3 .github/scripts/test_migrations_gate_root_traversal.py
+          python3 -I -B -m unittest discover -s .github/scripts -p test_sql_lex.py
           python3 .github/scripts/test_migrations_rename_check.py
           python3 .github/scripts/test_migration_snapshot.py
           python3 .github/scripts/test_apply_migration.py
@@ -1023,7 +1024,9 @@ jobs:
             '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
-        run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+        run: |
+          env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+          python3 workers/api/tests/run_postgres_tests.py --check mb
       - name: Execute atomic registration PostgreSQL acceptance
         if: matrix.leg == 'retry'
         run: |
@@ -1271,6 +1274,11 @@ jobs:
           placement() { docker run --pull=never --rm --network none -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci "$@"; }
           placement bash /src/containers/mb-import/tests/test_placement_primary.sh isolated
           placement bash /src/containers/mb-import/tests/test_placement_claim_binding.sh
+      - name: Prove placement coordinator grants on a disposable primary and standby
+        run: >-
+          docker run --pull=never --rm --network none
+          -v "$GITHUB_WORKSPACE:/src:ro"
+          mb-import:ci bash /src/containers/mb-import/tests/test_placement_coordinator.sh
       - name: Prove atomic CC0 refresh on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci

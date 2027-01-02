@@ -436,12 +436,35 @@ test('Play still plays from the shared time when the listener leaves during a sl
 
 test('a link that the listener left before it opened does not take over on Back', async ({ page, origin }) => {
 	await signIn(page, origin);
+	const likes = Promise.withResolvers<void>();
+	await page.route(`${origin}/v1/me/likes`, async (route) => {
+		await likes.promise;
+		await route.fulfill({ status: 404 });
+	});
 	const finish = await openDuringVerification(page, origin);
 	await expect(pagePlay(page)).toBeVisible();
 	await library.visitNewSongs(page);
 	await page.waitForURL('**/library/tracks');
 	await finish();
-	await library.queueSong(page.getByTestId('library-item').filter({ hasText: 'New Song 7' }));
+	const row = page.getByTestId('library-item').filter({ hasText: 'New Song 7' });
+	const more = row.getByTestId('track-more');
+	await more.click();
+	const menu = page.getByRole('menu', { name: 'Actions for New Song 7' });
+	const add = menu.getByRole('menuitem', { name: 'Add to queue', exact: true });
+	await expect(add).toBeVisible();
+	const pane = page.getByRole('main');
+	const initialScroll = await pane.evaluate((main) => main.scrollTop);
+	// The late notice above the rows makes Chromium adjust the Library pane's scroll position.
+	likes.resolve();
+	await expect(page.getByText('Account likes are unavailable. Refresh the library to try again.')).toBeVisible();
+	await expect.poll(() => pane.evaluate((main) => main.scrollTop)).not.toBe(initialScroll);
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	await expect(add).toBeVisible();
+	await pane.evaluate((main, offset) => { main.scrollTop = offset; }, initialScroll);
+	await expect(menu).toHaveCount(0);
+	await more.click();
+	await add.click();
+	await library.openQueue(page);
 	await expect(nowPlaying(page)).toContainText('New Song 7');
 	while (!page.url().includes('/track/')) await page.goBack();
 	await expect(pagePlay(page)).toBeVisible();

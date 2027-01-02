@@ -29,6 +29,7 @@ fn listing(release: &str, tracks: &[(u32, u32, &str)]) -> MbTracklist {
                 track_no,
                 recording_mbid: recording.to_owned(),
                 title: "Opening".into(),
+                printed: None,
                 length_ms: None,
             })
             .collect(),

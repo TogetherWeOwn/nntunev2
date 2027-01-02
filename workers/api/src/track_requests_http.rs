@@ -574,12 +574,12 @@ where
                 let available = track.map_or(all_playable, |t| {
                     t.position(&release.mbid).audio(&playable).is_some()
                 });
-                // The queue groups recordings. Only mark the member's own occurrence.
+                // The queue groups recordings. An unplaced choice covers every occurrence on its release.
                 let matches = track.is_none_or(|t| {
                     state.requested_release.as_deref() == Some(release.mbid.as_str())
-                        && state.requested_place.map_or(t.unique_on_release, |p| {
-                            (p.medium_no, p.track_no) == (t.medium_no, t.track_no)
-                        })
+                        && state
+                            .requested_place
+                            .is_none_or(|p| (p.medium_no, p.track_no) == (t.medium_no, t.track_no))
                 });
                 serde_json::json!({
                     "available": available,
@@ -701,15 +701,16 @@ where
         let needed = match (target.kind, target.release_mbid.as_deref()) {
             (TargetKind::Recording, None) => tr::Needed::Recording(&target.mbid),
             (TargetKind::Recording, Some(release)) => {
-                let Some(place) = target.place.or(target.unique_place) else {
-                    return not_found();
-                };
-                tr::Needed::Positions(vec![ReleasePosition {
-                    release,
-                    recording: &target.mbid,
-                    medium_no: place.medium_no,
-                    track_no: place.track_no,
-                }])
+                if let Some(place) = target.place.or(target.unique_place) {
+                    tr::Needed::Positions(vec![ReleasePosition {
+                        release,
+                        recording: &target.mbid,
+                        medium_no: place.medium_no,
+                        track_no: place.track_no,
+                    }])
+                } else {
+                    tr::Needed::OnRelease(&target.mbid, release)
+                }
             }
             (TargetKind::Release, _) => {
                 tracks = match ctx.store.track_request_release(&target.mbid).await {

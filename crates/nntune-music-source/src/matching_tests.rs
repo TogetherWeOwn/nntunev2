@@ -309,6 +309,7 @@ fn listed(no: u32, title: &str, ms: u32) -> MbListedTrack {
         track_no: no,
         recording_mbid: format!("bbbbbbbb-0000-4000-8000-{no:012}"),
         title: title.into(),
+        printed: None,
         length_ms: Some(ms),
     }
 }
@@ -418,6 +419,7 @@ fn a_file_proves_its_position_only_by_title_and_length_together() {
         track_no: 2,
         recording_mbid: "dusk".into(),
         title: "Dusk".into(),
+        printed: None,
         length_ms: Some(200_000),
     };
     let file = |title: Option<&str>, length_ms| HeardTrack {
