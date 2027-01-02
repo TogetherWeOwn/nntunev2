@@ -34,7 +34,7 @@
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { createSongLikes } from './song-likes.svelte.js';
-	import { retainedSongs, requestedPlace, editionTrack, moved, placeChoices, readEditions, savedSongs, trackRow, unavailable, unmatched, type Edition } from './playlist-rows.js';
+	import { positionTrack, retainedSongs, requestedPlace, editionTrack, moved, placeChoices, readEditions, savedSongs, trackRow, unavailable, unmatched, type Edition } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	const TRACK_CACHE = Symbol('nntune.playlist.tracks');
@@ -106,7 +106,7 @@
 		const edition = own && track_mbid && release_mbid ? editions.get(release_mbid) : null;
 		return edition ? placeChoices(edition, track_mbid!, place ?? null) : [];
 	}
-	const listed = $derived(loadedOwner ? positions.map((entry) => ({ entry, track: loadedOwner!.own(trackOf(entry)) })) : []);
+	const listed = $derived(loadedOwner ? positions.map((entry) => ({ entry, track: positionTrack(loadedOwner!, trackOf(entry)) })) : []);
 	const entries = $derived(catalogueVisibility.showUnavailable ? listed
 		: listed.filter(({ entry, track }) => track.available || choicesOf(entry).some((choice) => choice.available)));
 	function canShare(entry: PlaylistEntry, track: CatalogueTrack) {

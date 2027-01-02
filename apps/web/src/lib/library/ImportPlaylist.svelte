@@ -8,9 +8,9 @@
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
-	import { memberPlaylists } from './member-playlists.svelte.js';
+	import { cleanName, memberPlaylists } from './member-playlists.svelte.js';
 	import {
-		MAX_IMPORT_ROWS, canLookUp, confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportPlaylist, type Pick, type PreviewEntry
+		MAX_IMPORT_ROWS, canLookUp, confirmationRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportPlaylist, type Pick, type PreviewEntry
 	} from './playlist-export.js';
 
 	const CHUNK = 50;
@@ -133,7 +133,14 @@
 		const { source, playlist, entries, api, receipt } = preview;
 		busy = true;
 		try {
-			const made = await memberPlaylists.importExport(source, playlist.name, confirmedRows(entries, picked), api, receipt);
+			const name = cleanName(playlist.name) || 'Imported playlist';
+			const rows = confirmationRows(entries, picked, { source, name, preview: receipt });
+			if (!rows) {
+				problem = { message: 'This playlist exceeds the 2 MiB import limit. Split it into smaller playlists and try again.' };
+				return;
+			}
+			problem = null;
+			const made = await memberPlaylists.importExport(source, name, rows, api, receipt);
 			if (!made || signal.aborted || !owner?.isCurrent()) return;
 			if (!made.created) pushToast('You already imported this playlist');
 			await goto(`/playlist/${made.id}`);

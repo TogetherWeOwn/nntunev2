@@ -131,3 +131,8 @@ export function retainedSongs(playlist: PlaylistDetail, known: readonly string[]
 		entries: playlist.entries.filter(({ id }) => present.has(id))
 	};
 }
+
+export function positionTrack(owner: ListenerOwner, track: CatalogueTrack) {
+	// playTracks identifies the picked occurrence by object identity, even for cached tracks.
+	return owner.own({ ...track });
+}

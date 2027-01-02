@@ -232,7 +232,7 @@ type Check = {
 const COMPARED = ['name', 'description', 'is_public', 'track_count', 'cover_url'] as const;
 
 /** Counts characters as the API does, so an emoji at the limit is kept or dropped whole. */
-const cleanName = (name: string) => [...name.trim()].slice(0, MAX_PLAYLIST_NAME).join('');
+export const cleanName = (name: string) => [...name.trim()].slice(0, MAX_PLAYLIST_NAME).join('');
 const now = () => Math.floor(Date.now() / 1000);
 const song = (mbid: string): PlaylistEntry => ({ id: mbid, track_mbid: mbid, release_mbid: null, title: null, artist: null, album: null });
 const missing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
