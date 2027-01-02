@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
-const { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { basename, join, matchesGlob, normalize } = require("node:path");
 const { test } = require("node:test");
@@ -415,6 +415,60 @@ test("a deploy asks production before it changes anything", () => {
   ]) {
     assert.notEqual(broken, text, `${problem} changed nothing`);
     assert.match(liveCheckProblems(broken).join("\n"), problem);
+  }
+});
+
+test("the production Environment fulfilment switch reaches both rendering and the shutdown check", (t) => {
+  const workflowConfig = parse(workflow("deploy-production.yml"));
+  const deploy = workflowConfig.jobs.deploy;
+  const key = "REQUEST_FULFILMENT_PRODUCTION_ENABLED";
+  assert.equal(deploy.environment.name, "production");
+  for (const env of [workflowConfig.env, deploy.env]) {
+    assert.ok(!JSON.stringify(env ?? {}).includes(key), "resolve the switch only after the job starts");
+  }
+  const api = deploy.steps.find((step) => step.id === "deploy-api");
+  const grants = deploy.steps.find((step) => step.run?.includes("request_fulfilment_database.py production"));
+  assert.equal(api.env[key], '${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}');
+  assert.equal(grants.if, "steps.deploy-api.outputs.fulfilment-enabled == 'true'");
+
+  const cwd = mkdtempSync(join(tmpdir(), "production-fulfilment-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const worker of ["api", "stream"]) mkdirSync(join(cwd, "workers", worker), { recursive: true });
+  const output = join(cwd, "output");
+  const stub = `
+python3() {
+  case "$2 $3 \${5-}" in
+    'ci/production-launch-config.py api '*|'ci/production_worker_state.py check nntune-api')
+      printf '%s: ' "$2" >&2
+      printenv ${key} >&2
+      ;;
+  esac
+}
+timeout() { :; }
+`;
+  for (const value of ["false", "true"]) {
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-c", stub + api.run], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        RUNNER_TEMP: cwd,
+        GITHUB_OUTPUT: output,
+        DEPLOY_SHA: "test",
+        PRODUCTION_API_HYPERDRIVE_ID: "",
+        PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: "",
+        PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: "",
+        PRODUCTION_MB_HYPERDRIVE_ID: "",
+        PRODUCTION_REQUEST_FULFILMENT_DB_ID: "",
+        MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: "false",
+        PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN: "",
+        [key]: value,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, `ci/production-launch-config.py: ${value}\nci/production_worker_state.py: ${value}\n`);
+    assert.equal(readFileSync(output, "utf8"), value === "true" ? "fulfilment-enabled=true\n" : "");
   }
 });
 
@@ -1053,6 +1107,7 @@ for (const { file, text } of actions) {
 }
 
 const TEST_SCRIPT = /(^|\/)(test[-_][^/]*|[^/]*([._]test|_wasm))\.(py|sh|[cm]?js)$/;
+const TS_TEST_SCRIPT = /\.test\.[cm]?ts$/;
 // Named like a test, but no test.
 const NOT_TESTS = [
   ".github/scripts/vendor/test_site_sweep/test_site_selftest.py", // creates a live test site, so a person starts it
@@ -1121,7 +1176,8 @@ function neverRun(files, commands, read) {
     }));
   };
 
-  const left = new Set(files.filter((file) => /\.(py|sh|[cm]?js)$/.test(file) && !file.startsWith("apps/web/"))); // Vitest finds its own
+  // Vitest discovers its own tests in apps/web.
+  const left = new Set(files.filter((file) => !file.startsWith("apps/web/") && (/\.(py|sh|[cm]?js)$/.test(file) || TS_TEST_SCRIPT.test(file))));
   let found = [
     ...commands.flatMap((text) => namedIn(text)),
     ...files.filter((file) => file.endsWith(".rs")).flatMap((file) => namedIn(read(file), file)),
@@ -1129,7 +1185,7 @@ function neverRun(files, commands, read) {
   // A lint names its own test to leave it out, and starts nothing.
   const started = (file) => namedIn(read(file), file).filter((name) => ![`test_${basename(file)}`, `test-${basename(file)}`].includes(basename(name)));
   while (found.length) found = found.filter((file) => left.delete(file)).flatMap(started);
-  return [...left].filter((file) => TEST_SCRIPT.test(file) && !NOT_TESTS.includes(file));
+  return [...left].filter((file) => (TEST_SCRIPT.test(file) || TS_TEST_SCRIPT.test(file)) && !NOT_TESTS.includes(file));
 }
 
 test("every way CI starts a test script is recognised", () => {
@@ -1166,6 +1222,25 @@ test("a job or step that is switched off starts no test", () => {
   for (const on of ["true", "github.event.pull_request.draft == false", "${{ steps.a.outputs.hit == 'false' }}", "'!false'", "false || always()"]) {
     assert.deepEqual(missed(job(on, on)), [], on);
   }
+});
+
+test("CI detects missing TypeScript Node tests alongside JavaScript tests", () => {
+  const tests = [
+    "verification/example/model.test.ts",
+    "verification/example/module.test.mts",
+    "verification/example/common.test.cts",
+    "verification/example/benchmark.test.mjs",
+  ];
+  const files = [...tests, "apps/web/src/library.test.ts", "verification/example/browser.spec.ts", "verification/example/model.ts"];
+  const missed = (workflow) => neverRun(files, commandsOf(parse(workflow)), () => "");
+  const job = (run) => `jobs:\n  a:\n    steps:\n      - run: ${run}\n`;
+  const explicit = job(`node --test ${tests.join(" ")}`);
+
+  assert.deepEqual(neverRun(files, [], () => ""), tests);
+  assert.deepEqual(missed(explicit), []);
+  assert.deepEqual(missed(`${explicit}        if: false\n`), tests);
+  assert.deepEqual(missed(job("node --test verification/example/*.test.ts verification/example/*.test.mts verification/example/*.test.cts")), tests.slice(3));
+  assert.deepEqual(missed(`${job("pnpm test:unit")}        working-directory: apps/web\n`), tests);
 });
 
 test("an action starts a test only when a step uses it", () => {
@@ -1227,7 +1302,7 @@ test("CI runs every test script", () => {
   const past = ["test_private_trial_setup_recovery.py", "test_offline_boundaries.py", "test_production_worker_state.py", "test_public_edge_ttfb.py"];
   // Each of these is also in the ignore list of the lint it tests.
   const lints = ["test_public_text_lint.py", "test_clean_room_lint.py", "test_check_fixture_licences.py"];
-  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs"]) {
+  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs", "model.test.ts"]) {
     const without = commands.map((run) => run.replaceAll(name, ""));
     assert.deepEqual(neverRun(files, without, read).map((file) => basename(file)), [name]);
   }

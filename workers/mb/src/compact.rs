@@ -154,14 +154,15 @@ pub(super) const RELEASE_EXISTS: [&str; 2] = [
 pub(super) const RELEASE_RECORDINGS: [&str; 2] = [
     super::RELEASE_RECORDINGS_SQL,
     "WITH tracks AS MATERIALIZED (
-        SELECT recording_mbid, medium_no, track_no
+        SELECT recording_mbid, medium_no, track_no, title
         FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
         ORDER BY medium_no, track_no, recording_mbid LIMIT 1000
     ), recordings AS (
         SELECT * FROM mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks))
     )
     SELECT r.mbid::text AS mbid, ($1::text::uuid)::text AS release_mbid,
-           r.title, t.track_no, r.duration_ms, t.medium_no
+           coalesce(CASE WHEN $2 THEN t.title END, r.title) AS title,
+           t.track_no, r.duration_ms, t.medium_no
     FROM tracks t JOIN recordings r ON r.mbid = t.recording_mbid
     ORDER BY t.medium_no, t.track_no, r.mbid",
 ];

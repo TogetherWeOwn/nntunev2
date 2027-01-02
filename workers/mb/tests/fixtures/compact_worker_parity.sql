@@ -48,6 +48,8 @@ INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
     (pg_temp.id('e', 1), pg_temp.id('c', 1), 2, 2),
     (pg_temp.id('e', 2), pg_temp.id('c', 2), 1, 1),
     (pg_temp.id('e', 2), pg_temp.id('c', 1), 1, 3);
+UPDATE mb_track SET title = 'Nightfall (Printed)'
+WHERE release_mbid = pg_temp.id('e', 1) AND medium_no = 1 AND track_no = 1;
 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
 SELECT pg_temp.id('e', 5), pg_temp.id('c', n), n / 100, n % 100 FROM generate_series(101, 1105) n;
 

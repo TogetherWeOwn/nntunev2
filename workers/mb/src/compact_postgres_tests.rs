@@ -10,13 +10,12 @@ use tokio_postgres::{config::Host, types::Type, Client, Config, NoTls, Row};
 const ABSENT: &str = "0ff00000-0000-4000-8000-000000000000";
 
 /// Each read with the most rows it may answer. The fixture reaches every limit.
-fn reads() -> [([&'static str; 2], usize); 14] {
+fn reads() -> [([&'static str; 2], usize); 13] {
     [
         (compact::lookup(Kind::Artist), 1),
         (compact::lookup(Kind::Release), 1),
         (compact::lookup(Kind::Recording), 1),
         (compact::RELEASE_EXISTS, 1),
-        (compact::RELEASE_RECORDINGS, RELEASE_RECORDINGS_LIMIT),
         (compact::RELEASE_GROUP_OF, 1),
         (compact::GROUP_EXISTS, 1),
         (compact::GROUP_LOOKUP, 1),
@@ -76,6 +75,32 @@ async fn read_all(ids: &[String]) -> Vec<(String, Vec<String>)> {
             read.push((format!("{id} {}", sql[0]), answer(&rows)));
         }
         assert_eq!(longest, most, "{}", sql[0]);
+    }
+    for printed in [false, true] {
+        let mut longest = 0;
+        for id in ids {
+            let rows = mirror
+                .query(compact::RELEASE_RECORDINGS, &[&id.as_str(), &printed])
+                .await
+                .unwrap();
+            longest = longest.max(rows.len());
+            if id == "ec4ca423-0000-4000-8000-000000000001" {
+                assert_eq!(
+                    rows[0].get::<_, &str>("title"),
+                    if printed {
+                        "Nightfall (Printed)"
+                    } else {
+                        "Nightfall"
+                    }
+                );
+                assert_eq!(rows[1].get::<_, &str>("title"), "Falling");
+            }
+            read.push((
+                format!("{id} release recordings printed={printed}"),
+                answer(&rows),
+            ));
+        }
+        assert_eq!(longest, RELEASE_RECORDINGS_LIMIT);
     }
     for kind in [Kind::Artist, Kind::Release, Kind::Recording] {
         // main's packer lets a score of exactly 0.7 into the 0.7 tier (#3284). No label has one here.

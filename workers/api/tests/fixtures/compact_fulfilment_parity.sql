@@ -5,8 +5,10 @@ RETURN (kind || '0000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid;
 CREATE FUNCTION pg_temp.isrc(n bigint) RETURNS text LANGUAGE sql IMMUTABLE
 RETURN 'GBFIX' || lpad(n::text, 7, '0');
 
-INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256)
-VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64));
+ALTER TABLE mb_cc0_refresh_state ADD COLUMN filled_sequence bigint;
+INSERT INTO mb_cc0_refresh_state
+    (singleton, sequence, schema_sequence, published_at, snapshot_sha256, filled_sequence)
+VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64), 100);
 INSERT INTO mb_artist (mbid, name) VALUES
     (pg_temp.id('a', 1), 'Fixture Band'), (pg_temp.id('a', 2), 'Bare Duo'),
     (pg_temp.id('a', 3), 'Prolific Band'), (pg_temp.id('a', 4), 'Many Takes'),
