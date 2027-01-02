@@ -23,7 +23,6 @@ const audioDirectory = new URL('../../../../fixtures/cc0/approved-design-silence
 const { tracks: [silence] } = JSON.parse(readFileSync(new URL('manifest.json', audioDirectory), 'utf8'));
 const audio = readFileSync(new URL(silence.file, audioDirectory));
 const currentTrackId = '11111111-2222-4333-8444-555555555555';
-const sessionBinding = 'A'.repeat(43);
 const lyrics = [
 	{ tMs: 92_000, text: 'Silver light bends over the water' },
 	{ tMs: 96_000, text: 'The harbor lamps return to blue' },
@@ -51,7 +50,7 @@ const rows = catalogue.map(([id, title, artist, duration, year], index) => {
 	};
 });
 
-export async function installApprovedDesignFixture(page: Page): Promise<void> {
+export async function installApprovedDesignFixture(page: Page, sessionBinding = 'A'.repeat(43)): Promise<void> {
 	await page.addInitScript(({ trackId, binding }) => {
 		if (matchMedia('(prefers-color-scheme: light)').matches) localStorage.setItem('nntune:appearance:v1', 'system');
 		const context = 'approved-design-fixture';
