@@ -368,7 +368,7 @@ for (const button of ['the account menu', 'Sign out everywhere'] as const) {
 			await fillLocalStorage(page, headroom);
 			page.on('dialog', (dialog) => void dialog.accept());
 			await press(page);
-			await expect(page.getByText('Some playlist changes couldn’t be confirmed. Try signing out again.')).toBeVisible({ timeout: 7000 });
+			await expect(page.getByText('Some playlist changes couldn’t be confirmed. Try signing out again.')).toBeVisible({ timeout: 5_500 });
 			expect([site.songs(), site.outs]).toEqual([5, []]);
 			expect(site.signedIn.has('A')).toBe(true);
 			release();
