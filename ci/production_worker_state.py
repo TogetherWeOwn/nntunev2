@@ -21,6 +21,7 @@ class WorkerState(TypedDict):
 
 class WorkerConfig(TypedDict):
     vars: dict[str, str]
+    name: NotRequired[str]
     hyperdrive: NotRequired[list[dict[str, str]]]
     triggers: NotRequired[dict[str, list[str]]]
 
@@ -60,7 +61,7 @@ def dropped_vars(snapshot: dict[str, WorkerState], worker: str, rendered_vars: d
 
 FULFILMENT_VARS = {
     "REQUEST_FULFILMENT_ENABLED", "REQUEST_FULFILMENT_SOURCE_AUDIO",
-    "MUSIC_SOURCE_MAX_CONCURRENT_JOBS", "SERVICE_ACCOUNT_MONTHLY_REQUESTS",
+    "MUSIC_SOURCE_MAX_CONCURRENT_JOBS", "SERVICE_ACCOUNT_MONTHLY_REQUESTS", "REQUEST_FULFILMENT_START_IMPORTS",
 }
 FULFILMENT_SWITCH = "REQUEST_FULFILMENT_PRODUCTION_ENABLED"
 
@@ -76,6 +77,7 @@ def planned_fulfilment_shutdown_vars(
     writer = any(b["binding"] == "REQUEST_FULFILMENT_INGEST_DB" for b in config.get("hyperdrive", []))
     # Wrangler keeps the live cron when a config names none, so only an empty list stops it.
     off = (FULFILMENT_VARS & set(rendered) == stays and writer == fixture
+           and all(b["binding"] != "MB_PLACEMENT_DB" for b in config.get("hyperdrive", []))
            and config.get("triggers", {}).get("crons") == [])
     requested = (worker == "nntune-api" and switch == "false"
                  and snapshot[worker]["vars"].get("REQUEST_FULFILMENT_ENABLED") == "1")
@@ -144,9 +146,19 @@ def main(argv: list[str], fetch: FetchSettings | None = None):
             config = cast(WorkerConfig, json.load(source))
         shutdown = planned_fulfilment_shutdown_vars(snapshot, argv[2], config, os.environ.get(FULFILMENT_SWITCH))
         dropped = dropped_vars(snapshot, argv[2], config["vars"])
-        missing = [name for name in dropped if name not in shutdown]
+        allowed = set(shutdown)
+        if (argv[2] == "nntune-api" and os.environ.get("REQUEST_FULFILMENT_PRODUCTION_ENABLED") == "true"
+                and config["vars"].get("REQUEST_FULFILMENT_ENABLED") == "1"
+                and os.environ.get("REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS", "") in ("", "false")):
+            allowed.add("REQUEST_FULFILMENT_START_IMPORTS")
+        missing = [name for name in dropped if name not in allowed]
         if missing:
             sys.exit(f"The {argv[2]} config would drop live vars: {', '.join(missing)}")
+        if config.get("name") != argv[2]:
+            sys.exit(f"Rendered Worker name does not match {argv[2]}")
+        sha = os.environ.get("DEPLOY_SHA")
+        if not sha or config["vars"].get("BUILD_SHA") != sha:
+            sys.exit(f"Rendered build does not match the deployment for {argv[2]}")
         if shutdown:
             if not production_fulfilment_pause_is_authorized():
                 sys.exit(f"Cannot pause request fulfilment: GitHub did not confirm {FULFILMENT_SWITCH}=false "

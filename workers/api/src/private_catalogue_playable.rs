@@ -24,7 +24,8 @@ macro_rules! playable_sql {
             include_str!("private_catalogue_playable.sql"),
             include_str!("private_catalogue_published_rule.sql"),
             "  AND s.track_id = c.id OFFSET 0) published\n\
-             ) SELECT mbid::text AS mbid, release_id::text AS release_mbid, id::text AS track_id FROM (",
+             ) SELECT mbid::text AS mbid, release_id::text AS release_mbid, id::text AS track_id,\n\
+             medium_no::smallint AS medium_no, track_no::smallint AS track_no FROM (",
             $found,
             " LIMIT $11) f ORDER BY f.mbid, f.accepted_seq"
         )
@@ -204,9 +205,14 @@ async fn read(
     rows.iter()
         .map(|row| {
             let get = |column| row.try_get(column).map_err(|_| StoreError);
+            let at = |column| {
+                row.try_get::<_, Option<i16>>(column)
+                    .map_err(|_| StoreError)
+            };
             let audio = Audio {
                 release: get("release_mbid")?,
                 track_id: get("track_id")?,
+                position: at("medium_no")?.zip(at("track_no")?),
             };
             Ok((get("mbid")?.unwrap_or_default(), audio))
         })

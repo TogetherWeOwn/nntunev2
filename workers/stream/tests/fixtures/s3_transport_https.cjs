@@ -138,6 +138,93 @@ test('versioned encrypted playback over a disposable HTTPS origin', { timeout: 2
   }
 });
 
+const r2Path = '/nntunev2-preview-private/pr7' + path.slice('/fixture-media'.length) + `/${'a'.repeat(64)}`;
+
+function verifyR2Get(req, host) {
+  assert.equal(req.method, 'GET');
+  assert.equal(req.url, r2Path);
+  assert.equal(req.headers.host, host);
+  assert.equal(req.headers.range, 'bytes=65600-65616');
+  assert.equal(req.headers['if-match'], '"media"');
+  assert.equal(req.headers['x-amz-content-sha256'], hash(''));
+  const date = req.headers['x-amz-date'];
+  const signed = 'host;if-match;range;x-amz-content-sha256;x-amz-date';
+  const headers = signed.split(';').map(key => `${key}:${req.headers[key]}\n`).join('');
+  const canonical = ['GET', r2Path, '', headers, signed, hash('')].join('\n');
+  const scope = `${date.slice(0, 8)}/fixture-1/s3/aws4_request`;
+  const key = scope.split('/').reduce(mac, Buffer.from('AWS4fixture-reader-signing-material'));
+  const signature = mac(key, ['AWS4-HMAC-SHA256', date, scope, hash(canonical)].join('\n'));
+  assert.equal(req.headers.authorization,
+    `AWS4-HMAC-SHA256 Credential=FixtureAccess/${scope}, SignedHeaders=${signed}, Signature=${signature.toString('hex')}`);
+}
+
+test('R2 preview seeks read only the pinned tag under the preview\'s own prefix', { timeout: 20_000 }, async (t) => {
+  const fixture = make_s3_fixture();
+  const ciphertext = Buffer.from(fixture.ciphertext());
+  // The object R2 currently holds, and whether this origin ignores If-Match.
+  let object = {};
+  const paths = [];
+  let host;
+  const server = createServer({
+    key: readFileSync(process.env.S3_FIXTURE_KEY),
+    cert: readFileSync(process.env.NODE_EXTRA_CA_CERTS),
+  }, (req, res) => {
+    paths.push(req.url);
+    if (!req.url.startsWith('/nntunev2-preview-private/pr7/')) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    verifyR2Get(req, host);
+    const etag = object.etag ?? '"media"';
+    if (!object.ignoresIfMatch && req.headers['if-match'] !== etag) {
+      res.writeHead(412);
+      res.end();
+      return;
+    }
+    const headers = { 'content-range': span, 'content-length': ciphertext.length, etag, ...object.headers };
+    for (const [name, value] of Object.entries(headers)) {
+      if (value !== null) res.setHeader(name, value);
+    }
+    res.writeHead(206);
+    res.end(object.body ?? ciphertext);
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    fixture.free();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  host = `127.0.0.1:${server.address().port}`;
+  const play = (fault = 'r2') => fixture.play(`https://${host}`, 5000, fault);
+  const refuses = p => assert.rejects(p, error => error === 'storage read refused');
+
+  assert.deepEqual(Buffer.from(await play()), Buffer.from('Z'));
+  assert.deepEqual(paths, [r2Path]);
+  // A reader without the preview's prefix cannot reach the bucket; another preview's prefix finds nothing.
+  await refuses(play('r2-unprefixed'));
+  assert.equal(paths.length, 1);
+  await refuses(play('r2-other-preview'));
+  assert.equal(paths.length, 2);
+  assert.ok(paths[1].startsWith('/nntunev2-preview-private/pr8/'));
+
+  for (const fault of [
+    { etag: '"overwritten"' },
+    { etag: '"overwritten"', ignoresIfMatch: true },
+    { ignoresIfMatch: true, headers: { etag: null } },
+    { headers: { 'x-amz-version-id': 'fabricated' } },
+    { body: Buffer.from(ciphertext.map(byte => byte ^ 1)) },
+  ]) {
+    object = fault;
+    const before = paths.length;
+    await refuses(play());
+    assert.equal(paths.length, before + 1, JSON.stringify(fault));
+  }
+  object = {};
+  assert.deepEqual(Buffer.from(await play()), Buffer.from('Z'));
+});
+
 test('versioned digest pages require exact complete response framing', { timeout: 10_000 }, async (t) => {
   const fixture = make_s3_fixture();
   const page = Buffer.from(fixture.digest_page());

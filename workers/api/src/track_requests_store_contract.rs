@@ -629,7 +629,7 @@ fn admin_queue_bounds_ties_sweep_and_fencing() -> ContractScenario {
         seed.supporters.push(supporter(&id, "member-a", ts));
     }
 
-    let tie_ts = CONTRACT_NOW - 500;
+    let tie_ts = CONTRACT_NOW + 500;
     for (idx, suffix) in MIXED_TIE_SUFFIXES.iter().enumerate() {
         let id = format!("adm-{suffix}");
         let status = if idx % 2 == 0 {

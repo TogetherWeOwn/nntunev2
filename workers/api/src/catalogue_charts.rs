@@ -305,6 +305,7 @@ mod tests {
             available: false,
             track_id: None,
             explicit: None,
+            position: None,
         }
     }
 
