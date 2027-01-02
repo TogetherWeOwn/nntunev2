@@ -387,6 +387,29 @@ function createMemberPlaylists() {
 	let unsettled = $state.raw<ReadonlySet<string>>(new Set());
 	// Keep each unanswered key separately, including simultaneous presses for the same playlist.
 	const creates = new Map<string, string>();
+	const expected = new Map<string, { signature: string; seen: string[] }>();
+	function signature(row: Pick<PlaylistSummary, 'name' | 'folder_id' | 'track_count' | 'description'>) {
+		return JSON.stringify([row.name, row.folder_id, row.track_count, row.description]);
+	}
+	function reconcileCreates() {
+		if (!expected.size) return;
+		for (const row of playlists) {
+			const match = signature(row);
+			let claimed = false;
+			for (const [key, pending] of expected) {
+				if (pending.signature !== match || pending.seen.includes(row.id)) continue;
+				// One visible playlist can settle at most one unanswered press.
+				if (claimed || sending.has(key)) {
+					pending.seen.push(row.id);
+					continue;
+				}
+				claimed = true;
+				creates.delete(key);
+				expected.delete(key);
+			}
+		}
+		saveCreates();
+	}
 	const sending = new Set<string>();
 	const createsKey = 'nntune.playlists.create.v1';
 	/** Per playlist: how many edits this tab has asked for. A copy from before one of them is not what the next Duplicate asks for. */
@@ -395,10 +418,13 @@ function createMemberPlaylists() {
 		try {
 			const raw = window.sessionStorage.getItem(createsKey);
 			if (!raw) return;
-			const { owner, requests, edits } = JSON.parse(raw);
+			const { owner, requests, edits, matches = [] } = JSON.parse(raw);
 			if (!owner || owner !== generation()) return window.sessionStorage.removeItem(createsKey);
 			for (const [key, request] of requests) {
 				if (typeof key === 'string' && isMbid(key) && typeof request === 'string') creates.set(key, request);
+			}
+			for (const [key, value] of matches) {
+				if (creates.has(key) && typeof value?.signature === 'string' && Array.isArray(value.seen)) expected.set(key, value);
 			}
 			for (const [id, count] of edits) {
 				if (typeof id === 'string' && Number.isSafeInteger(count) && count > 0) changes.set(id, count);
@@ -409,7 +435,7 @@ function createMemberPlaylists() {
 		try {
 			const owner = heldAccountSession()?.generation;
 			if (!owner || !creates.size) return window.sessionStorage.removeItem(createsKey);
-			window.sessionStorage.setItem(createsKey, JSON.stringify({ owner, requests: [...creates], edits: [...changes] }));
+			window.sessionStorage.setItem(createsKey, JSON.stringify({ owner, requests: [...creates], matches: [...expected], edits: [...changes] }));
 		} catch {} // In-page retries still work when storage is denied or full.
 	}
 	/** Playlists known only from a read of their own. */
@@ -447,6 +473,7 @@ function createMemberPlaylists() {
 		slots.clear();
 		proofs.clear();
 		creates.clear();
+		expected.clear();
 		sending.clear();
 		changes.clear();
 		saveCreates();
@@ -788,6 +815,7 @@ function createMemberPlaylists() {
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (!current(at)) return;
 		({ playlists, folders } = library);
+		reconcileCreates();
 		playlists.forEach(markRow);
 		landed(playlists);
 		unlisted = new Set();
@@ -830,6 +858,7 @@ function createMemberPlaylists() {
 				if (at !== epoch) return;
 				restoreEnhancements();
 				restoreCreates();
+				reconcileCreates();
 				phase = { kind: 'loaded' };
 				void registerSignOutWorker();
 				watch();
@@ -956,10 +985,13 @@ function createMemberPlaylists() {
 		(playlists = playlists.map((row) => (row.id === id ? { ...row, ...change } : row)));
 
 	/** Sends a create or duplicate with a new key, or with the key it had when it failed. */
-	async function once(request: readonly unknown[], send: (key: string) => Promise<PlaylistSummary>): Promise<PlaylistSummary> {
+	async function once(request: readonly unknown[], match: string, send: (key: string) => Promise<PlaylistSummary>): Promise<PlaylistSummary> {
 		const at = epoch, asked = JSON.stringify(request);
 		const key = [...creates].find(([key, value]) => value === asked && !sending.has(key))?.[0] ?? crypto.randomUUID();
 		creates.set(key, asked);
+		if (!expected.has(key)) expected.set(key, {
+			signature: match, seen: playlists.filter((row) => signature(row) === match).map(({ id }) => id)
+		});
 		sending.add(key);
 		saveCreates();
 		let answered = false;
@@ -976,6 +1008,7 @@ function createMemberPlaylists() {
 			sending.delete(key);
 			if (answered && current(at)) {
 				creates.delete(key);
+				expected.delete(key);
 				saveCreates();
 			}
 		}
@@ -1153,7 +1186,7 @@ function createMemberPlaylists() {
 				const input = { name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder }) };
 				// The server keeps one playlist per slot without a key.
 				const made = await (slot ? write((api) => api.createPlaylist(input, slot))
-					: once([input], (request_key) => write((api) => api.createPlaylist({ ...input, request_key }))));
+					: once([input], signature({ name, folder_id: options.folder ?? null, track_count: track_mbids.length, description: '' }), (request_key) => write((api) => api.createPlaylist({ ...input, request_key }))));
 				if (!current(at)) return;
 				const row = slot && toldOf(slot, since) ? await settleSlot(made, slot, at) : take(made, slot);
 				if (!row || !current(at)) return;
@@ -1287,7 +1320,9 @@ function createMemberPlaylists() {
 			if (gone(id, 'We couldn’t duplicate that playlist.')) return;
 			const at = epoch;
 			try {
-				const made = once(['duplicate', id, changes.get(id)], (key) => write((api) => api.duplicatePlaylist(id, key), id));
+				const source = playlists.find((row) => row.id === id)!;
+				const match = signature({ ...source, name: [...source.name].slice(0, 93).join('') + ' (copy)' });
+				const made = once(['duplicate', id, changes.get(id)], match, (key) => write((api) => api.duplicatePlaylist(id, key), id));
 				lanes.set(`copy ${id}`, lanes.get(id)!);
 				const row = await made;
 				if (!current(at)) return;
@@ -1295,7 +1330,6 @@ function createMemberPlaylists() {
 				done?.(row);
 				return row;
 			} catch (cause) {
-				// Another device can make a copy too, so one in the list does not show that this one was made.
 				await recover(at, cause, refused(cause) || missing(cause) || cause instanceof NotSent ? 'We couldn’t duplicate that playlist.'
 					: 'We couldn’t check whether that playlist was duplicated.');
 			}

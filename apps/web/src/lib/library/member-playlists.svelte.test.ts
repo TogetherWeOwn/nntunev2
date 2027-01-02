@@ -2950,13 +2950,24 @@ it.each(['reload', 'switch', 'full storage', 'unrelated playlist', '422', '503',
 	else expect(retry).toEqual(original);
 });
 
-it('retries unanswered duplicates even when a copy appears in the list', async () => {
+it('makes a second copy when the first one showed up in the list after its reply was lost', async () => {
 	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: false };
 	keepsKeys(loses);
 	await store.duplicate('a');
 	expect(store.playlists.map(({ id }) => id)).toEqual(['made-1', 'a']);
 	loses.reply = false;
-	expect((await store.duplicate('a'))?.id).toBe('made-1');
+	expect((await store.duplicate('a'))?.id).toBe('made-2');
+});
+
+it('keeps the duplicate key for an existing copy and a new copy with different tracks', async () => {
+	const rows = [row('a', 'Mix'), row('old', 'Mix (copy)')];
+	const store = await loaded(rows);
+	fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [...rows, row('other', 'Mix (copy)', { track_count: 2 })] }));
+	await store.duplicate('a');
+	fetchMock.mockResolvedValueOnce(Response.json(row('b', 'Mix (copy)'), { status: 201 }));
+	await store.duplicate('a');
+	expect(bodyOf(3).request_key).toBe(bodyOf(1).request_key);
 });
 
 it('restores a duplicate retry after editing the source and reloading', async () => {
