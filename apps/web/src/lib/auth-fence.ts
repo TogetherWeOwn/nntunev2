@@ -1,4 +1,9 @@
 export const AUTH_GENERATION_KEY = 'nntune.auth.generation.v1';
+const MAGIC_LINK_FROM_KEY = 'nntune.auth.magic-link-from.v1';
+// A hint for queued playlist edits. The server still has to confirm their session.
+export const magicLinkStartedFrom = (id: string) =>
+	withStorage((storage) => storage.getItem(MAGIC_LINK_FROM_KEY) === id, false);
+
 export const AUTH_LOCK = 'nntune.auth.cookie-transition.v1';
 export const SESSION_BINDING_HEADER = 'x-nntune-session-binding';
 /** Says that this page keeps what never reached the server when its sign-in ends. Pages from before do not, so the API holds some of them back until they are reloaded. */
@@ -353,13 +358,14 @@ function establish(locks: LockManager, readOnly: boolean, cacheMs: number) {
 	}, cacheMs);
 }
 
-export function observeAccountSession(clear: () => void) {
+export function observeAccountSession(clear: (previous: AccountSession | undefined) => void) {
 	const lifetime = new AbortController();
 	let observed: AccountSession | undefined;
 	const retire = () => {
 		observed?.signal.removeEventListener('abort', retire);
+		const previous = observed;
 		observed = undefined;
-		clear();
+		clear(previous);
 	};
 	return {
 		/** True if what the page shows was still of a listener who has gone. */
@@ -382,7 +388,7 @@ export function observeAccountSession(clear: () => void) {
 	};
 }
 
-type AuthIntent = { stale: Error; revocation?: { generation: string | undefined } };
+type AuthIntent = { stale?: Error; revocation?: { generation: string | undefined }; magicLink?: boolean };
 export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Promise<T>, intent?: AuthIntent): Promise<T> {
 	if (typeof window === 'undefined') return dispatch();
 	const { stale, revocation } = intent ?? {};
@@ -405,6 +411,7 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 				signal.throwIfAborted();
 				assertIntent();
 			}
+			if (intent?.magicLink && before) withStorage((storage) => storage.setItem(MAGIC_LINK_FROM_KEY, before), undefined);
 			if (!invalidateGeneration() && locked) {
 				if (revocation) throw stale;
 				clear = await markBeforeDispatch(signal, true);
