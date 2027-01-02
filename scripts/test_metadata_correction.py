@@ -129,6 +129,39 @@ class ReceiptTests(unittest.TestCase):
                 with self.assertRaisesRegex(CorrectionError, "unexpected or missing fields"):
                     read_receipt(str(path))
 
+    def test_legacy_playlist_receipt_keeps_exact_arrays_and_requires_both_versions(self):
+        uid = "00000000-0000-0000-0000-00000000000a"
+        entry: dict[str, object] = {
+            "table": "member_library_items",
+            "user_id": "member",
+            "item_id": uid,
+            "old": [uid.upper(), None, "opaque-track-id", uid],
+            "new": [uid, None, "opaque-track-id"],
+            "version": "101",
+            "prior_version": "100",
+        }
+        cases: tuple[tuple[dict[str, object], str], ...] = (
+            ({key: value for key, value in entry.items() if key != "prior_version"}, "missing fields"),
+            ({**entry, "version": "0"}, "invalid version"),
+            ({**entry, "prior_version": 100}, "invalid prior_version"),
+            ({**entry, "prior_version": "4294967296"}, "invalid prior_version"),
+            ({**entry, "user_id": ""}, "invalid legacy playlist key"),
+            ({**entry, "item_id": 1}, "invalid legacy playlist key"),
+            ({**entry, "old": None}, "invalid old array"),
+            ({**entry, "new": [[uid]]}, "invalid new array"),
+            ({**entry, "new": [False]}, "invalid new array"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            receipt: dict[str, object] = {"plan": "x", "tracks": [], "transaction": "101", "saved": [entry]}
+            path.write_text(json.dumps(receipt))
+            self.assertEqual(read_receipt(str(path))["saved"], [entry])
+            for invalid, message in cases:
+                with self.subTest(invalid=invalid):
+                    path.write_text(json.dumps({**receipt, "saved": [invalid]}))
+                    with self.assertRaisesRegex(CorrectionError, message):
+                        read_receipt(str(path))
+
     def test_newer_receipt_missing_prior_version_fails_before_connecting(self):
         uid = "00000000-0000-0000-0000-000000000001"
         entry: dict[str, object] = {

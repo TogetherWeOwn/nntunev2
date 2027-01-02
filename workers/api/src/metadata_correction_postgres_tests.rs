@@ -11,7 +11,10 @@ mod metadata_correction {
 
     const LIST: &str = "zqplaylistzqplaylist01";
     const BOTH: &str = "zqplaylistzqplaylist02";
-    const STATE: [&str; 8] = [
+    const LEGACY: &str = "00000000-0000-0000-0000-000000000001";
+    const LEGACY_BOTH: &str = "00000000-0000-0000-0000-000000000002";
+    const LEGACY_LATE: &str = "00000000-0000-0000-0000-000000000003";
+    const STATE: [&str; 9] = [
         "member_playlists",
         "member_playlist_tracks",
         "account_taste",
@@ -20,6 +23,7 @@ mod metadata_correction {
         "stream_play_ledger",
         "listen_events",
         "library",
+        "member_library_items",
     ];
     const AUDIO: [&str; 5] = [
         "catalogue_s3_sources",
@@ -121,6 +125,14 @@ mod metadata_correction {
                 song(c)
             ));
         }
+        sql.push(format!(
+            "INSERT INTO member_library_items (user_id, kind, item_id, title, subtitle, track_ids, saved_at, pinned_at)
+             VALUES ('{MEMBER}', 'playlist', '{LEGACY}', 'Old playlist', '', ARRAY['{0}', upper('{1}'), '{2}', '{0}', '{3}'], 10, 11),
+                    ('{MEMBER}', 'playlist', '{LEGACY_BOTH}', 'Both recordings', '', ARRAY[upper('{4}'), '{0}', '{1}'], 12, NULL),
+                    ('{MEMBER}', 'album', '{LEGACY}', 'Old album', '', NULL, 13, NULL),
+                    ('{OWNER}', 'playlist', '{LEGACY}', 'Unchanged playlist', '', ARRAY['{4}', '{0}', '{0}'], 14, NULL)",
+            song(12), song(10), song(14), song(11), song(40)
+        ));
         for n in 1..=3 {
             let track = uid(TRACK, n);
             sql.push(format!(
@@ -171,6 +183,25 @@ mod metadata_correction {
             all.push(serde_json::from_str(&text).unwrap());
         }
         all
+    }
+
+    async fn legacy_songs(db: &Client, item: &str) -> Vec<String> {
+        db.query_one(
+            "SELECT track_ids FROM member_library_items WHERE user_id = $1 AND kind = 'playlist' AND item_id = $2",
+            &[&MEMBER, &item],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    }
+
+    fn legacy_match(item: &str, old: u32, new: u32) -> Value {
+        serde_json::json!({
+            "table": "member_library_items",
+            "old_recording": song(old),
+            "new_recording": song(new),
+            "entry": {"user_id": MEMBER, "item_id": item},
+        })
     }
 
     fn script(args: &[&str]) -> Result<Value, String> {
@@ -318,6 +349,8 @@ mod metadata_correction {
 
         replace_harbour_in_the_mirror(db, 40, 50).await;
         apply_current_plan(&newer);
+        assert_eq!(legacy_songs(db, LEGACY).await, [12, 50, 14, 12, 41].map(song));
+        assert_eq!(legacy_songs(db, LEGACY_BOTH).await, [50, 12].map(song));
         let corrected = rows(db, &STATE).await;
         let corrected_tracks = rows(db, &["tracks"]).await;
         assert!(script(&["--rollback", &older]).is_err());
@@ -399,7 +432,12 @@ mod metadata_correction {
             "CREATE TEMP TABLE readded_like AS SELECT * FROM account_taste WHERE target_id = '{0}';
              DELETE FROM account_taste WHERE target_id = '{0}';
              INSERT INTO account_taste SELECT * FROM readded_like;
-             DROP TABLE readded_like",
+             DROP TABLE readded_like;
+             CREATE TEMP TABLE readded_playlist AS SELECT * FROM member_library_items
+               WHERE user_id = '{MEMBER}' AND kind = 'playlist' AND item_id = '{LEGACY}';
+             DELETE FROM member_library_items WHERE user_id = '{MEMBER}' AND kind = 'playlist' AND item_id = '{LEGACY}';
+             INSERT INTO member_library_items SELECT * FROM readded_playlist;
+             DROP TABLE readded_playlist",
             song(40)
         ))
         .await
@@ -412,10 +450,19 @@ mod metadata_correction {
         )
         .await
         .unwrap();
+        db.execute(
+            "UPDATE member_library_items SET track_ids = ARRAY[track_ids[2], track_ids[1]]
+             WHERE user_id = $1 AND kind = 'playlist' AND item_id = $2",
+            &[&MEMBER, &LEGACY_BOTH],
+        )
+        .await
+        .unwrap();
         assert_eq!(
             script(&["--rollback", &newer, &older]).unwrap()["tracks"],
             3
         );
+        assert_eq!(legacy_songs(db, LEGACY).await, [12, 40, 14, 12, 41].map(song));
+        assert_eq!(legacy_songs(db, LEGACY_BOTH).await, [12, 50].map(song));
         let like: String = db
             .query_one(
                 "SELECT target_id FROM account_taste WHERE created_at = 20",
@@ -432,14 +479,21 @@ mod metadata_correction {
         assert_eq!(ordered, [12, 14, 11, 13, 15, 50].map(song));
         assert_eq!(rows(db, &["tracks"]).await, tracks);
 
-        // Reset the two deliberate member edits for the single-receipt scenarios below.
+        // Reset the deliberate member edits for the single-receipt scenarios below.
         db.batch_execute(&format!(
             "UPDATE member_playlist_tracks SET position = 1, track_mbid = '{0}'
               WHERE playlist_id = '{LIST}' AND track_mbid = '{1}';
-             UPDATE account_taste SET target_id = '{0}' WHERE target_id = '{2}'",
+             UPDATE account_taste SET target_id = '{0}' WHERE target_id = '{2}';
+             UPDATE member_library_items SET track_ids = CASE item_id
+               WHEN '{LEGACY}' THEN ARRAY['{3}', upper('{0}'), '{4}', '{3}', '{5}']
+               ELSE ARRAY[upper('{2}'), '{3}', '{0}']
+             END WHERE user_id = '{MEMBER}' AND kind = 'playlist'",
             song(10),
             song(50),
-            song(40)
+            song(40),
+            song(12),
+            song(14),
+            song(11)
         ))
         .await
         .unwrap();
@@ -565,6 +619,10 @@ mod metadata_correction {
             listed(&plan, "review", "reason"),
             [(4, "recording_still_listed"), (5, "different_song"), (6, "release_missing")]
         );
+        assert_eq!(
+            plan["legacy_playlist_saves"],
+            serde_json::json!([legacy_match(LEGACY, 10, 40), legacy_match(LEGACY_BOTH, 10, 40), legacy_match(LEGACY, 11, 41)])
+        );
         let missing = plan["review"].as_array().unwrap().iter().find(|row| row["reason"] == "release_missing");
         assert_eq!(missing.unwrap()["editions"], serde_json::json!([uid(RELEASE, 13)]));
         assert_eq!(plan["unchanged"], 1);
@@ -599,7 +657,20 @@ mod metadata_correction {
             play["recording_mbid"] = song(n).into();
         }
         assert_eq!(get("/v1/me/history").await, renamed);
+        assert_eq!(legacy_songs(&db, LEGACY).await, [12, 40, 14, 12, 41].map(song));
+        assert_eq!(legacy_songs(&db, LEGACY_BOTH).await, [40, 12].map(song));
+        let mut expected = saved[8].clone();
+        for row in expected.as_array_mut().unwrap() {
+            if row["user_id"] == MEMBER && row["kind"] == "playlist" {
+                row["track_ids"] = if row["item_id"] == LEGACY {
+                    songs(&[12, 40, 14, 12, 41])
+                } else {
+                    songs(&[40, 12])
+                };
+            }
+        }
         let kept = rows(&db, &STATE).await;
+        assert_eq!(kept[8], expected);
         assert_eq!((&kept[0], &kept[5], &kept[6]), (&saved[0], &saved[5], &saved[6]));
         assert_eq!(kept[3][0]["target_id"], song(40));
         assert_eq!(kept[4][0]["mbid"], song(41));
@@ -608,7 +679,9 @@ mod metadata_correction {
         assert_eq!(entries, [songs(&[12, 40, 41]), songs(&[40, 12])]);
 
         // A second run finds nothing to correct and keeps the same songs for review.
-        let again = script(&[]).unwrap();
+        let again = script(&["--receipt", &undo]).unwrap();
+        assert_eq!(again["legacy_playlist_saves"], serde_json::json!([]));
+        assert_eq!(again["late_saves"], serde_json::json!([]));
         assert_eq!((&again["corrections"], &again["review"]), (&serde_json::json!([]), &plan["review"]));
         assert!(script(&["--apply", digest, "--receipt", &receipt("again")]).is_err());
         assert_eq!(rows(&db, &STATE).await, kept);
@@ -683,12 +756,19 @@ mod metadata_correction {
             body.into_bytes(),
         );
         assert_eq!(handle(&ctx, &add).await.status, 200);
+        db.execute(
+            "INSERT INTO member_library_items (user_id, kind, item_id, title, subtitle, track_ids, saved_at)
+             VALUES ($1, 'playlist', $2, 'Late playlist', '', $3, 15)",
+            &[&MEMBER, &LEGACY_LATE, &vec![song(12), song(10).to_uppercase(), song(10)]],
+        )
+        .await
+        .unwrap();
         let before_report = rows(&db, &STATE).await;
         let report = script(&["--receipt", &undo]).unwrap();
         assert_eq!(report["corrections"], serde_json::json!([]));
         assert_eq!(
             report["late_saves"],
-            serde_json::json!([{
+            serde_json::json!([legacy_match(LEGACY_LATE, 10, 40), {
                 "table": "member_playlist_tracks",
                 "old_recording": song(10),
                 "new_recording": song(40),
@@ -710,15 +790,13 @@ mod metadata_correction {
         assert_eq!(playlist(LIST).await, reordered);
         assert_eq!(playlist(BOTH).await, songs(&[12, 40, 10]));
         assert_eq!(opens(41).await, (200, None));
+        assert_eq!(legacy_songs(&db, LEGACY_LATE).await, [song(12), song(10).to_uppercase(), song(10)]);
 
         let plan = script(&[]).unwrap();
-        script(&[
-            "--apply",
-            plan["plan"].as_str().unwrap(),
-            "--receipt",
-            &receipt("realign"),
-        ])
-        .unwrap();
+        let realign = receipt("realign");
+        script(&["--apply", plan["plan"].as_str().unwrap(), "--receipt", &realign]).unwrap();
+        assert_eq!(legacy_songs(&db, LEGACY_LATE).await, [12, 40].map(song));
+        assert_eq!(script(&["--receipt", &realign]).unwrap()["late_saves"], serde_json::json!([]));
         assert_eq!(playlist(LIST).await, reordered);
         assert_eq!(playlist(BOTH).await, songs(&[12, 40]));
         assert_eq!(opens(41).await, (200, Some(uid(TRACK, 2))));

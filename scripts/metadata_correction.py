@@ -40,6 +40,12 @@ SAVED = (
     ("member_hidden", ("user_id", "kind"), "mbid", "uuid", "t.kind = 'track'", "t.created_at"),
 )
 
+LEGACY_PLAYLIST_MATCHES = """SELECT 'member_library_items', m.old, m.new,
+  jsonb_build_object('user_id', t.user_id, 'item_id', t.item_id)
+FROM public.member_library_items t JOIN moves m ON EXISTS (
+  SELECT FROM unnest(t.track_ids) AS id WHERE lower(id) = m.old)
+WHERE t.kind = 'playlist'"""
+
 TRACKS = """SELECT json_build_object('track_id', t.id, 'recording', t.mbid, 'release', t.release_id,
   'medium_no', t.medium_no, 'track_no', t.track_no, 'title', t.title, 'duration_ms', t.duration_ms)
 FROM public.tracks t WHERE t.mbid IS NOT NULL ORDER BY t.id;"""
@@ -210,7 +216,7 @@ def read_plan(app: Session):
 
 
 def begin(app):
-    tables = ", ".join(f"public.{table}" for table in ("tracks", "library", *(row[0] for row in SAVED)))
+    tables = ", ".join(f"public.{table}" for table in ("tracks", "library", "member_library_items", *(row[0] for row in SAVED)))
     app.rows(f"BEGIN; SET LOCAL lock_timeout = '5s'; LOCK TABLE {tables} IN SHARE ROW EXCLUSIVE MODE;")
 
 
@@ -220,32 +226,53 @@ FROM jsonb_to_recordset({literal(tracks)}) AS m(track_id uuid, {old} uuid, {new}
 WHERE t.id = m.track_id AND t.mbid = m.{old} RETURNING to_json(t.id);""")
 
 
-def move_saved(app, moves):
+def move_saved(app: Session, moves: list[dict[str, str]]) -> list[dict[str, object]]:
     names = f"m AS (SELECT * FROM jsonb_to_recordset({literal(moves)}) AS m(old text, new text))"
-    undo = []
+    undo: list[dict[str, object]] = []
     for table, owner, column, kind, songs, order in SAVED:
         owners = ", ".join(f"t.{name}" for name in owner)
-        undo += app.rows(f"""WITH {names}, r AS (SELECT t.ctid AS at, row_number() OVER w AS n,
+        undo += cast(list[dict[str, object]], app.rows(f"""WITH {names}, r AS (SELECT t.ctid AS at, row_number() OVER w AS n,
     first_value(t.{column}::text) OVER w AS kept, first_value(t.xmin) OVER w AS version
   FROM public.{table} t LEFT JOIN m ON m.old = t.{column}::text
   WHERE {songs} AND t.{column}::text IN (SELECT old FROM m UNION SELECT new FROM m)
   WINDOW w AS (PARTITION BY {owners}, COALESCE(m.new, t.{column}::text) ORDER BY {order}, t.{column}))
 DELETE FROM public.{table} t USING r WHERE t.ctid = r.at AND r.n > 1
 RETURNING json_build_object('table', '{table}', 'removed', to_jsonb(t), 'kept', r.kept,
-  'version', r.version, 'prior_version', t.xmin);""")
-        undo += app.rows(f"""WITH {names} UPDATE public.{table} t SET {column} = m.new::{kind}
+  'version', r.version, 'prior_version', t.xmin);"""))
+        undo += cast(list[dict[str, object]], app.rows(f"""WITH {names} UPDATE public.{table} t SET {column} = m.new::{kind}
 FROM m WHERE {songs} AND t.{column}::text = m.old
 RETURNING json_build_object('table', '{table}', 'moved', to_jsonb(t), 'old', m.old,
-  'version', t.xmin, 'prior_version', OLD.xmin);""")
+  'version', t.xmin, 'prior_version', OLD.xmin);"""))
     # Ingest can store either case. Normalize both ends of a move before deduplicating the array.
-    undo += app.rows(f"""WITH {names}, ids AS (SELECT old, new FROM m UNION SELECT new, new FROM m),
+    undo += cast(list[dict[str, object]], app.rows(f"""WITH {names}, ids AS (SELECT old, new FROM m UNION SELECT new, new FROM m),
 n AS (SELECT l.idempotency_key AS key, l.recording_mbids AS old,
     (SELECT array_agg(id ORDER BY first) FROM (SELECT COALESCE(ids.new, u.id) AS id, min(u.ord) AS first
       FROM unnest(l.recording_mbids) WITH ORDINALITY AS u(id, ord) LEFT JOIN ids ON ids.old = lower(u.id)
       GROUP BY 1) d) AS new
   FROM public.library l WHERE EXISTS (SELECT FROM unnest(l.recording_mbids) id JOIN m ON m.old = lower(id)))
 UPDATE public.library l SET recording_mbids = n.new FROM n WHERE l.idempotency_key = n.key
-RETURNING json_build_object('table', 'library', 'key', n.key, 'old', n.old, 'new', n.new);""")
+RETURNING json_build_object('table', 'library', 'key', n.key, 'old', n.old, 'new', n.new);"""))
+    # Only deduplicate IDs involved in this playlist's corrections. Keep the first
+    # position of each corrected song and preserve every unrelated entry.
+    undo += cast(list[dict[str, object]], app.rows(f"""WITH {names}, remapped AS (
+  SELECT t.user_id, t.item_id, (
+    WITH affected AS MATERIALIZED (SELECT * FROM m WHERE EXISTS (
+      SELECT FROM unnest(t.track_ids) AS id WHERE lower(id) = m.old)),
+    ids AS (SELECT old, new FROM affected UNION SELECT new, new FROM affected)
+    SELECT array_agg(id ORDER BY first) FROM (
+      SELECT COALESCE(ids.new, u.id) AS id, min(u.ord) AS first
+      FROM unnest(t.track_ids) WITH ORDINALITY AS u(id, ord)
+      LEFT JOIN ids ON ids.old = lower(u.id)
+      GROUP BY 1, CASE WHEN ids.new IS NULL THEN u.ord END
+    ) d
+  ) AS track_ids
+  FROM public.member_library_items t WHERE t.kind = 'playlist'
+    AND EXISTS (SELECT FROM unnest(t.track_ids) AS id JOIN m ON m.old = lower(id))
+)
+UPDATE public.member_library_items t SET track_ids = r.track_ids
+FROM remapped r WHERE t.user_id = r.user_id AND t.kind = 'playlist' AND t.item_id = r.item_id
+RETURNING json_build_object('table', 'member_library_items', 'user_id', t.user_id, 'item_id', t.item_id,
+  'old', OLD.track_ids, 'new', t.track_ids, 'version', t.xmin, 'prior_version', OLD.xmin);"""))
     return undo
 
 
@@ -290,6 +317,17 @@ FROM jsonb_to_recordset({literal([row for row in undo if row['table'] == 'librar
   AS u(key text, old text[], new text[])
 WHERE l.idempotency_key = u.key AND l.recording_mbids = u.new;""")
 
+    playlists = literal([row for row in undo if row["table"] == "member_library_items"])
+    app.rows(f"""WITH restored AS (
+  UPDATE public.member_library_items t SET track_ids = u.old
+  FROM jsonb_to_recordset({playlists})
+    AS u(user_id text, item_id text, old text[], new text[], version xid, prior_version xid)
+  WHERE t.user_id = u.user_id AND t.kind = 'playlist' AND t.item_id = u.item_id AND t.track_ids = u.new
+    AND (t.xmin = u.version OR EXISTS (SELECT FROM pg_temp.correction_restored v
+      WHERE v.table_id = t.tableoid AND v.row_id = t.ctid AND v.version = u.version))
+  RETURNING t.tableoid, t.ctid, u.prior_version)
+INSERT INTO pg_temp.correction_restored SELECT restored.*, {step} FROM restored;""")
+
 
 def write_receipt(path, receipt):
     try:
@@ -305,11 +343,11 @@ def apply(app: Session, wanted, path):
     # A mirror refresh can change the plan while we wait for any of the app locks.
     begin(app)
     plan = read_plan(app)
-    corrections = plan["corrections"]
+    corrections = cast(list[dict[str, object]], plan["corrections"])
     if plan["plan"] != wanted or not corrections:
         raise CorrectionError("this is not the current plan: read a new dry run")
-    moves = [{"old": old, "new": new} for old, new in
-             sorted({(row["recording"], row["new_recording"]) for row in corrections})]
+    pairs = cast(set[tuple[str, str]], {(row["recording"], row["new_recording"]) for row in corrections})
+    moves = [{"old": old, "new": new} for old, new in sorted(pairs)]
     moved = move_tracks(app, corrections, "recording", "new_recording")
     if len(moved) != len(corrections):
         raise CorrectionError("not all tracks were updated")
@@ -327,15 +365,30 @@ class Receipt(TypedDict):
     transaction: NotRequired[str]
 
 
+def validate_versions(row: dict[str, object], label: str, fields: tuple[str, ...]) -> None:
+    for field in fields:
+        value = row.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 1 << 32:
+            raise CorrectionError(f"{label} has an invalid {field}")
+
+
 def validate_saved(entry: object, index: int, legacy: bool) -> None:
     label = f"receipt saved entry at index {index}"
     if not isinstance(entry, dict):
         raise CorrectionError(f"{label} must be an object")
     row = cast(dict[str, object], entry)
     table = row.get("table")
-    if table == "library":
-        if set(row) != {"table", "key", "old", "new"} or not isinstance(row["key"], str):
-            raise CorrectionError(f"{label} has an invalid library entry")
+    if table in ("library", "member_library_items"):
+        if table == "library":
+            if set(row) != {"table", "key", "old", "new"} or not isinstance(row["key"], str):
+                raise CorrectionError(f"{label} has an invalid library entry")
+        else:
+            if set(row) != {"table", "user_id", "item_id", "old", "new", "version", "prior_version"}:
+                raise CorrectionError(f"{label} has unexpected or missing fields")
+            user, item = row["user_id"], row["item_id"]
+            if not isinstance(user, str) or not 1 <= len(user) <= 128 or not isinstance(item, str) or len(item) != 36:
+                raise CorrectionError(f"{label} has an invalid legacy playlist key")
+            validate_versions(row, label, ("version", "prior_version"))
         for field in ("old", "new"):
             ids = row[field]
             if not isinstance(ids, list) or not all(
@@ -349,10 +402,7 @@ def validate_saved(entry: object, index: int, legacy: bool) -> None:
         raise CorrectionError(f"{label} has an unknown table")
     action, source = ("moved", "old") if "moved" in row else ("removed", "kept")
     versions = ("version",) if legacy else ("version", "prior_version")
-    for field in versions:
-        value = row.get(field)
-        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 1 << 32:
-            raise CorrectionError(f"{label} has an invalid {field}")
+    validate_versions(row, label, versions)
     if set(row) != {"table", action, source, *versions}:
         raise CorrectionError(f"{label} has unexpected or missing fields")
     owner, column = schema
@@ -392,6 +442,20 @@ def read_receipt(path: str) -> Receipt:
     return receipt
 
 
+def report_saves(app: Session, moves: str, matches: str) -> list[object]:
+    return cast(list[object], app.rows(f"""WITH moves AS MATERIALIZED ({moves}),
+matches(table_name, old, new, entry) AS ({matches})
+SELECT jsonb_build_object('table', table_name, 'old_recording', old, 'new_recording', new, 'entry', entry)
+FROM matches ORDER BY table_name, old, new, entry;"""))
+
+
+def legacy_playlist_saves(app: Session, corrections: list[object]) -> list[object]:
+    if not corrections:
+        return []
+    return report_saves(app, f"""SELECT DISTINCT r.recording AS old, r.new_recording AS new
+FROM jsonb_to_recordset({literal(corrections)}) AS r(recording text, new_recording uuid)""", LEGACY_PLAYLIST_MATCHES)
+
+
 def late_saves(app: Session, receipt: Receipt) -> list[object]:
     # The receipt also knows about replacements without a MusicBrainz redirect.
     queries: list[str] = []
@@ -399,21 +463,12 @@ def late_saves(app: Session, receipt: Receipt) -> list[object]:
         keys = ", ".join(f"'{key}', t.{key}" for key in owner)
         queries.append(f"""SELECT '{table}', m.old, m.new, jsonb_build_object({keys})
 FROM public.{table} t JOIN moves m ON lower(t.{column}::text) = m.old WHERE {songs}""")
-    for table, column, keys in (
-        ("library", "recording_mbids", "'idempotency_key', t.idempotency_key"),
-        ("member_library_items", "track_ids", "'user_id', t.user_id, 'item_id', t.item_id"),
-    ):
-        queries.append(f"""SELECT '{table}', m.old, m.new, jsonb_build_object({keys})
-FROM public.{table} t JOIN moves m ON EXISTS (
-  SELECT FROM unnest(t.{column}) AS id WHERE lower(id) = m.old)""")
-    matches = "\nUNION ALL\n".join(queries)
-    return cast(list[object], app.rows(f"""WITH moves AS MATERIALIZED (
-  SELECT DISTINCT r.recording AS old, r.new_recording AS new
-  FROM jsonb_to_recordset({literal(receipt["tracks"])}) AS r(track_id uuid, recording text, new_recording uuid)
-  JOIN public.tracks t ON t.id = r.track_id AND t.mbid = r.new_recording
-), matches(table_name, old, new, entry) AS ({matches})
-SELECT jsonb_build_object('table', table_name, 'old_recording', old, 'new_recording', new, 'entry', entry)
-FROM matches ORDER BY table_name, old, new, entry;"""))
+    queries.extend(("""SELECT 'library', m.old, m.new, jsonb_build_object('idempotency_key', t.idempotency_key)
+FROM public.library t JOIN moves m ON EXISTS (
+  SELECT FROM unnest(t.recording_mbids) AS id WHERE lower(id) = m.old)""", LEGACY_PLAYLIST_MATCHES))
+    return report_saves(app, f"""SELECT DISTINCT r.recording AS old, r.new_recording AS new
+FROM jsonb_to_recordset({literal(receipt["tracks"])}) AS r(track_id uuid, recording text, new_recording uuid)
+JOIN public.tracks t ON t.id = r.track_id AND t.mbid = r.new_recording""", "\nUNION ALL\n".join(queries))
 
 
 def rollback(app: Session, receipts: list[Receipt]) -> dict[str, object]:
@@ -511,6 +566,7 @@ def main():
                 result = rollback(app, rollback_receipts)
             else:
                 result = read_plan(app)
+                result["legacy_playlist_saves"] = legacy_playlist_saves(app, cast(list[object], result["corrections"]))
                 if receipt is not None:
                     result["late_saves"] = late_saves(app, receipt)
     except CorrectionError as error:
