@@ -2678,6 +2678,8 @@ where
     }
 }
 
+pub(crate) const PLAYBACK_TTL_HEADER: &str = "x-nntune-playback-ttl";
+pub(crate) const PLAYBACK_RESUME_HEADER: &str = "x-nntune-playback-resume";
 pub(crate) const SESSION_BINDING_HEADER: &str = "x-nntune-session-binding";
 
 pub(crate) const SESSION_BINDING_PREFIX: &[u8] = b"nntune:likes-import:session-binding:v1\0";
@@ -8903,7 +8905,8 @@ where
     };
     use crate::protected_player::{LEGACY_PROTOCOL, PROTOCOL};
     let protocol = input.protocol.unwrap_or(LEGACY_PROTOCOL);
-    if let Some(key) = input.client_pub.as_deref() {
+    // A protected resume names the existing play and protocol without rotating its key.
+    if input.client_pub.is_some() || (input.play_id.is_some() && input.protocol.is_some()) {
         if !ctx
             .cfg
             .protected_player
@@ -8913,7 +8916,10 @@ where
             return not_found();
         }
         if !(PROTOCOL - 1..=PROTOCOL).contains(&protocol)
-            || !crate::protected_player::is_public_key_hex(key)
+            || input
+                .client_pub
+                .as_deref()
+                .is_some_and(|key| !crate::protected_player::is_public_key_hex(key))
         {
             return invalid_request();
         }
@@ -9021,6 +9027,7 @@ where
     if let Some(challenge) = challenge {
         reply["turnstile"] = challenge;
     }
+    let protected_open = server_pub.is_some();
     if let Some(server_pub) = server_pub {
         reply["serverPub"] = server_pub.into();
         reply["protocol"] = protocol.into();
@@ -9030,9 +9037,14 @@ where
         .extra_headers
         .push(("cache-control".into(), "private, no-store".into()));
     response.extra_headers.push((
-        "x-nntune-playback-ttl".into(),
+        PLAYBACK_TTL_HEADER.into(),
         receipt.grant.exp_unix.saturating_sub(ctx.now).to_string(),
     ));
+    if protected_open {
+        response
+            .extra_headers
+            .push((PLAYBACK_RESUME_HEADER.into(), "1".into()));
+    }
     response
 }
 

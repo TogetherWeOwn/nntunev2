@@ -1,11 +1,11 @@
-import { ApiError, protectedStartReply, type ApiClient } from '../../api/client.js';
+import { API_REQUEST_TIMEOUT_MS, ApiError, protectedStartReply, type ApiClient } from '../../api/client.js';
 import { PLAYER_PAYWALL, withdrawPaywall } from '../../billing/paywall-bus.js';
 import { EngineError } from '../engine/errors.js';
-import type { PlayerEngine } from '../engine/types.js';
+import type { EnginePlayback, PlayerEngine } from '../engine/types.js';
 import { createProtectedPlay, type ProtectedPlay } from './play.js';
 
 export type StartReply = { status: number; data: unknown; headers: Headers };
-export type StartRequest = { trackId: string; playbackSessionId: string; playId?: string };
+export type StartRequest = { trackId: string; playbackSessionId: string; playId?: string; resume?: boolean };
 export type ProtectedStart = {
 	reply: StartReply;
 	play?: ProtectedPlay;
@@ -45,6 +45,7 @@ async function engineForNextTrack(current: PlayerEngine): Promise<PlayerEngine> 
 }
 
 export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], onClose: () => void = () => {}, isStarting?: () => boolean) {
+	const grants = new WeakMap<EnginePlayback, { protocol: number; valid: () => boolean }>();
 	const plays = new Map<string, ProtectedPlay>();
 	let engine: Promise<PlayerEngine> | undefined;
 	let view: Promise<ProtectedPlay['view']> | undefined;
@@ -60,9 +61,17 @@ export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], 
 	}
 
 	return {
-		async start({ trackId, playbackSessionId, playId }: StartRequest, post: (clientPub?: string, protocol?: number) => Promise<StartReply>): Promise<ProtectedStart | undefined> {
+		async start({ trackId, playbackSessionId, playId, resume }: StartRequest, post: (clientPub?: string, protocol?: number) => Promise<StartReply>): Promise<ProtectedStart | undefined> {
 			const renewing = playId === undefined ? undefined : plays.get(playId);
 			if (disposed || (playId !== undefined && !renewing) || (useOldPlayer && !renewing)) return;
+			if (resume && renewing && renewing.playback.state === 'paused') {
+				const grant = grants.get(renewing.playback);
+				if (grant?.valid()) {
+					// Confirm ownership and the protected-player gate without replacing the stream key.
+					const reply = await post(undefined, grant.protocol);
+					return { reply, play: renewing };
+				}
+			}
 			const reused = engine !== undefined && !renewing;
 			let starting: Promise<PlayerEngine>, current: PlayerEngine, loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
 			try {
@@ -89,6 +98,7 @@ export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], 
 					if (renewing) throw error;
 					return;
 				}
+				const wall = Date.now(), monotonic = performance.now();
 				let reply: StartReply;
 				try {
 					reply = await post(clientPub, loaded.protocol);
@@ -137,6 +147,12 @@ export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], 
 					if (!noticed || refused > order) return;
 					noticed = false;
 					withdrawPaywall(PLAYER_PAYWALL);
+				});
+				// Only opening a stream key extends its lifetime. A permission check cannot.
+				const ttl = Number(reply.headers.get('x-nntune-playback-ttl'));
+				if (reply.headers.get('x-nntune-playback-resume') === '1' && Number.isSafeInteger(ttl) && ttl > 0) grants.set(playback, {
+					protocol: loaded.protocol,
+					valid: () => Math.max(Date.now() - wall, performance.now() - monotonic) + API_REQUEST_TIMEOUT_MS < ttl * 1000
 				});
 				const settled: StartReply = { ...reply, data: withoutProtectedFields(reply.data) };
 				if (renewing) {

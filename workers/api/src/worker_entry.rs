@@ -11314,6 +11314,8 @@ fn render_header_pairs(
     }
     let exposed = [
         handlers::SESSION_BINDING_HEADER,
+        handlers::PLAYBACK_TTL_HEADER,
+        handlers::PLAYBACK_RESUME_HEADER,
         crate::plan_limits::LIMIT_HEADER,
         crate::plan_limits::RESET_HEADER,
         "content-disposition",

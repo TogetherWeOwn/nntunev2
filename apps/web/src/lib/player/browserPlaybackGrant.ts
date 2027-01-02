@@ -3,7 +3,7 @@ import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { ProtectedPlay } from './protected/play.js';
 import type { QueuedPlaySource } from './queueController.js';
 
-type Target = { readonly trackId: string; readonly playId?: string; readonly autoAdvance?: boolean; readonly beside?: boolean };
+type Target = { readonly trackId: string; readonly playId?: string; readonly resume?: boolean; readonly autoAdvance?: boolean; readonly beside?: boolean };
 type Owner = { readonly sessionBinding: string; readonly playbackSessionId: string };
 type Reply = Owner & { trackId: string; playId: string; durationMs: number };
 type Prepare = (request: Owner & Target, signal: AbortSignal) => Promise<{
@@ -43,7 +43,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 		playbackSessionId,
 		dispose: () => lifetime.abort(),
 		async open(
-			{ trackId, playId, autoAdvance, beside }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
+			{ trackId, playId, resume, autoAdvance, beside }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
 			publish: (source: BrowserPlaybackSource, durationMs: number) => void, hooks?: GrantOpenHooks
 		): Promise<boolean> {
 			const signal = AbortSignal.any([owner.signal, lifetime.signal, cancellation]);
@@ -58,7 +58,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 					if (!current()) return;
 					if (playId === undefined) hooks?.onDispatched?.();
 					return {
-						pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }), ...(beside && { beside }) }, signal).catch((error) => {
+						pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(resume && { resume }), ...(autoAdvance && { autoAdvance }), ...(beside && { beside }) }, signal).catch((error) => {
 							if (playId && ownsAccount() && error instanceof ApiError && error.status === 404 && error.code === 'not_found' && !error.retryable) {
 								hooks?.onMissing?.(current());
 							} else if (playId && current() && !(error instanceof ApiError) && (error as { name?: unknown } | null)?.name !== 'AbortError') {

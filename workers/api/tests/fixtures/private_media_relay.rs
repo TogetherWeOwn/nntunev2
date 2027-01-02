@@ -751,12 +751,14 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
     let server = format!("04{}", "cd".repeat(64));
     let protected = json!({"track_id": "track", "session_id": "tab-1", "client_pub": key});
 
+    let resume = json!({"track_id":"track", "session_id":"tab-1", "play_id":lease.play_id, "protocol":2});
     for gate in [
         ProtectedPlayer::Off,
         ProtectedPlayer::Admin(vec!["other".into()]),
     ] {
         h.config.protected_player = gate;
         assert_eq!(issue(&h, protected.clone()).status, 404);
+        assert_eq!(issue(&h, resume.clone()).status, 404);
     }
     assert_eq!(h.store.browser_playback_opens.get(), 0);
 
@@ -780,6 +782,7 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
     h.store.protected_open_reply.replace(Some(server.clone()));
     let response = issue(&h, protected.clone());
     assert_eq!(response.status, 200);
+    assert!(response.extra_headers.contains(&("x-nntune-playback-resume".into(), "1".into())));
     let reply: Value = serde_json::from_str(&response.body).unwrap();
     assert_eq!(
         reply,
@@ -820,6 +823,9 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
             assert_eq!(response.status, 400);
         }
     }
+
+    assert_eq!(issue(&h, resume).status, 200);
+    assert_eq!(h.store.protected_opens.borrow().len(), 4);
 
     // Without a key the start is today's start, switch or no switch.
     let plain = issue(&h, json!({"track_id": "track", "session_id": "tab-1"}));
