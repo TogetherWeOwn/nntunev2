@@ -52,6 +52,20 @@ const ASKED_SQL: &str = playable_sql!(
      ORDER BY NOT (asked AND place = 1), copy > 1, asked = (copy = 1), place"
 );
 
+// The audit needs existence anywhere and the exact positions on the chosen editions.
+// Keep one outside copy per recording and one copy per position on those editions.
+// Unlike the member catalogue list, this read must not cap the combined result.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+const AUDIT_SQL: &str = playable_sql!(
+    "(SELECT t.*, s.accepted_seq, coalesce(t.release_id = ANY($12::text[]::uuid[]), false) AS asked \
+     FROM public.tracks t CROSS JOIN LATERAL (SELECT * FROM public.catalogue_s3_sources \
+       WHERE track_id = t.id OFFSET 0) s WHERE t.mbid = ANY($5::text[]::uuid[]))",
+    "SELECT DISTINCT ON (mbid, CASE WHEN asked THEN release_id END, \
+       CASE WHEN asked THEN medium_no END, CASE WHEN asked THEN track_no END) * FROM found \
+     ORDER BY mbid, CASE WHEN asked THEN release_id END, CASE WHEN asked THEN medium_no END, \
+       CASE WHEN asked THEN track_no END, accepted_seq, id"
+);
+
 #[cfg(any(
     target_arch = "wasm32",
     all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
@@ -149,7 +163,16 @@ pub(crate) async fn playable_tracks(
     recordings: &[&str],
     releases: &[&str],
 ) -> Result<Vec<(String, Audio)>, StoreError> {
-    read(db, user, policy, scope, Some(recordings), releases).await
+    read(
+        db,
+        user,
+        policy,
+        scope,
+        Some(recordings),
+        releases,
+        Read::Asked,
+    )
+    .await
 }
 
 /// `None` when the catalogue has outgrown `CATALOGUE_MAX`.
@@ -159,8 +182,36 @@ pub(crate) async fn every_playable(
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
 ) -> Result<Option<EveryPlayable>, StoreError> {
-    let all = read(db, user, policy, scope, None, &[]).await?;
+    let all = read(db, user, policy, scope, None, &[], Read::Library).await?;
     Ok((all.len() <= CATALOGUE_MAX).then(|| EveryPlayable::new(all.into_iter().collect())))
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn audit_tracks(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    scope: BrowserScope<'_>,
+    recordings: &[&str],
+    editions: &[&str],
+) -> Result<Vec<(String, Audio)>, StoreError> {
+    read(
+        db,
+        user,
+        policy,
+        scope,
+        Some(recordings),
+        editions,
+        Read::Audit,
+    )
+    .await
+}
+
+enum Read {
+    Asked,
+    Library,
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    Audit,
 }
 
 async fn read(
@@ -170,15 +221,19 @@ async fn read(
     scope: BrowserScope<'_>,
     recordings: Option<&[&str]>,
     releases: &[&str],
+    read: Read,
 ) -> Result<Vec<(String, Audio)>, StoreError> {
     let publication = scope.publication;
+    let capped = (CATALOGUE_MAX + 1) as i64;
+    let (sql, limit) = match read {
+        Read::Asked => (ASKED_SQL, Some(capped)),
+        Read::Library => (LIBRARY_SQL, Some(capped)),
+        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+        Read::Audit => (AUDIT_SQL, None),
+    };
     let rows = db
         .query_typed(
-            if recordings.is_some() {
-                ASKED_SQL
-            } else {
-                LIBRARY_SQL
-            },
+            sql,
             &[
                 (&user, Type::TEXT),
                 (&policy.owner_user_id, Type::TEXT),
@@ -193,10 +248,7 @@ async fn read(
                 (&uuid_text(scope.root_version), Type::TEXT),
                 (&uuid_text(publication.provider_configuration), Type::TEXT),
                 (&publication.bucket, Type::TEXT),
-                (
-                    &i64::try_from(CATALOGUE_MAX + 1).map_err(|_| StoreError)?,
-                    Type::INT8,
-                ),
+                (&limit, Type::INT8),
                 (&releases, Type::TEXT_ARRAY),
             ],
         )

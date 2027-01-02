@@ -7,7 +7,7 @@ use super::*;
 const NOW: i64 = 1_796_212_800;
 
 fn queued(id: &str, mbid: &str, origin: Origin) -> FulfilmentJob {
-    let mut job = follow_up(mbid, NOW);
+    let mut job = follow_up(TargetKind::Recording, mbid, NOW);
     job.request_id = id.to_owned();
     job.target.mbid = mbid.to_owned();
     (job.origin, job.priority) = (origin, origin.priority());

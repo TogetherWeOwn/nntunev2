@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Browser proof of a PR preview as a signed-in member. CI runs `derive-key` then `prove`. Locally, with the seed in the
+// Browser proof of a PR preview as a signed-in member. CI runs `derive-proof-key` then `prove`. Locally, with the seed in the
 // environment, pass --pr --sha --subdomain, then --out [--path /p]... for screenshots, or `open` with --as listener|owner
 // [--browser webkit] for a window to use by hand. The key reaches the preview origins by route, never extraHTTPHeaders.
 // Output is redacted; `prove` creates --out only from verified files, so a refusal leaves nothing to upload.
@@ -37,10 +37,10 @@ export function keyedOrigins(pr, subdomain) {
   return ['web', 'app'].map((kind) => `https://ts-nntunev2-pr${pr}-${kind}.${subdomain}.workers.dev`);
 }
 
-// Mirrors deploy_test_site.py: HMAC-SHA256 of "<site>:<sha>" under the seed, first 43 hex characters.
-export function deriveKey(seed, pr, sha) {
+// Mirrors deploy_test_site.py: prefix the site and SHA with "proof:" only for automation.
+export function deriveKey(seed, pr, sha, proof = false) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(seed) || !/^[0-9a-f]{40}$/.test(sha) || !/^[0-9]{1,9}$/.test(pr)) throw new Error('invalid seed, --pr or --sha');
-  return createHmac('sha256', seed).update(`ts-nntunev2-pr${pr}:${sha}`).digest('hex').slice(0, 43);
+  return createHmac('sha256', seed).update(`${proof ? 'proof:' : ''}ts-nntunev2-pr${pr}:${sha}`).digest('hex').slice(0, 43);
 }
 
 export function redactor(...secrets) {
@@ -247,9 +247,9 @@ async function main() {
   delete process.env.PREVIEW_SITE_KEY;
   let say = redactor(seed, envKey);
   try {
-    if (mode === 'derive-key') {
+    if (mode === 'derive-key' || mode === 'derive-proof-key') {
       const [pr, sha] = rest;
-      process.stdout.write(`${deriveKey(seed, pr, sha)}\n`);
+      process.stdout.write(`${deriveKey(seed, pr, sha, mode === 'derive-proof-key')}\n`);
       return;
     }
     const proving = mode === 'prove';

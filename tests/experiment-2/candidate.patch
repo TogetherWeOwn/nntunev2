@@ -54,7 +54,7 @@
  	private readonly maxIndex: number;
  
 @@ -72,14 +77,7 @@ export class Playback extends EventTarget implements EnginePlayback {
- 	private wantsPlay = false;
+ 	private playRequest: symbol | null = null;
  	private rate = 1;
  	private pushed = -1;
 -	/** The worklet reports after every push. Until then its last report describes the queue before the piece. */
@@ -77,17 +77,19 @@
  		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
  		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
  		this.handlers = {
-@@ -132,7 +129,8 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -136,9 +133,10 @@ export class Playback extends EventTarget implements EnginePlayback {
  	}
  
  	bufferedUntilMs(): number {
--		const queued = this.pushed < 0 ? 0 : this.map.startOf(this.pushed + 1);
 +		if (this.slices) return Math.min(this.durationMs, Math.max(this.status?.decodedUntilMs ?? 0, this.slices.untilMs));
+ 		const s = this.status;
+ 		if (!this.seekJob && s?.state === 'buffering' && s.starved && s.queued === 0) return s.positionMs;
+-		const queued = this.pushed < 0 ? 0 : this.map.startOf(this.pushed + 1);
 +		const queued = this.pushed < 0 ? 0 : (this.pushed + 1) * PIECE_MS;
- 		return Math.min(this.durationMs, Math.max(this.status?.decodedUntilMs ?? 0, queued));
+ 		return Math.min(this.durationMs, Math.max(s?.decodedUntilMs ?? 0, queued));
  	}
  
-@@ -165,18 +163,17 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -177,18 +175,17 @@ export class Playback extends EventTarget implements EnginePlayback {
  	seek(ms: number): Promise<void> {
  		this.guard();
  		const target = Math.min(Math.max(0, ms), Math.max(0, this.durationMs - 1));
@@ -112,7 +114,7 @@
  				done: () => {
  					if (this.seekJob === job) this.seekJob = null;
  					resolve();
-@@ -202,7 +199,6 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -214,7 +211,6 @@ export class Playback extends EventTarget implements EnginePlayback {
  		if (this.closed) return;
  		this.closed = true;
  		this.abort.abort();
@@ -120,7 +122,7 @@
  		this.seekJob?.done();
  		this.cache.clear();
  		if (this.link.handlers === this.handlers) this.link.handlers = null;
-@@ -246,7 +242,6 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -258,7 +254,6 @@ export class Playback extends EventTarget implements EnginePlayback {
  
  	private onStatus(status: WorkletStatus): void {
  		this.status = status;
@@ -128,7 +130,18 @@
  		const code = faultCode(status.fault);
  		if (code) return this.fail(code);
  		this.refresh();
-@@ -300,7 +295,6 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -266,9 +261,7 @@ export class Playback extends EventTarget implements EnginePlayback {
+ 		if (this.current === 'playing') {
+ 			this.dispatchEvent(new CustomEvent('time', { detail: this.positionMs() }));
+ 		}
+-		// A jump that found no sound yet may still step back to it.
+-		const passedOver = this.seekJob !== null && !status.seekReady;
+-		if (status.state === 'ended' && !this.endedSent && !passedOver) {
++		if (status.state === 'ended' && !this.endedSent) {
+ 			this.endedSent = true;
+ 			this.dispatchEvent(new Event('ended'));
+ 		} else if (status.state !== 'ended') {
+@@ -314,7 +307,6 @@ export class Playback extends EventTarget implements EnginePlayback {
  		if (this.failure || this.closed) return;
  		this.failure = code;
  		this.abort.abort();
@@ -136,7 +149,7 @@
  		this.seekJob?.done();
  		this.refresh();
  		this.dispatchEvent(new CustomEvent('error', { detail: code }));
-@@ -312,76 +306,83 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -326,80 +318,84 @@ export class Playback extends EventTarget implements EnginePlayback {
  		else if (!this.abort.signal.aborted) this.fail('unavailable');
  	}
  
@@ -208,12 +221,16 @@
 +				if (read || n <= this.lastIndex) return this.fail('unavailable');
  				return this.finishInput();
  			}
+-			// A status received during fetch describes the queue before this piece.
+-			// The worklet reports again after every push.
+-			this.again = false;
  			this.pushed = n;
 -			this.sendPiece(n, fetched.bytes, !fetched.sent, true);
 -			this.unreported = this.status?.hasInfo === true;
--			if (n >= this.maxIndex) this.finishInput();
 +			const size = fetched.bytes.byteLength;
 +			this.send({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000), first: true, last: true }, [fetched.bytes]);
+ 			this.dispatchEvent(new Event('piece'));
+-			if (n >= this.maxIndex) this.finishInput();
 +			if (read) this.continueFrom(fetched.next, size, read);
 +			else if (n >= this.maxIndex) this.finishInput();
  		} catch (error) {
@@ -254,7 +271,7 @@
  					case 'budget': {
  						this.setBudgetWait(true);
  						const seconds = Math.min(MAX_BUDGET_WAIT_S, Math.max(MIN_BUDGET_WAIT_S, piece.retryAfterSeconds ?? MIN_BUDGET_WAIT_S));
-@@ -403,55 +404,6 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -421,55 +417,6 @@ export class Playback extends EventTarget implements EnginePlayback {
  		}
  	}
  
@@ -310,7 +327,7 @@
  	private setBudgetWait(on: boolean): void {
  		if (this.budgetWait === on) return;
  		this.budgetWait = on;
-@@ -460,8 +412,6 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -478,8 +425,6 @@ export class Playback extends EventTarget implements EnginePlayback {
  
  	private async pump(): Promise<void> {
  		if (this.pumping) {
@@ -319,7 +336,7 @@
  			this.again = true;
  			return;
  		}
-@@ -478,45 +428,30 @@ export class Playback extends EventTarget implements EnginePlayback {
+@@ -496,53 +441,30 @@ export class Playback extends EventTarget implements EnginePlayback {
  
  	private async step(): Promise<void> {
  		const s = this.status;
@@ -328,7 +345,8 @@
 +		if (!s || this.closed || this.failure) return;
  		const job = this.seekJob;
  		if (job) return this.stepSeek(job, s);
- 		if (this.inputFinished) return;
+-		if (this.inputFinished || !s.hasInfo) return;
++		if (this.inputFinished) return;
  		const next = this.pushed + 1;
 -		if (next === 0 || next > this.maxIndex || s.queued > 1) return;
 +		if (next === 0 || (!this.slices && next > this.maxIndex) || s.queued > 1) return;
@@ -340,7 +358,7 @@
  		if (ahead <= enough || (s.starved && s.queued === 0)) {
 -			await this.feed(next);
 +			await this.feedNext();
- 			this.again = true;
++			this.again = true;
  		}
  	}
  
@@ -357,13 +375,22 @@
 +			await this.restartSeek(job, true);
  		} else if (s.seekReady) {
 -			this.land(job);
--		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && this.pushed < this.maxIndex) {
+-		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && !this.inputFinished) {
 -			await this.feed(this.pushed + 1);
-+			job.done();
+-		} else if (s.starved && s.queued === 0 && this.inputFinished) {
+-			// The last piece can hold only the tail of a frame that starts in the one before it.
+-			if (job.piece > 0 && this.pushed === job.piece) {
+-				job.piece--;
+-				job.dragged = false;
+-				return this.restartSeek(job);
+-			}
+-			// The audio is shorter than the track says, so nothing is left to play here.
+ 			job.done();
+-			this.onStatus(s);
 +			this.refresh();
 +		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && !this.inputFinished && (this.slices || this.pushed < this.maxIndex)) {
 +			await this.feedNext();
- 			this.again = true;
++			this.again = true;
  		}
  	}
 -

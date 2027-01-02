@@ -1,6 +1,5 @@
 """Writer half of the publication protocol. The app coordinator owns the durable gate."""
 
-import json
 import os
 import re
 import select
@@ -11,6 +10,19 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+# Installed beside this file. A checkout keeps it with the other scripts.
+sys.path.append(str(Path(__file__).resolve().parent.parent.parent / ".github" / "scripts"))
+from json_boundary import (
+    JsonObject,
+    decode_json,
+    expect_list,
+    expect_object,
+    object_keys,
+    optional_value,
+    require_list,
+    require_object,
+)
 
 
 GATE = "public.nntune_placement_gate_v1"
@@ -114,6 +126,11 @@ class Authority:
     publishers: list
 
 
+def primary(pins: JsonObject):
+    # An unknown or missing key is a TypeError, never a default.
+    return Primary(**{key: optional_value(pins, key) for key in object_keys(pins)})
+
+
 def authority():
     path = os.environ.get("MB_PLACEMENT_AUTHORITY")
     if path is None:
@@ -121,8 +138,9 @@ def authority():
     try:
         # Provisioned before opening admission. Never learn these pins from a
         # claim, the mirror, or a connection made during recovery.
-        config = json.loads(Path(path).read_text())
-        pins = Authority(Primary(**config["mirror"]), Primary(**config["application"]), config["publishers"])
+        config = expect_object(decode_json(Path(path).read_text()))
+        pins = Authority(primary(require_object(config, "mirror")), primary(require_object(config, "application")),
+                         require_list(config, "publishers"))
         require(pins.application.incarnation != pins.mirror.incarnation)
         require(isinstance(pins.publishers, list) and 1 <= len(pins.publishers) <= 128
                 and all(re.fullmatch("[0-9a-f]{32}", p) for p in pins.publishers))
@@ -130,7 +148,7 @@ def authority():
         require(not os.environ.get("PGSERVICE") and not os.environ.get("PGHOSTADDR"))
         require(pins.mirror.host.startswith("/") or os.environ.get("PGSSLMODE") == "verify-full")
         return pins
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError, RecursionError):
         raise PlacementError("invalid placement authority") from None
 
 
@@ -173,7 +191,7 @@ class DirectDrain:
     def run(self):
         try:
             self._run()
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
             raise PlacementError("placement drain interrupted") from None
 
     def _run(self):
@@ -236,7 +254,7 @@ class DirectDrain:
                   FROM pg_temp.observed) s GROUP BY batch ORDER BY batch;
             SELECT 1;""") == "1")
         for offset in range(0, max(1, count), 128):
-            rows = json.loads(mirror("FETCH NEXT FROM batches;")) if count else []
+            rows = expect_list(decode_json(mirror("FETCH NEXT FROM batches;"))) if count else []
             require(len(rows) == min(128, count - offset))
             bound = [row for row in rows if row[2] is not None]
             require(all(re.fullmatch("[0-9a-f-]{36}", claim) and re.fullmatch("[0-9a-f]{32}", publisher)
@@ -313,10 +331,11 @@ def setup(pins):
     END IF;"""
 
 
-def checkpoint(sequence, digest):
+def checkpoint(sequence, digest, *, compact=False):
     if not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("invalid placement checkpoint")
-    return (f"EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={int(sequence)} "
+    state = "mb_pruned.mb_cc0_refresh_state" if compact else STATE
+    return (f"EXISTS (SELECT FROM {state} WHERE singleton AND sequence={int(sequence)} "
             f"AND schema_sequence={SCHEMA_SEQUENCE} AND snapshot_sha256='{digest}')")
 
 
@@ -326,10 +345,11 @@ def operation(kind, sequence, digest):
     return f"{kind}:{int(sequence)}:{digest}"
 
 
-def claim(kind, before, after):
+def claim(kind: str, before: tuple[int, str], after: tuple[int, str], *, compact=False):
     # Recheck the starting checkpoint after acquiring the row. A slow contender
     # arriving after another commit must not leave a stale claim behind.
-    return _claim(operation(kind, *after), offline=False, start_at=checkpoint(*before), end_at=checkpoint(*after))
+    return _claim(operation(kind, *after), offline=False, start_at=checkpoint(*before, compact=compact),
+                  end_at=checkpoint(*after, compact=compact))
 
 
 def _claim(operation, *, offline, start_at, end_at):
@@ -422,7 +442,7 @@ COMMIT;
     return start, guard, finish
 
 
-def recover(kind, sequence, digest):
+def recover(kind, sequence, digest, *, compact=False):
     """Only an already committed atomic change can have this checkpoint. Never settle a dump here."""
     pins = authority()
     expected = operation(kind, sequence, digest)
@@ -430,7 +450,7 @@ def recover(kind, sequence, digest):
     {setup(pins)}
     UPDATE {GATE} SET writer=NULL, operation=NULL
         WHERE singleton AND installed AND {DRAINED} AND operation='{expected}'
-          AND {checkpoint(sequence, digest)};
+          AND {checkpoint(sequence, digest, compact=compact)};
     IF NOT FOUND AND EXISTS (SELECT FROM {GATE} WHERE operation='{expected}') THEN
         RAISE EXCEPTION 'placement recovery not confirmed';
     END IF;

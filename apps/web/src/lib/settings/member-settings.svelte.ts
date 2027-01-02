@@ -1,4 +1,4 @@
-import { accountClient, ApiError, bindPress, DEFAULT_MEMBER_SETTINGS, reloadAfterSwitch, type MemberSettings } from '../api/client.js';
+import { ApiError, DEFAULT_MEMBER_SETTINGS, ownChoices, reloadAfterSwitch, type MemberSettings } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 
 function createMemberSettings() {
@@ -7,6 +7,7 @@ function createMemberSettings() {
 	let loaded = $state(false);
 	let confirmed = DEFAULT_MEMBER_SETTINGS;
 	let pending: Promise<void> | undefined;
+	let wanted = false;
 	let epoch = 0;
 	let saves: Promise<unknown> = Promise.resolve();
 
@@ -14,25 +15,30 @@ function createMemberSettings() {
 		if (next.show_unavailable !== value.show_unavailable) catalogueVersion++;
 		value = next;
 	};
-	const account = observeAccountSession(() => {
-		const wanted = pending !== undefined;
+	const forget = () => {
 		epoch++;
 		saves = Promise.resolve();
 		pending = undefined;
 		loaded = false;
 		confirmed = DEFAULT_MEMBER_SETTINGS;
 		publish(DEFAULT_MEMBER_SETTINGS);
-		// A page that shows them stays open.
+		// A page that shows them stays open, also one that could not load them.
 		if (wanted) reload.start();
+	};
+	const account = observeAccountSession(forget);
+	const own = ownChoices(account, () => {
+		wanted = true;
+		forget();
 	});
 	const reload = reloadAfterSwitch(() => load());
 
 	function load() {
+		wanted = true;
 		account.prepare();
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const settings = await (await accountClient(account)).getMemberSettings();
+				const settings = await own.read((api) => api.getMemberSettings());
 				if (run === epoch) {
 					loaded = true;
 					confirmed = settings;
@@ -59,12 +65,12 @@ function createMemberSettings() {
 		},
 		load,
 		async update(patch: Partial<MemberSettings>) {
-			const presser = bindPress(account);
+			const presser = own.press();
 			const run = epoch;
 			publish({ ...value, ...patch });
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
-				await presser.send((api) => api.putMemberSettings(patch));
+				await presser.send((api, named) => api.putMemberSettings(patch, named));
 				if (run === epoch) confirmed = { ...confirmed, ...patch };
 			});
 			saves = save.catch(() => {});

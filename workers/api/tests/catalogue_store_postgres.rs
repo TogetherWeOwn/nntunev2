@@ -867,6 +867,68 @@ async fn member_target_queries_isolate_caller_and_kind() {
 }
 
 #[tokio::test]
+async fn api_key_track_membership_switches_to_active_owned_libraries() {
+    async fn seeded() -> Client {
+        let app = client(false).await;
+        app.batch_execute("BEGIN").await.unwrap();
+        app.batch_execute(include_str!("fixtures/private_playlist_tables.sql"))
+            .await
+            .unwrap();
+        app.batch_execute(
+            "INSERT INTO public.users (id, email, created_at) VALUES
+               ('u1', 'owned-play@example.invalid', 1), ('u2', 'other-play@example.invalid', 1);
+             INSERT INTO public.tracks (id, mbid, release_id, title, medium_no, track_no) VALUES
+               ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                gen_random_uuid(), 'Normalized only', 1, 1),
+               ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', NULL, gen_random_uuid(), 'Shared only', 1, 1),
+               ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', NULL, gen_random_uuid(), 'Foreign', 1, 1),
+               ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', NULL, gen_random_uuid(), 'Deleting', 1, 1),
+               ('ffffffff-ffff-4fff-8fff-ffffffffffff', NULL, gen_random_uuid(), 'Removed', 1, 1);
+             INSERT INTO public.libraries (user_id, name, deleting_at) VALUES
+               ('u1', 'Active', NULL), ('u1', 'Deleting', now()), ('u2', 'Foreign', NULL);
+             INSERT INTO public.library_tracks (library_id, track_id)
+             SELECT id, target::uuid FROM public.libraries
+             JOIN (VALUES
+               ('Active', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+               ('Active', 'ffffffff-ffff-4fff-8fff-ffffffffffff'),
+               ('Foreign', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+               ('Deleting', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
+             ) AS membership(library_name, target) ON name = library_name;
+             DELETE FROM public.library_tracks WHERE track_id = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+             INSERT INTO library (user_id, job_id, recording_mbids) VALUES
+               ('u1', 'legacy-only', ARRAY['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+                                           'ffffffff-ffff-4fff-8fff-ffffffffffff']),
+               (NULL, 'shared-only', ARRAY['cccccccc-cccc-4ccc-8ccc-cccccccccccc']);",
+        )
+        .await
+        .unwrap();
+        app
+    }
+    for (target, expected) in [
+        ("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", true),
+        ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", true),
+        ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", false),
+        ("cccccccc-cccc-4ccc-8ccc-cccccccccccc", false),
+        ("dddddddd-dddd-4ddd-8ddd-dddddddddddd", false),
+        ("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", false),
+        ("ffffffff-ffff-4fff-8fff-ffffffffffff", false),
+        ("legacy-only", false),
+    ] {
+        let store = catalogue_store_for_postgres_test(
+            seeded().await,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        );
+        assert_eq!(
+            store.owned_track_target("u1", target).await.unwrap(),
+            expected,
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn taste_collection_is_bounded_scoped_and_fails_closed() {
     async fn seeded() -> Client {
         let app = client(false).await;
@@ -1808,31 +1870,42 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     assert_eq!(crowded.len(), 500);
     assert_eq!(crowded[498][1], NEWER);
     assert_eq!(crowded[499][1], PRESSING);
-    // A published copy, by recording and the release it was published under (`None` when unknown).
-    let opened = async |recording: &str, release: Option<&str>| -> Vec<serde_json::Value> {
+    let opened = async |recording: &str, release: Option<&str>, position: Option<(i16, i16)>| {
         let audio = Audio {
             release: release.map(str::to_owned),
             track_id: None,
-            position: None,
+            position,
         };
         let playable = Playable::from_iter([(recording.to_owned(), audio)]);
         cards(Some(&playable), false)
             .await
             .iter()
             .map(|card| card[1].clone())
-            .collect()
+            .collect::<Vec<_>>()
     };
-    assert_eq!(opened(BONUS, Some(DELUXE)).await, [DELUXE]);
-    // The card links the pressing that plays, not one like it.
-    assert_eq!(opened(BONUS, Some(TWIN)).await, [TWIN]);
-    assert_eq!(opened(BONUS, Some(REORDERED)).await, [REORDERED]);
-    // Every release here holds the recording, but only the one it was published under plays it.
-    assert_eq!(opened(RECORDING, Some(DELUXE)).await, [DELUXE]);
-    assert_eq!(opened(RECORDING, Some(RELEASE)).await, [RELEASE]);
-    assert_eq!(opened(RECORDING, Some(UNDATED)).await, [UNDATED]);
-    assert_eq!(opened(RECORDING, Some(OTHER_RELEASE)).await, [""; 0]);
-    // A copy that names no release plays on all of them.
-    assert_eq!(opened(RECORDING, None).await, [HITS, DELUXE, PRESSING]);
+    let first = Some((1, 1));
+    let second = Some((1, 2));
+    // The card links the pressing and position that play, even when the order differs.
+    assert_eq!(opened(BONUS, Some(DELUXE), second).await, [DELUXE]);
+    assert_eq!(opened(BONUS, Some(TWIN), second).await, [TWIN]);
+    assert_eq!(opened(BONUS, Some(REORDERED), first).await, [REORDERED]);
+    assert_eq!(opened(RECORDING, Some(DELUXE), first).await, [DELUXE]);
+    assert_eq!(opened(RECORDING, Some(RELEASE), first).await, [RELEASE]);
+    assert_eq!(opened(RECORDING, Some(UNDATED), first).await, [UNDATED]);
+    // A recording elsewhere on the release or on another pressing is insufficient.
+    for (release, position) in [
+        (Some(DELUXE), None),
+        (Some(DELUXE), second),
+        (Some(DELUXE), Some((2, 1))),
+        (Some(OTHER_RELEASE), first),
+        (None, first),
+        (None, None),
+    ] {
+        assert!(
+            opened(RECORDING, release, position).await.is_empty(),
+            "{release:?} {position:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1872,7 +1945,7 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
             false,
             &[1, 2, 4],
         ),
-        (0x21, 0x2, "Demo Tape", 1990, "", false, &[21]),
+        (0x21, 0x2, "Demo Tape", 1990, "", false, &[21, 21]),
         (0x31, 0x3, "Live Night", 2001, "", false, &[31]),
         (0x41, 0x4, "Odd Release", 2005, "GB", true, &[41]),
         (0x51, 0x5, "Worldwide", 2015, "XW", true, &[51]),
@@ -1927,22 +2000,23 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
             &Default::default(),
         )
     };
-    for (case, song, release) in [
-        ("only on the deluxe", 3, 0x14),
-        ("shared, held on the deluxe", 1, 0x14),
-        ("shared, held on the original", 1, 0x11),
-        ("shared, held on the remaster", 1, 0x13),
-        ("unlabelled tour edition", 4, 0x15),
-        ("demo", 21, 0x21),
-        ("live without a barcode", 31, 0x31),
-        ("type Other", 41, 0x41),
-        ("album without a barcode or country", 61, 0x61),
+    for (case, song, release, track) in [
+        ("only on the deluxe", 3, 0x14, 3),
+        ("shared, held on the deluxe", 1, 0x14, 1),
+        ("shared, held on the original", 1, 0x11, 1),
+        ("shared, held on the remaster", 1, 0x13, 1),
+        ("unlabelled tour edition", 4, 0x15, 3),
+        ("demo, first occurrence only", 21, 0x21, 1),
+        ("demo, second occurrence only", 21, 0x21, 2),
+        ("live without a barcode", 31, 0x31, 1),
+        ("type Other", 41, 0x41, 1),
+        ("album without a barcode or country", 61, 0x61, 1),
     ] {
         let (song, release) = (id(0xf000 + song), id(release));
         let audio = Audio {
             release: Some(release.clone()),
             track_id: None,
-            position: None,
+            position: Some((1, track)),
         };
         let playable = Playable::from_iter([(song.clone(), audio)]);
         let artist = read(Kind::Artist, SNAPSHOT_ARTIST, &playable).await;
@@ -1951,7 +2025,12 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
         assert_eq!(cards, [release.as_str()], "{case}");
         let album = read(Kind::ReleaseGroup, &release, &playable).await;
         assert_eq!(album["album"]["release_mbid"], release, "{case}");
-        assert_eq!(album["tracks"][0]["mbid"], song, "{case}");
+        // One exact copy opens a card but never plays both occurrences.
+        let tracks = album["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1, "{case}");
+        assert_eq!(tracks[0]["mbid"], song, "{case}");
+        assert_eq!(tracks[0]["medium_no"], 1, "{case}");
+        assert_eq!(tracks[0]["track_no"], track, "{case}");
     }
 }
 
@@ -3668,7 +3747,10 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
     let result: Result<_, String> = async {
         let first = request(&member, "recording").await?;
         let second = request(&member, "recording").await?;
-        let third = request(&member, "release").await?;
+        let third = request(&member, "recording").await?;
+        // Only fulfilment can prove all positions of a release. A library
+        // row naming the release must leave its status and revision alone.
+        let release = request(&member, "release").await?;
         let unavailable = request(&member, "recording").await?;
         let others = request(&other, "recording").await?;
         let fenced = request(&deleting, "recording").await?;
@@ -3680,7 +3762,7 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
             .await
             .map_err(|e| e.to_string())?;
 
-        share(&[&others, &fenced]).await?;
+        share(&[&others, &fenced, &release]).await?;
         let none = sweep(&member).await?;
         share(&[&first]).await?;
         let one = sweep(&member).await?;
@@ -3690,7 +3772,15 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
         let counts = (none, one, several, repeated, sweep(&deleting).await?);
 
         let mut statuses = Vec::new();
-        for id in [&first, &second, &third, &unavailable, &others, &fenced] {
+        for id in [
+            &first,
+            &second,
+            &third,
+            &release,
+            &unavailable,
+            &others,
+            &fenced,
+        ] {
             let row = observer
                 .query_one(
                     "SELECT status, revision FROM public.track_requests WHERE id = $1",
@@ -3727,6 +3817,7 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
             fulfilled(),
             fulfilled(),
             fulfilled(),
+            open(),
             open(),
             open(),
             open()

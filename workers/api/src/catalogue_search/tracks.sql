@@ -42,7 +42,9 @@ starts AS MATERIALIZED (
     FROM (SELECT mbid, title, artist_mbid, artist_name, release_mbid, release_group_mbid, pop,
                  title || ' ' || coalesce(artist_name, '') AS search_text
           FROM public.mb_search_track) s
-    WHERE lower(s.title) LIKE $3 || '%'
+    -- A wide pattern comes from free text. An empty prefix with one would match every title.
+    WHERE ($3 <> '' OR $11::text IS NULL)
+      AND lower(s.title) LIKE $3 || '%'
       AND ($14::text IS NULL OR s.title ~* ('^' || $14))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
@@ -107,33 +109,122 @@ cand AS (
       AND ($13::text IS NULL OR s.release_group_mbid IN (SELECT mbid FROM labelled))
     /* titles:begin *//* editions:begin */
     UNION
-    -- Only a recording search already holds: an edition never makes a small album findable. Each
-    -- way in keeps its first 300 such rows: its start from the prefix index, by title; its words in
-    -- the order `<%` reads them, as "live" or "remastered" names a great many editions.
-    SELECT e.mbid, e.title, e.artist_name, e.release_mbid, r.release_group_mbid, e.pop,
-           e.title || ' ' || coalesce(e.artist_name, ''), e.title
-    FROM ((SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop
-           FROM public.mb_search_edition p JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
-           WHERE lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14))
-             AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-           ORDER BY lower(p.title) LIMIT 300)
-          UNION
-          (SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop
-           FROM public.mb_search_edition w JOIN public.mb_search_track s ON s.mbid = w.recording_mbid
-           WHERE (((SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0 AND $1 <% w.title
-                   -- Every word searched is in the edition's title or artist: an edition is told apart by
-                   -- its words, so one it shares ("session") never stands in for one it lacks ("peel").
-                   AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array($3, ' ')) q(word)
-                                   WHERE lower(w.title || ' ' || coalesce(s.artist_name, '')) NOT LIKE '%' || word || '%'))
-                  OR (w.title ILIKE $11 AND ($14::text IS NULL OR w.title ~* $14)))
-             AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-           LIMIT 300)) e
-    JOIN public.mb_release r ON r.mbid = e.release_mbid
-    WHERE ($12::text IS NULL OR e.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
-                                        JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $12
-                                          AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
-      AND ($13::text IS NULL OR r.release_group_mbid IN (SELECT mbid FROM labelled))
+    -- Only a recording search already holds: an edition never makes a small album findable. Its title
+    -- starts with the search, or holds its words. Every tag is applied here, and no match is cut by the
+    -- order it is read in: that would show other songs each time, or lose the one edition a tag asks for.
+    -- A score is `weight` plus a similarity of at most 1. `least` is what the last of a full page of songs
+    -- scores at least, so a match that weighs under `least` - 1 cannot reach the page. 0.001 allows for rounding.
+    -- "No 1" names tens of thousands of editions. Reading them all is one pass over the title index. Looking up the
+    -- editions of the most released songs first took several times as long on a full copy of the mirror (#3489).
+    SELECT m.mbid, m.title, m.artist_name, m.release_mbid, m.release_group_mbid, m.pop, m.search_text, m.title
+    FROM (WITH bar AS MATERIALIZED (
+              -- `least` is at most the lowest score in the best page of songs that start with the search. A title start adds
+              -- 0.35 (0.85 when the title is the search whole), so an edition of a song with fewer releases than `prefixed`
+              -- (`exact` for an exact title) cannot reach the page. Without free text the similarity is 0 and every title
+              -- adds 0.35, so nothing but the releases counts.
+              SELECT ceil(exp((least - CASE WHEN $1 = '' THEN 0.35 ELSE 1.35 END) / 0.3) - 1.001)::bigint AS prefixed,
+                     ceil(exp((least - CASE WHEN $1 = '' THEN 0.85 ELSE 1.85 END) / 0.3) - 1.001)::bigint AS exact
+              FROM (SELECT min(least) AS least FROM (
+                        SELECT greatest(similarity(title, $1), similarity(search_text, $1),
+                                        0.8 * word_similarity($1, search_text)) + 0.35
+                               + CASE WHEN lower(title) LIKE $3 AND ($14::text IS NULL OR title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END
+                               + 0.3 * ln(1 + pop) AS least
+                        FROM starts ORDER BY least DESC LIMIT $2) f HAVING count(*) = $2) b),
+          top AS MATERIALIZED (
+              -- Tags alone can name most of the titles ("track:the"), while few songs have the releases to reach the
+              -- page. Read the editions of those songs, unless there are more than 1000 or the page is not full.
+              SELECT s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM public.mb_search_track s
+              WHERE $1 = '' AND $7::text IS NOT NULL AND s.pop >= (SELECT prefixed FROM bar)
+                AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
+                AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
+                AND ($15::text IS NULL OR s.artist_name ~* $15)
+                AND ($12::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
+                                                  JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
+                                                  WHERE lower(g.name) LIKE $12
+                                                    AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
+              LIMIT 1001),
+          near AS MATERIALIZED (
+              -- What `<%` finds without tags.
+              SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+              FROM public.mb_search_edition w
+               -- Start with the title index. The recording view has no index on popularity.
+               CROSS JOIN LATERAL (
+                   SELECT s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+                   FROM public.mb_search_track s WHERE s.mbid = w.recording_mbid OFFSET 0) s
+              WHERE $11::text IS NULL AND (SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0 AND $1 <% w.title
+                -- Every word searched is in the edition's title or artist: an edition is told apart by
+                -- its words, so one it shares ("session") never stands in for one it lacks ("peel").
+                AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array($3, ' ')) q(word)
+                                WHERE lower(w.title || ' ' || coalesce(s.artist_name, '')) NOT LIKE '%' || word || '%')
+                AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))),
+          reach AS MATERIALIZED (
+              -- The releases a match in `near` needs for the page, or NULL while they do not fill one.
+              SELECT (SELECT ceil(exp((min(least) - 1) / 0.3) - 1.001)::bigint FROM (
+                          SELECT max(0.8 * word_similarity($1, f.title || ' ' || coalesce(f.artist_name, '')) + 0.3 * ln(1 + f.pop)) AS least
+                          FROM (SELECT * FROM near ORDER BY pop DESC LIMIT 8 * $2) f
+                          GROUP BY f.mbid ORDER BY least DESC LIMIT $2) p
+                      HAVING count(*) = $2) AS pop),
+          matched AS MATERIALIZED (
+              SELECT e.mbid, e.title, e.artist_name, e.release_mbid, r.release_group_mbid, e.pop,
+                     e.title || ' ' || coalesce(e.artist_name, '') AS search_text,
+                     CASE WHEN lower(e.title) LIKE $3 || '%' AND ($14::text IS NULL OR e.title ~* ('^' || $14)) THEN 0.35 ELSE 0 END
+                     + CASE WHEN lower(e.title) LIKE $3 AND ($14::text IS NULL OR e.title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END
+                     + 0.3 * ln(1 + e.pop) AS weight
+              FROM (SELECT * FROM near WHERE pop >= coalesce((SELECT pop FROM reach), 0)
+                    UNION ALL
+                    SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+                    FROM public.mb_search_edition p JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
+                    WHERE $11::text IS NULL AND ($1 <> '' OR (SELECT count(*) FROM top) NOT BETWEEN 1 AND 1000)
+                      -- With no free text, only a track tag supplies an edition title to look up.
+                      AND (($3 <> '' AND lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14)))
+                           OR ($3 = '' AND p.title ILIKE $7))
+                      AND (s.pop >= coalesce((SELECT prefixed FROM bar), 0)
+                           OR (s.pop >= coalesce((SELECT exact FROM bar), 0)
+                               AND lower(p.title) LIKE $3 AND ($14::text IS NULL OR p.title ~* ('^' || $14 || '$'))))
+                    UNION ALL
+                    SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM top s
+                    CROSS JOIN LATERAL (SELECT w.release_mbid, w.title FROM public.mb_search_edition w
+                                        WHERE w.recording_mbid = s.mbid AND w.title ILIKE $7 OFFSET 0) w
+                    WHERE $1 = '' AND (SELECT count(*) FROM top) <= 1000
+                    UNION ALL
+                    -- With tags, every match: a title that starts with the search is one that holds it.
+                    SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+                    FROM public.mb_search_edition w JOIN public.mb_search_track s ON s.mbid = w.recording_mbid
+                    WHERE ($11::text IS NOT NULL AND (SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0 AND $1 <% w.title
+                           AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array($3, ' ')) q(word)
+                                           WHERE lower(w.title || ' ' || coalesce(s.artist_name, '')) NOT LIKE '%' || word || '%'))
+                       OR (w.title ILIKE $11 AND ($14::text IS NULL OR w.title ~* $14))) e
+              -- Look up each matching edition's release. A plain join can put releases first
+              -- when their statistics are stale and rerun the edition scans for every release.
+              CROSS JOIN LATERAL (
+                  SELECT r.release_group_mbid, r.year
+                  FROM public.mb_release r WHERE r.mbid = e.release_mbid OFFSET 0) r
+              WHERE ($4::text[] IS NULL OR e.mbid = ANY($4::text[]::uuid[]))
+                -- `search_text` holds the artist's name too, and has the index.
+                AND ($5::text IS NULL OR (e.search_text ILIKE $5 AND e.artist_name ILIKE $5))
+                AND ($15::text IS NULL OR e.artist_name ~* $15)
+                AND ($6::text IS NULL
+                     OR (r.release_group_mbid = ANY (ARRAY(SELECT mbid FROM albums))
+                         AND e.mbid = ANY (ARRAY(SELECT t.recording_mbid FROM albums g
+                                                 JOIN public.mb_release r ON r.release_group_mbid = g.mbid
+                                                 JOIN public.mb_track t ON t.release_mbid = r.mbid))))
+                AND ($7::text IS NULL OR e.title ILIKE $7)
+                AND ($17::text IS NULL OR e.title ~* $17)
+                AND ($8::int IS NULL OR r.year BETWEEN $8 AND $9)
+                AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC'))
+                AND ($12::text IS NULL OR e.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
+                                                  JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
+                                                  WHERE lower(g.name) LIKE $12
+                                                    AND ($18::text IS NULL OR g.name ~* ('^' || $18 || '$'))))
+                AND ($13::text IS NULL OR (EXISTS (SELECT FROM labelled)
+                                           AND r.release_group_mbid IN (SELECT mbid FROM labelled))))
+          SELECT * FROM matched
+          WHERE weight >= coalesce((
+              SELECT min(least) FROM (
+                  SELECT max(0.8 * word_similarity($1, f.search_text) + f.weight) AS least
+                  FROM (SELECT * FROM matched ORDER BY weight DESC LIMIT 8 * $2) f
+                  GROUP BY f.mbid ORDER BY least DESC LIMIT $2) p
+              HAVING count(*) = $2) - 1.001, 0)) m
     /* editions:end *//* titles:end */
     ),
 scored AS (

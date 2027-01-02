@@ -126,9 +126,10 @@ def drift(pins, position, live):
 
 def read(child):
     import apply_migration
+    import migration_history
 
     sql = f"BEGIN READ ONLY;\nSET LOCAL search_path = pg_catalog;\nSELECT {FACTS};\nCOMMIT;\n"
-    return json.loads(apply_migration.psql(child, sql))
+    return migration_history.decode_json(apply_migration.psql(child, sql))
 
 
 def generate(manifest, child, database):

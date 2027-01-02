@@ -24,6 +24,10 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-timer = "3"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+tokio-postgres = { version = "0.7", default-features = false, features = ["js", "runtime"] }
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

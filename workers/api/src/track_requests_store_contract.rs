@@ -112,7 +112,8 @@ pub(crate) async fn observe<S: Store>(store: &S, query: &ContractQuery) -> Contr
         let rows = store
             .admin_track_requests(actor, query.sweep_now)
             .await
-            .unwrap();
+            .unwrap()
+            .map(|queue| queue.into_iter().map(|row| row.request).collect());
         admin_queues.push((actor.clone(), rows));
     }
     ContractObservation {

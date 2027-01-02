@@ -35,7 +35,7 @@
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { browserStorage, invalidateLibraryCache } from '#lib/library/cache.js';
-	import { loadCollections, type Collection } from '#lib/library/collections.js';
+	import { albumHref, loadCollections, type Collection } from '#lib/library/collections.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { loadRecentFinds, recordRecentFind, saveRecentFinds } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
@@ -61,10 +61,18 @@
 	let browse = $state.raw<{ albums: Collection[]; artists: Collection[] } | 'error'>();
 
 	let reread = false, signedOutHere = false;
+	/** Words that come in this generation make the page ask nobody: it opened in it, or the server has refused in it. */
+	let settledIn: string | null;
+	/** The server's refusal then was a 403: someone is signed in, without a library. Later words of the same generation change nothing about that. */
+	let signedInWithoutLibrary = false;
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
 		onAccessRefused: (status) => {
+			if (status) {
+				settledIn = generation();
+				signedInWithoutLibrary = status === 403;
+			}
 			// After a purge the player admits only the signed-in listener's songs, so an earlier listener's leftover library must not stop them.
 			const ownSongs = player.needsAdmission && player.sessionOwner?.isCurrent();
 			if (status || !ownSongs) player.purgeAtAuthBoundary();
@@ -73,7 +81,7 @@
 			reread ||= !status;
 		},
 		onStateChange: (state, update) => {
-			requiresSignIn = state.requiresSignIn;
+			requiresSignIn = state.requiresSignIn && !(signedInWithoutLibrary && settledIn === generation());
 			if (update.authBoundary) {
 				session = null;
 				recents = [];
@@ -89,20 +97,31 @@
 	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; }));
 	onMount(() => {
 		const mounted = new AbortController();
-		let known = generation();
-		// The word that the account changed elsewhere can come after this page has already asked for the new listener. It takes that answer away, so the page asks once more.
+		settledIn = generation();
+		let again: ReturnType<typeof setTimeout> | undefined;
+		const unknown = () => requiresSignIn && !signedOutHere && settledIn !== generation();
+		async function ask() {
+			clearTimeout(again);
+			await read(mounted.signal, async () => { if (unknown()) await refresher.refresh(); }).catch(() => {});
+			if (unknown() && !mounted.signal.aborted) again = setTimeout(ask, RECHECK_MS);
+		}
+		// Several words tell of one change elsewhere, and each can come after this page has asked for the new listener. It takes that answer away, so the page asks until it knows.
+		// A refusal sends such words to the other tabs, so once the server has refused, only the next change counts.
 		addEventListener('storage', ({ key }) => {
-			if (key !== LIBRARY_AUTH_TRANSITION_KEY || known === generation()) return;
-			known = generation();
+			if (key !== LIBRARY_AUTH_TRANSITION_KEY || settledIn === generation()) return;
 			signedOutHere = false;
-			read(mounted.signal, async () => switched()).catch(() => {});
+			void ask();
 		}, { signal: mounted.signal });
+		mounted.signal.addEventListener('abort', () => clearTimeout(again));
 		return () => mounted.abort();
 	});
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
 	const query = $derived(applied.trim().slice(0, QUERY_MAX));
+	// Count NFC for the hint, but preserve the exact spelling for playlist matches.
+	// Also respect the API's raw scalar minimum when NFC expands a single code point.
+	const searchable = $derived([...query].length >= QUERY_MIN && [...query.normalize('NFC')].length >= QUERY_MIN);
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
 	const TAGS = ['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new'];
@@ -140,7 +159,7 @@
 		void catalogueVisibility.version;
 		const controller = new AbortController();
 		const { signal } = controller;
-		if (q.length < QUERY_MIN) {
+		if (!searchable) {
 			phase = 'idle';
 			if (attempt) read(signal, async () => switched()).catch(() => {});
 			return () => controller.abort();
@@ -197,7 +216,7 @@
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
-		query.length === 0 ? '' : query.length < QUERY_MIN ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		query === '' ? '' : !searchable ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
 	);
 	function keepRecent() {
@@ -242,10 +261,10 @@
 		<p>Sign in to search the catalogue. <a href="/login">Sign in</a></p>
 	{:else if phase === 'error'}
 		<div role="alert" class="notice">
-			<p>Search isn’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p>Search isn’t available right now. {#if reference}<ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
-	{:else if view && query.length >= QUERY_MIN}
+	{:else if view && searchable}
 		<div class="results" aria-busy={phase === 'loading'} onclickcapture={(event) => { if ((event.target as Element).closest('a, button')) keepRecent(); }}>
 			{#if total}
 				<SearchResultsView results={view} {lyrics} {playlists} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} onradio={(row) => act((session) => songRadio(player, session)(row))} />
@@ -262,7 +281,7 @@
 				</div>
 			{/if}
 		</div>
-	{:else if query && query.length < QUERY_MIN}
+	{:else if query && !searchable}
 		<p class="notice">Keep typing: search needs at least {QUERY_MIN} characters.</p>
 	{:else if query}
 		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
@@ -291,7 +310,7 @@
 				<Shelf title="Albums in your library" href="/library">
 					{#each browse.albums.slice(0, 12) as album (album.id)}
 						<MediaCard title={album.title} lines={[album.creator]} art={artAt(album.artPath, 250)} color={album.color}
-							href={`/library?${new URLSearchParams({ album: album.title })}`} />
+							href={albumHref(album)} />
 					{/each}
 				</Shelf>
 			{/if}

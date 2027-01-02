@@ -1,17 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { latest } from '../latest.js';
-	import { hidden } from './hidden.svelte.js';
+	import { hidden, type Saved } from './hidden.svelte.js';
 
-	let failed = $state(false);
+	let failed = $state<Saved>();
 	let settled = $state(false);
 	onMount(() => void hidden.load().then(() => (settled = true)));
 
 	const claim = latest();
-	async function unhide(run: Promise<boolean | undefined>) {
+	async function unhide(run: Promise<Saved>) {
 		const isLatest = claim();
 		const done = await run;
-		if (isLatest()) failed = done === false;
+		if (isLatest()) failed = done;
 	}
 </script>
 
@@ -42,7 +42,7 @@
 			</ul>
 		{/if}
 	{/if}
-	{#if failed}<p role="alert">We couldn’t save that change. Try again.</p>{/if}
+	{#if failed === false || failed === 'reload'}<p role="alert">We couldn’t save that change. {failed ? 'Reload this page and try' : 'Try'} again.</p>{/if}
 </section>
 
 <style>
