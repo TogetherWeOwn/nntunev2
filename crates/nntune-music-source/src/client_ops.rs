@@ -262,7 +262,12 @@ impl<T: HttpTransport, R: Record> MusicSource for HttpMusicSource<T, R> {
             }
             _ => {
                 let request = self.request(Method::Get, &format!("/v1/jobs/{job}/files"));
-                let list: WireFileList = self.call(request).await?;
+                let list: WireFileList = match self.call(request).await {
+                    Err(crate::client::INVALID_JSON) => {
+                        return Err(MusicSourceError::UnreadableListing)
+                    }
+                    result => result?,
+                };
                 if list.job != job.as_str() {
                     return Err(MusicSourceError::BadResponse("job id does not match"));
                 }
@@ -768,6 +773,25 @@ mod tests {
             );
             assert_eq!(s.sent.borrow().len(), 1, "only the listing is requested");
         }
+    }
+
+    #[test]
+    fn an_unreadable_listing_retries_without_caching_the_bad_reply() {
+        let url = "https://music.example.com/x";
+        let s = script(vec![
+            reply(200, "not json"),
+            reply(200, &listing("j1", 900, url, "audio/flac")),
+        ]);
+        let source = client(&s);
+        let job = JobId::parse("j1").unwrap();
+        let file = FileId::parse("01-03.flac").unwrap();
+        let read = || run(source.signed_link(&job, &file, &|| 0));
+        let error = read().unwrap_err();
+        assert_eq!(error, MusicSourceError::UnreadableListing);
+        assert!(error.is_retryable());
+        assert_eq!(read().unwrap().url, url);
+        assert_eq!(read().unwrap().url, url);
+        assert_eq!(s.sent.borrow().len(), 2);
     }
 
     #[test]

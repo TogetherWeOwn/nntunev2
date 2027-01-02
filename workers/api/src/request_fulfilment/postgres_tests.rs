@@ -925,6 +925,58 @@ impl super::FulfilmentDeps for PgTick {
     async fn delay(&self, _: u64) {}
 }
 
+#[tokio::test]
+async fn the_saved_pull_retries_a_listing_and_drops_staged_siblings_only_on_refusal() {
+    use super::fixtures::{confirmed_match, deps, REC};
+    use super::worker_tests::{complete, file};
+    use super::{run_tick, POLL_SECS};
+    use nntune_music_source::MusicSourceError::{BadResponse, Unauthorized, UnreadableListing};
+
+    // Run before the other jobs in this database become due.
+    let now = NOW - 86_400;
+    for (id, error) in [
+        ("unsafe", BadResponse("unsafe url")),
+        ("denied", Unauthorized),
+        ("listing", UnreadableListing),
+    ] {
+        let mut tick = PgTick {
+            fakes: deps(confirmed_match()),
+            store: PgFulfilmentStore::new(connect_to("nntune_admission_ci").await),
+        };
+        // Other admission tests leave three reservations in this database.
+        tick.fakes.settings.max_simultaneous = 4;
+        let mut queued = job(id, "recording", REC, Origin::Human);
+        (queued.created_at, queued.updated_at, queued.due_at) = (now, now, now);
+        assert!(tick.store.insert(&queued).await.unwrap());
+        run_tick(&tick, now).await.unwrap();
+        complete(&tick.fakes, id, vec![file("f1", 1), file("f2", 2)]);
+        run_tick(&tick, now + POLL_SECS).await.unwrap();
+        tick.fakes.ingest.stage_submissions = true;
+        tick.fakes
+            .source
+            .link_errors
+            .borrow_mut()
+            .insert("f2".into(), error.clone());
+        run_tick(&tick, now + POLL_SECS).await.unwrap();
+        let saved = tick.store.get(id).await.unwrap().unwrap();
+        let ingest = &tick.fakes.ingest;
+        assert!(ingest.released.borrow().is_empty());
+        if error == UnreadableListing {
+            assert!(matches!(saved.state, State::Pulling { .. }));
+            assert_eq!(saved.attempts, 1);
+            assert!(ingest.unstaged.borrow().is_empty());
+            run_tick(&tick, saved.due_at).await.unwrap();
+            let recovered = tick.store.get(id).await.unwrap().unwrap();
+            assert_eq!(recovered.state, State::Playable);
+            assert_eq!(ingest.submitted.borrow().len(), 2);
+            assert_eq!(tick.fakes.source.started.borrow().len(), 1);
+        } else {
+            assert!(matches!(saved.state, State::Failed { .. }));
+            assert_eq!(&*ingest.unstaged.borrow(), &[format!("{id}:f1")]);
+        }
+    }
+}
+
 async fn follow_ups_of_every_kind_leave_members_half_of_each_hour(pg: &Client, database: &str) {
     const WEEK: i64 = 7 * 86_400;
     const HOUR: i64 = 3600;
