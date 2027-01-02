@@ -161,4 +161,7 @@
 	.notice { margin: 0; color: var(--nt-fg-muted); }
 	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); }
 	.pill { display: inline-grid; align-items: center; min-block-size: var(--nt-control); padding: 0 var(--nt-space-px-24); border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-fg); color: var(--nt-bg); font: inherit; font-weight: var(--nt-weight-strong); text-decoration: none; cursor: pointer; }
+	@container (width > 37.5rem) {
+		.liked-page :global(.duration.ask .failure.earlier-request) { padding-block: var(--nt-space-px-4); }
+	}
 </style>

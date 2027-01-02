@@ -155,6 +155,7 @@ test('a liked song that is no longer among the newest is looked up in the catalo
 });
 
 test('an open recording request cannot confirm a different disc in Liked Songs', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await seedLibrary(page);
 	const mbid = 'abcd0000-0000-4000-8000-000000000008';
 	const place = { medium_no: 2, track_no: 1 };
@@ -176,8 +177,21 @@ test('an open recording request cannot confirm a different disc in Liked Songs',
 	});
 	await page.goto('/library/liked');
 	const row = page.getByRole('main').getByRole('listitem');
-	await row.getByRole('button', { name: 'Request Reprise' }).click();
-	await expect(row.getByRole('alert')).toHaveText('An earlier shared request is still open.');
+	const request = row.getByRole('button', { name: 'Request Reprise' });
+	await expect(request).toBeVisible();
+	const initialHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
+	await request.click();
+	const alert = row.getByRole('alert');
+	await expect(alert).toHaveText('An earlier shared request is still open.');
+	await expect(alert).toBeVisible();
+	const messageLines = await alert.evaluate((element) => {
+		const text = document.createRange();
+		text.selectNodeContents(element);
+		return text.getClientRects().length;
+	});
+	const refusalHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
+	expect.soft(refusalHeight).toBeLessThanOrEqual(initialHeight * 2);
+	expect(messageLines).toBeLessThanOrEqual(2);
 	await expect(row.getByText('Requested', { exact: true })).toHaveCount(0);
 	expect(sent).toEqual([{ kind: 'recording', mbid, release_mbid: RELEASE, place }]);
 });
