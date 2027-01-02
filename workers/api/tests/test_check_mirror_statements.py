@@ -92,7 +92,7 @@ class MirrorStatements(unittest.TestCase):
         with mock.patch.object(Path, "read_text", read):
             yield
 
-    def refusals(self, statements):
+    def refusals(self, statements: dict[str, str]) -> dict[str, list[str]]:
         """What the check says about each statement, and that it planned them all."""
         found, unplanned, _ = mirror.problems(self.url, statements)
         self.assertEqual(unplanned, [])
@@ -134,10 +134,15 @@ class MirrorStatements(unittest.TestCase):
 
     def test_text_arrays_that_are_cast_after_unnest_get_ids_that_belong_together(self):
         # #3262 reads an artist's playable albums this way. `fill` once left the second array empty, which is no uuid.
-        [albums] = [sql for *_, sql in mirror.mirror_statements().values() if "AS p(recording, source)" in sql]
+        [albums] = [sql for *_, sql in mirror.mirror_statements().values() if "AS p(recording, source, medium_no, track_no)" in sql]
         [types] = mirror.parameter_types(self.url, [albums])
-        [(rows, error)] = mirror.answers(self.url, [f"SELECT count(*) FROM ({mirror.fill(albums, types, 2, mirror.SONG)}) q"])
-        self.assertEqual((rows, error), ("2", None))  # both albums of the performer
+        filled = mirror.fill(albums, types, 2, mirror.SONG)
+        one = f"ARRAY['{login.ID}']::text[]::text[]"
+        self.assertIn(f"unnest({one}, {one}, ", filled)
+        # The sample copy is on the compilation, so no album of the performer plays it. One on an album plays that album.
+        own = filled.replace(f"unnest({one}, {one}, ", f"unnest({one}, ARRAY[md5('1edition1')], ")
+        counted = mirror.answers(self.url, [f"SELECT count(*) FROM ({sql}) q" for sql in (filled, own)])
+        self.assertEqual([*map(tuple, counted)], [("0", None), ("1", None)])
         # A wrong credit is seen only in a row, and only a song and a release of one track give a row.
         pairs = ("SELECT rec.title, a.name AS artist FROM unnest($1::text[], $2::text[]) AS p(recording, source) "
                  "JOIN mb_track t ON t.recording_mbid = p.recording::uuid AND t.release_mbid = p.source::uuid "
@@ -160,10 +165,11 @@ class MirrorStatements(unittest.TestCase):
                                  mirror.fill(spaced, types, given, mirror.SONG))
 
     def test_the_artist_album_join_using_text_instead_of_uuid_is_refused(self):
-        with self.edited("artist_albums.sql", "s.mbid = h.source", "s.mbid::text = h.source::text"):
-            failures, _ = mirror.check(self.url)
-        [failure] = failures
-        self.assertIn("reads all of mb_release when only $2 is given", failure)
+        sql = ("SELECT s.mbid FROM unnest($1::text[], $2::text[]) AS p(recording, source) "
+               "LEFT JOIN mb_release s ON s.mbid::text = p.source "
+               "WHERE $2::text[] IS NOT NULL")
+        messages = self.refusals({"artist album join": sql})["artist album join"]
+        self.assertTrue(any("reads all of mb_release" in message for message in messages), messages)
 
     def test_an_exception_covers_one_statement_and_ends_with_its_cause(self):
         slow = {**mirror.SLOW_FILTERS, ("catalogue_search.rs", "mb_search_artist"): {5, 7}}

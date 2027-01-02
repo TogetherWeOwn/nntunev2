@@ -150,7 +150,7 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
     for id in RELEASES {
         note!(id, store.catalogue_release(id).await.unwrap());
         note!(id, release_on(&mirror, id).await.unwrap());
-        let target = resolve_target_on(&mirror, TargetKind::Release, id).await;
+        let target = resolve_target_on(&mirror, TargetKind::Release, id, None).await;
         note!(id, target.unwrap());
     }
     for id in RELEASES {
@@ -158,13 +158,40 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
     }
     for id in RECORDINGS {
         note!(id, store.mb_duration_for(Some(id)).await.unwrap());
-        let target = resolve_target_on(&mirror, TargetKind::Recording, id).await;
-        note!(id, target.unwrap());
+        let target = resolve_target_on(&mirror, TargetKind::Recording, id, None)
+            .await
+            .unwrap();
+        if id == RECORDINGS[0] {
+            assert_eq!(
+                target.as_ref().map(|target| target.title.as_str()),
+                Some("Track")
+            );
+        }
+        note!(id, target);
+    }
+    for medium_no in [None, Some(2), Some(3)] {
+        let place = medium_no.map(|medium_no| crate::member_playlists::Place {
+            medium_no,
+            track_no: 1,
+        });
+        let target = crate::track_requests::resolve_selection_on(
+            &mirror,
+            TargetKind::Recording,
+            RECORDINGS[0],
+            Some(RELEASES[1]),
+            place,
+        )
+        .await
+        .unwrap();
+        assert_eq!(target.is_some(), medium_no == Some(2));
+        note!("repeated recording", target);
     }
     let repeated = store
         .track_request_target(
             TargetKind::Recording,
             "10000000-0000-0000-0000-000000000009",
+            None,
+            None,
         )
         .await
         .unwrap()
@@ -215,7 +242,7 @@ async fn performers(store: &PgStore) -> Vec<Option<String>> {
         "10000000-0000-0000-0000-000000000006",
         "10000000-0000-0000-0000-000000000008",
     ] {
-        let target = resolve_target_on(&mirror, TargetKind::Recording, id).await;
+        let target = resolve_target_on(&mirror, TargetKind::Recording, id, None).await;
         names.push(target.unwrap().and_then(|target| target.artist_name));
     }
     let art = catalogue_art::mirror_releases(store, &[COMPILATION.to_owned()]).await;
@@ -233,7 +260,10 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     let rows = read_all(&store).await;
     let row_performers = performers(&store).await;
     assert!(rows.iter().any(|(_, value)| value.contains("Red Bar")));
-    assert!(!rows.iter().any(|(_, value)| value.contains("radio edit")));
+
+    for expected in ["First pressing", "Printed version", "Track (radio edit)"] {
+        assert!(rows.iter().any(|(_, value)| value.contains(expected)));
+    }
 
     // A reader still on the row layout now fails instead of agreeing by accident.
     owner
@@ -284,7 +314,7 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         )
         .await
         .unwrap();
-    let target = resolve_target_on(&tracks, TargetKind::Recording, RECORDINGS[0])
+    let target = resolve_target_on(&tracks, TargetKind::Recording, RECORDINGS[0], None)
         .await
         .unwrap()
         .unwrap();

@@ -25,6 +25,13 @@ mod search_playable {
         Ok(client)
     }
 
+    /// The listening policy that admits `MEMBER` by invite.
+    fn policy() -> Option<crate::private_listening::PrivateListening> {
+        crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
+        ))
+    }
+
     /// A stable synthetic identifier: `kind` says what it names, `n` which one.
     pub(super) fn uid(kind: u32, n: u32) -> String {
         format!("{:08x}-0000-4000-8000-{n:012x}", 0x5eed_0000 + kind)
@@ -104,7 +111,8 @@ mod search_playable {
         }
 
         /// Copies `from` to `to`, with the full publication chain the playable lookup joins. `recording`
-        /// and `release` are SQL over the copy's number `n`.
+        /// and `release` are SQL over the copy's number `n`. Use the fixture's listed place where
+        /// known. Copies on unknown releases still need distinct positions.
         fn copies(&mut self, from: u32, to: u32, recording: &str, release: &str) {
             let [track, object, generation, map] = [TRACK, OBJECT, GENERATION, MAP].map(|kind| uid_sql(kind, "n"));
             let [environment, library, provider, root] = [1, 2, 3, 4].map(|n| format!("'{}'::uuid", uid(SCOPE, n)));
@@ -112,7 +120,9 @@ mod search_playable {
             self.0.extend([
                 format!(
                     "INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no, duration_ms)
-                     SELECT {track}, {recording}, {release}, 'Published ' || n, n / 30000 + 1, n % 30000 + 1, 180000 {each}"
+                     SELECT {track}, {recording}, {release}, 'Published ' || n,
+                            COALESCE(t.medium_no, n / 30000 + 1), COALESCE(t.track_no, n % 30000 + 1), 180000
+                     {each} LEFT JOIN mb_track t ON t.release_mbid = {release} AND t.recording_mbid = {recording}"
                 ),
                 format!(
                     "INSERT INTO storage_object_intents (object_id, generation_id, environment_id, library_id,
@@ -298,9 +308,7 @@ mod search_playable {
         seed(&db).await;
 
         let mut h = harness();
-        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
-            r#"{{"owner_user_id":"{OWNER}","invite_ids":[{INVITE}],"expires_at":4000000000}}"#
-        ));
+        h.config.private_listening = policy();
         let store = crate::worker_entry::search_store_for_postgres_test(
             connect_search,
             (scope(1), scope(2), scope(3), BUCKET, scope(4)),
@@ -403,6 +411,96 @@ mod search_playable {
             eprintln!("{:>6.1} ms  {path}", took.as_secs_f64() * 1000.0);
             assert!(*took < Duration::from_secs(2), "{path} took {took:?}");
         }
+    }
+
+    /// The app and the mirror share one database session, as when requests hold all the others.
+    /// A request that reads on a second one waits for itself until it times out.
+    #[tokio::test]
+    async fn a_music_request_answers_on_the_only_free_session_and_waits_for_a_publication() {
+        let mut db = connect_search().await.unwrap();
+        seed(&db).await;
+        let clear = "DELETE FROM track_requests WHERE target_mbid LIKE '5eed%'";
+        db.batch_execute(clear).await.unwrap();
+
+        let mut h = harness();
+        h.config.private_listening = policy();
+        h.config.track_requests = true;
+        let session = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            move || {
+                let session = session.clone();
+                async move {
+                    let held = session.acquire_owned().await.map_err(|_| StoreError)?;
+                    let url = std::env::var("NNTUNE_TEST_DATABASE_URL").unwrap();
+                    let (client, connection) =
+                        tokio_postgres::connect(&url, NoTls).await.map_err(|_| StoreError)?;
+                    tokio::spawn(async move {
+                        let _ = connection.await;
+                        drop(held);
+                    });
+                    Ok(client)
+                }
+            },
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let owner = cookie_of(&ctx.start_session(OWNER).await.unwrap());
+        let send = async |method: &str, path: &str, body: String, binding: Option<&str>| {
+            let request = Request {
+                method: method.into(),
+                path: path.into(),
+                cookie: Some(owner.clone()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: body.into_bytes(),
+            };
+            handle_with_session_binding(&ctx, &request, binding).await
+        };
+        let session = send("GET", "/v1/me/likes/session", String::new(), None).await;
+        let session: Value = serde_json::from_str(&session.body).unwrap();
+        let binding = session["session_binding"].as_str();
+        let ask = async |kind: &str, mbid: String| {
+            let body = serde_json::json!({"kind": kind, "mbid": mbid}).to_string();
+            send("POST", "/v1/track-requests", body, binding).await.status
+        };
+
+        // Release 10 plays. Release 11 holds the same song, but nothing is published under it.
+        assert_eq!(ask("recording", uid(RECORDING, 20)).await, 201);
+        assert_eq!(ask("release", uid(RELEASE, 20)).await, 201);
+        assert_eq!(ask("release", uid(RELEASE, 11)).await, 201);
+        assert_eq!(ask("recording", uid(RECORDING, 10)).await, 409);
+        assert_eq!(ask("release", uid(RELEASE, 10)).await, 409);
+
+        // What plays is read under the target's lock, so a request that waited for a publication
+        // sees it.
+        let mut published = Catalogue(vec!["SET LOCAL session_replication_role = replica".into()]);
+        published.published(90, 20, 21);
+        let publication = db.transaction().await.unwrap();
+        let waiting = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+        publication
+            .execute(crate::track_requests::TARGET_LOCK_SQL, &[&"release", &uid(RELEASE, 21)])
+            .await
+            .unwrap();
+        let publish = async {
+            while publication.query_one(waiting, &[]).await.unwrap().get::<_, i64>(0) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            publication.batch_execute(&published.0.join(";\n")).await.unwrap();
+            publication.commit().await.unwrap();
+        };
+        let (status, ()) = tokio::join!(ask("release", uid(RELEASE, 21)), publish);
+        assert_eq!(status, 409);
+        db.batch_execute(clear).await.unwrap();
     }
 
     const NINE: u32 = 400;
@@ -655,11 +753,10 @@ mod search_playable {
         c.0.push(format!("UPDATE storage_validated_digest_winners SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, UNHELD)));
         c.0.push(format!("UPDATE storage_validated_digest_references SET library_id = '{}' WHERE object_id = '{}'", uid(SCOPE, 9), uid(OBJECT, UNHELD)));
         c.0.push(format!("UPDATE catalogue_s3_sources SET accepted_seq = 1 WHERE track_id IN ('{}')", held.map(|n| uid(TRACK, n)).join("', '")));
-        let (mut kept, mut kept_songs, mut every) = (kept, kept_songs, every);
-        kept.push(uid(RELEASE, GUEST));
+        // That song plays, but the artist's own release of it has no copy, so it gets no card.
+        let mut kept_songs = kept_songs;
         kept_songs.push(uid(RECORDING, GUEST));
-        every.push(uid(RELEASE, GUEST));
-        let (kept_songs, every) = (sorted(kept_songs), sorted(every));
+        let kept_songs = sorted(kept_songs);
         c.copies(UNRELATED, UNRELATED + 39_992, &uid_sql(RECORDING, "n"), &uid_sql(RELEASE, "n"));
         db.batch_execute(&c.0.join(";\n")).await.unwrap();
         db.batch_execute("ANALYZE").await.unwrap();
@@ -921,17 +1018,16 @@ mod search_playable {
         c.0.push("SET session_replication_role = origin".into());
         db.batch_execute(&c.0.join(";\n")).await.unwrap();
         db.batch_execute("ANALYZE").await.unwrap();
-        let mut kept: Vec<_> = held.map(|n| uid(RELEASE, n)).into();
+        let kept = held.map(|n| uid(RELEASE, n));
         let mut kept_songs: Vec<_> = held.into_iter().chain([HIT, B_SIDE]).map(|n| uid(RECORDING, n)).collect();
         let mut strangers = 39_999;
         for (at, more) in [0, 1, 1, 40_000].into_iter().enumerate() {
             let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
             if at == 3 {
                 // Two songs past the list, one on each page of the artist's songs, have their only copy on a release
-                // the mirror doesn't know.
-                for (n, song, release) in [(2, DEMOS[4], DEMOS[4]), (3, 151_099, 10_510)] {
+                // the mirror doesn't know. The songs play, but the artist's releases of them don't.
+                for (n, song) in [(2, DEMOS[4]), (3, 151_099)] {
                     c.published(LOST + n, song, 9_999_997 + n);
-                    kept.push(uid(RELEASE, release));
                     kept_songs.push(uid(RECORDING, song));
                 }
             }
@@ -1096,6 +1192,11 @@ mod search_playable {
             let number = |id: &Value| u32::from_str_radix(&id.as_str().unwrap()[28..], 16).unwrap();
             let cards = body["albums"].as_array().unwrap().iter().map(|card| number(&card["release_mbid"]));
             let songs = body["top_tracks"].as_array().unwrap().iter().filter(|song| song["track_id"].is_string());
+            // A song keeps its title, but names no release the mirror doesn't know.
+            for song in songs.clone() {
+                let named = number(&song["mbid"]) == artist + OWN;
+                assert!(!song["title"].as_str().unwrap().is_empty() && song["release_mbid"].is_string() == named, "{song}");
+            }
             let mut cards: Vec<_> = cards.filter(|n| *n < FIRST).map(|n| n - artist).collect();
             let mut songs: Vec<_> = songs.map(|song| (number(&song["mbid"]) - artist, number(&song["track_id"]) - COPY - artist)).collect();
             cards.sort();
@@ -1104,7 +1205,8 @@ mod search_playable {
         };
         let held = [DEMO, DEEP_CUT, OWN].map(|n| (n, n));
         let (cards, songs) = shown(SMALL, "?playable=1").await;
-        assert_eq!((cards.clone(), songs), (vec![DEMO, ALBUM, DELUXE, OWN], held.into()));
+        // Only the release a copy was published under gets a card.
+        assert_eq!((cards.clone(), songs), (vec![OWN], held.into()));
         assert_eq!(shown(HUGE, "?playable=1").await, (cards.clone(), held.into()));
         // With missing music shown, a page has room for only some of the artist's songs.
         assert_eq!(shown(HUGE, "").await.0, cards);

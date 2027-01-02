@@ -17,9 +17,12 @@ SWITCH = "REQUEST_FULFILMENT_PRODUCTION_ENABLED"
 READ_TOKEN = "PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN"
 FIXTURE = {"MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
 WRITER_DB = "f" * 32
+PLACEMENT = {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": "9" * 32, "REQUEST_FULFILMENT_PRODUCTION_IMPORTS": "true"}
+IMPORTS = PLACEMENT | {"REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS": "true"}
 
 
 class LaunchConfig(Protocol):
+    def stream_config(self, env: dict[str, str]) -> state.WorkerConfig: ...
     def api_config(self, env: dict[str, str], *, verified_hyperdrive_ids: list[str]) -> state.WorkerConfig: ...
 
 
@@ -35,6 +38,8 @@ def api_config(switch: str, **extra: str) -> state.WorkerConfig:
         "SERVICE_ACCOUNT_MONTHLY_REQUESTS": "-1",
         SWITCH: switch} | extra
     writer = [WRITER_DB] if switch == "true" or extra.items() >= FIXTURE.items() else []
+    if switch == "true" and "PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID" in extra:
+        writer.append(extra["PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID"])
     return cast(LaunchConfig, rendered.launch).api_config(
         env, verified_hyperdrive_ids=[rendered.APP_DB, rendered.MB_DB, "d" * 32, "e" * 32, *writer])
 
@@ -89,6 +94,7 @@ class WorkerStateTests(unittest.TestCase):
             connection = mock.Mock(getresponse=mock.Mock(return_value=response))
             with (mock.patch.dict(os.environ), contextlib.redirect_stdout(printed),
                   mock.patch("http.client.HTTPSConnection", return_value=connection)):
+                os.environ["DEPLOY_SHA"] = rendered.BASE["DEPLOY_SHA"]
                 os.environ.pop(SWITCH, None)
                 if switch is not None:
                     os.environ[SWITCH] = switch
@@ -112,6 +118,39 @@ class WorkerStateTests(unittest.TestCase):
         for live, config, switch in ((off, off, "false"), (off, on, "true"), (on, on, "true"), (off, off, "")):
             self.assertEqual(self.check(live["vars"], config, switch), "")
 
+    def test_a_fulfilment_shutdown_also_ends_new_imports_left_on(self):
+        on, off = api_config("true", **IMPORTS), api_config("false", **IMPORTS)
+        self.assertEqual(off, api_config("false"))
+        self.assertIn("removes MUSIC_SOURCE_MAX_CONCURRENT_JOBS, REQUEST_FULFILMENT_ENABLED, "
+                      "REQUEST_FULFILMENT_SOURCE_AUDIO, REQUEST_FULFILMENT_START_IMPORTS, SERVICE_ACCOUNT_MONTHLY_REQUESTS",
+                      self.check(on["vars"], off, "false", production_value="false"))
+        self.assertEqual(self.check(off["vars"], on, "true"), "")
+
+    def test_new_imports_pause_without_a_shutdown_but_take_no_other_var_with_them(self):
+        on, paused = api_config("true", **IMPORTS), api_config("true", **PLACEMENT)
+        self.assertEqual(self.check(on["vars"], paused, "true"), "")
+        with mock.patch.dict(os.environ, {"REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS": "true"}):
+            self.assertIn("would drop live vars: REQUEST_FULFILMENT_START_IMPORTS",
+                          self.check(on["vars"], paused, "true"))
+        self.assertIn("would drop live vars: REQUEST_FULFILMENT_START_IMPORTS",
+                      self.check(on["vars"], paused, "true", "nntune-stream"))
+        self.assertIn("would drop live vars: FLAG", self.check(on["vars"] | {"FLAG": "1"}, paused, "true"))
+
+    def test_check_binds_the_rendered_worker_and_build_even_on_shutdown(self):
+        on, off = api_config("true"), api_config("false")
+        stream = cast(LaunchConfig, rendered.launch).stream_config(rendered.BASE)
+        self.assertEqual(self.check(stream["vars"], stream, "false", worker="nntune-stream"), "")
+        for config in (off, on):
+            for name in (None, "nntune-stream"):
+                wrong = config.copy()
+                if name is None:
+                    del wrong["name"]
+                else:
+                    wrong["name"] = name
+                self.assertIn("Worker name does not match", self.check(on["vars"], wrong, "false"))
+            stale = config | {"vars": config["vars"] | {"BUILD_SHA": "b" * 40}}
+            self.assertIn("build does not match", self.check(on["vars"], stale, "false"))
+
     def test_a_fulfilment_shutdown_leaves_the_music_fixture_its_shared_var(self):
         on, fixture = api_config("true"), api_config("false", **FIXTURE)
         self.assertEqual(fixture["vars"]["REQUEST_FULFILMENT_SOURCE_AUDIO"], "1")
@@ -125,7 +164,7 @@ class WorkerStateTests(unittest.TestCase):
                       self.check(api_config("false", **FIXTURE)["vars"], api_config("false"), "false"))
 
     def test_fulfilment_vars_lost_any_other_way_are_refused(self):
-        on, off = api_config("true"), api_config("false")
+        on, off = api_config("true", **IMPORTS), api_config("false")
 
         def keeping(name: str) -> state.WorkerConfig:
             config = copy.deepcopy(off)
@@ -137,7 +176,10 @@ class WorkerStateTests(unittest.TestCase):
         without_cron_setting = copy.deepcopy(off)
         del without_cron_setting["triggers"]
         with_writer = copy.deepcopy(off)
-        with_writer["hyperdrive"] = on.get("hyperdrive", [])
+        placement = [b for b in on.get("hyperdrive", []) if b["binding"] == "MB_PLACEMENT_DB"]
+        with_writer["hyperdrive"] = [b for b in on.get("hyperdrive", []) if b not in placement]
+        with_placement = copy.deepcopy(off)
+        with_placement["hyperdrive"] = off.get("hyperdrive", []) + placement
         refused: dict[str, tuple[state.WorkerConfig, str | None]] = {
             "the variable is missing": (off, None),
             "the variable is empty": (off, ""),
@@ -146,6 +188,7 @@ class WorkerStateTests(unittest.TestCase):
             "the cron still runs": (with_cron, "false"),
             "the config leaves the live cron alone": (without_cron_setting, "false"),
             "the catalogue writer stays bound": (with_writer, "false"),
+            "the placement coordinator stays bound": (with_placement, "false"),
             **{f"{name} stays": (keeping(name), "false") for name in state.FULFILMENT_VARS},
         }
         for reason, (config, switch) in refused.items():

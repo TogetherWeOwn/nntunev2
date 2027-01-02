@@ -364,9 +364,11 @@ nothing is retried once a migration has started.
 When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job ends by applying
 `scripts/request_fulfilment_grants.sql` through
 `.github/scripts/request_fulfilment_database.py`. It only adds grants: removing one
-from the script does not revoke it in production. It runs after the Workers ship, so
-a refusal (writer role, database or object ownership not matching) fails the deploy
-run without holding back the code.
+from the script does not revoke it in production. The rights for
+[new imports](track-requests.md#pausing-new-imports) are the exception: each run
+withdraws them unless `REQUEST_FULFILMENT_PRODUCTION_IMPORTS` is `true`. It runs
+after the Workers ship, so a refusal (writer role, database or object ownership not
+matching) fails the deploy run without holding back the code.
 
 `production_migrate.py` applies through `.github/scripts/apply_migration.py`,
 which verifies the file bytes against `migrations/manifest.toml` and writes a
@@ -1113,11 +1115,11 @@ There is no staging environment. Label a same-repository PR `preview:site`
 and deploy its head to a disposable workers.dev site,
 `ts-nntunev2-pr<N>` — the `staging` Environment now exists only to hold the
 preview Cloudflare token and PlanetScale admin URL, approved once per run.
-Every push to the PR while the label is on redeploys the same site, except that
-a site whose first deploy failed before its app Worker was uploaded is removed
-and built again. Each site gets its own disposable PlanetScale database and
-runtime login, Hyperdrive, R2 bucket, queue, KV namespace and Worker-local
-secrets.
+Pushes reuse the labeled site unless setup failed before app upload, which triggers a rebuild.
+Each site has its own PlanetScale database, runtime login, Hyperdrive, R2 bucket, queue, KV and Worker secrets.
+Reuse requires a verified app ledger. An app-only site with no mirror objects can add the pinned
+mirror atomically. Non-additive upgrades need a fresh site. Reconcile unexpected receipts
+before proceeding. Never relabel them.
 
 Removing the label, or closing or merging the PR, tears the site down
 immediately
@@ -1281,6 +1283,8 @@ for example after a variable change with no code change.
 Outside that playback check, fix forward or revert the offending commit
 on `main`, then start a deploy of the result.
 [One release](#releases-that-old-pages-cannot-write-to) must not be reverted that way.
+Before reverting past one fulfilment job per edition,
+[switch fulfilment off and verify it stopped](track-requests.md#going-back-to-an-older-build).
 
 The deploy ships code only.
 Runtime secrets (playback keys, database and ingest

@@ -101,9 +101,10 @@ CREATE TEMP TABLE release_seed ON COMMIT DROP AS
 SELECT mb_pruned.mb_bucket(mbid) AS bucket,
        row_number() OVER (PARTITION BY mb_pruned.mb_bucket(mbid) ORDER BY mbid)::integer AS slot,
        mbid, artist_mbid, title, release_type, year, release_group_mbid,
+       to_jsonb(r) ->> 'disambiguation' AS disambiguation,
        (caa_url = mb_pruned.mb_default_art_url(mbid)) IS TRUE AS default_art_url,
        nullif(caa_url, mb_pruned.mb_default_art_url(mbid)) AS art_url_override
-FROM public.mb_release;
+FROM public.mb_release r;
 ALTER TABLE release_seed ADD CHECK (slot BETWEEN 1 AND 32767);
 CREATE UNIQUE INDEX ON release_seed (mbid);
 
@@ -111,6 +112,7 @@ CREATE TABLE mb_pruned.mb_release_pages WITH (toast_tuple_target = 512) AS
 SELECT bucket, array_agg(mbid ORDER BY slot) AS mbids,
        array_agg(artist_mbid ORDER BY slot) AS artist_mbids,
        array_agg(title ORDER BY slot) AS titles,
+       array_agg(disambiguation ORDER BY slot) AS disambiguations,
        array_agg(release_type ORDER BY slot) AS release_types,
        array_agg(year ORDER BY slot) AS years,
        array_agg(release_group_mbid ORDER BY slot) AS release_group_mbids,
@@ -122,21 +124,22 @@ ALTER TABLE mb_pruned.mb_release_pages ADD PRIMARY KEY (bucket);
 CREATE VIEW mb_pruned.mb_release AS
 SELECT r.mbid, r.artist_mbid, r.title, r.release_type, r.year,
        CASE WHEN r.default_art_url THEN mb_pruned.mb_default_art_url(r.mbid) ELSE r.art_url_override END AS caa_url,
-       r.release_group_mbid
+       r.release_group_mbid, r.disambiguation
 FROM mb_pruned.mb_release_pages p
 CROSS JOIN LATERAL unnest(p.mbids, p.artist_mbids, p.titles, p.release_types, p.years,
-                          p.release_group_mbids, p.default_art_urls, p.art_url_overrides)
-    AS r(mbid, artist_mbid, title, release_type, year, release_group_mbid, default_art_url, art_url_override);
+                          p.release_group_mbids, p.default_art_urls, p.art_url_overrides, p.disambiguations)
+    AS r(mbid, artist_mbid, title, release_type, year, release_group_mbid, default_art_url, art_url_override,
+         disambiguation);
 
 CREATE FUNCTION mb_pruned.mb_release_lookup(wanted uuid[])
 RETURNS TABLE (mbid uuid, artist_mbid uuid, title text, release_type text, year smallint,
-               caa_url text, release_group_mbid uuid)
+               caa_url text, release_group_mbid uuid, disambiguation text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT ids.mbid, p.artist_mbids[s.slot], p.titles[s.slot], p.release_types[s.slot], p.years[s.slot],
            CASE WHEN p.default_art_urls[s.slot] THEN mb_pruned.mb_default_art_url(ids.mbid)
                 ELSE p.art_url_overrides[s.slot] END,
-           p.release_group_mbids[s.slot]
+           p.release_group_mbids[s.slot], p.disambiguations[s.slot]
     FROM (SELECT DISTINCT unnest(wanted) AS mbid) ids
     JOIN mb_pruned.mb_release_pages p ON p.bucket = mb_pruned.mb_bucket(ids.mbid)
     CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot) s

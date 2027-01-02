@@ -7,6 +7,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import tomllib
+from typing import TypedDict
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
@@ -370,6 +372,23 @@ class BlankCredential(unittest.TestCase):
         self.assertIn('CLOUDFLARE_API_TOKEN is empty', message)
 
 
+class Migration(TypedDict):
+    file: str
+    sha256: str
+    target: str
+
+
+def migration_fixture() -> list[Migration]:
+    # Build the expected receipts independently of the preview loader.
+    with Path('migrations/manifest.toml').open('rb') as stream:
+        manifest: dict[str, list[Migration]] = tomllib.load(stream)
+    return manifest['migration']
+
+
+def receipts(entries: list[Migration], target: str) -> list[list[str]]:
+    return [[entry['file'], entry['sha256']] for entry in entries if entry['target'] == target]
+
+
 class PreviewRerun(unittest.TestCase):
     def setUp(self):
         self.artifact = self.enterContext(tempfile.TemporaryDirectory())
@@ -556,6 +575,48 @@ class PreviewRerun(unittest.TestCase):
                 self.publish.assert_not_called()
                 self.smoke.assert_not_called()
 
+    def test_mirror_grants_include_the_edition_view_and_exclude_import_tables(self):
+        entries = migration_fixture()
+        app = receipts(entries, 'app')
+        self.psql.side_effect = [json.dumps(app), '', json.dumps(app + receipts(entries, 'mirror')), '']
+        self.deploy()
+        _read, apply, _verify, _seed = self.psql.call_args_list
+        if not isinstance(apply.args[1], str):
+            self.fail("expected the preview migration SQL")
+        sql = apply.args[1]
+        self.assertIn("relkind = 'v' AND relname = 'mb_search_edition'", sql)
+        self.assertIn("left(relname, 10) <> 'mb_import_'", sql)
+
+    def test_incompatible_receipts_never_reach_migration_or_reseed(self):
+        entries = migration_fixture()
+        app = receipts(entries, 'app')
+        mirror = receipts(entries, 'mirror')
+        self.assertEqual(app[82][0], '0104_recording_explicit.sql')
+        canonical = next(row for row in app if row[0] == '0110_track_request_release.sql')
+        former = ['0105_track_request_release.sql', canonical[1]]
+        replaced = [former if row == canonical else row for row in app]
+        for rows in (app[:83], app[:83] + mirror[:22], app + mirror[:22],
+                     replaced, replaced + mirror, [former, *app], [*app, former]):
+            with self.subTest(count=len(rows), first=rows[0][0]):
+                self.psql.reset_mock()
+                self.psql.return_value = json.dumps(rows)
+                with self.assertRaisesRegex(site.StageError, 'Preview migration ledger'):
+                    self.deploy()
+                self.psql.assert_called_once()
+                self.publish.assert_not_called()
+                self.smoke.assert_not_called()
+
+    def test_unrecognized_mirror_bootstrap_stops_before_writes(self):
+        entries = migration_fixture()
+        last = next(e for e in entries if e['file'] == '0122_mb_search_edition.sql')
+        self.psql.return_value = json.dumps(receipts(entries, 'app'))
+        with patch.dict(last, sha256='0' * 64), patch.object(site, 'load_entries', return_value=entries):
+            with self.assertRaisesRegex(site.StageError, 'Preview migrations'):
+                self.deploy()
+        self.psql.assert_called_once()
+        self.publish.assert_not_called()
+        self.smoke.assert_not_called()
+
     def test_incomplete_migration_readback_stops_publication(self):
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror[:-1])]
         with self.assertRaisesRegex(site.StageError, 'Preview migration readback'):
@@ -654,7 +715,7 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(calls[-1].startswith('REVOKE CREATE'))
         self.assertIn('INSERT INTO mb_artist', calls[-2])
 
-    def test_reuse_after_upgrading_a_complete_app_ledger_seeds_once_with_the_fake_barcode(self):
+    def test_reuse_after_adding_the_mirror_seeds_once_with_the_fake_barcode(self):
         self.assertGreaterEqual(len(self.app), site.PREVIEW_BASELINES['app'])
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
         self.deploy()

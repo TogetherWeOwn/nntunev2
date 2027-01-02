@@ -1107,6 +1107,7 @@ for (const { file, text } of actions) {
 }
 
 const TEST_SCRIPT = /(^|\/)(test[-_][^/]*|[^/]*([._]test|_wasm))\.(py|sh|[cm]?js)$/;
+const TS_TEST_SCRIPT = /\.test\.[cm]?ts$/;
 // Named like a test, but no test.
 const NOT_TESTS = [
   ".github/scripts/vendor/test_site_sweep/test_site_selftest.py", // creates a live test site, so a person starts it
@@ -1175,7 +1176,8 @@ function neverRun(files, commands, read) {
     }));
   };
 
-  const left = new Set(files.filter((file) => /\.(py|sh|[cm]?js)$/.test(file) && !file.startsWith("apps/web/"))); // Vitest finds its own
+  // Vitest discovers its own tests in apps/web.
+  const left = new Set(files.filter((file) => !file.startsWith("apps/web/") && (/\.(py|sh|[cm]?js)$/.test(file) || TS_TEST_SCRIPT.test(file))));
   let found = [
     ...commands.flatMap((text) => namedIn(text)),
     ...files.filter((file) => file.endsWith(".rs")).flatMap((file) => namedIn(read(file), file)),
@@ -1183,7 +1185,7 @@ function neverRun(files, commands, read) {
   // A lint names its own test to leave it out, and starts nothing.
   const started = (file) => namedIn(read(file), file).filter((name) => ![`test_${basename(file)}`, `test-${basename(file)}`].includes(basename(name)));
   while (found.length) found = found.filter((file) => left.delete(file)).flatMap(started);
-  return [...left].filter((file) => TEST_SCRIPT.test(file) && !NOT_TESTS.includes(file));
+  return [...left].filter((file) => (TEST_SCRIPT.test(file) || TS_TEST_SCRIPT.test(file)) && !NOT_TESTS.includes(file));
 }
 
 test("every way CI starts a test script is recognised", () => {
@@ -1220,6 +1222,25 @@ test("a job or step that is switched off starts no test", () => {
   for (const on of ["true", "github.event.pull_request.draft == false", "${{ steps.a.outputs.hit == 'false' }}", "'!false'", "false || always()"]) {
     assert.deepEqual(missed(job(on, on)), [], on);
   }
+});
+
+test("CI detects missing TypeScript Node tests alongside JavaScript tests", () => {
+  const tests = [
+    "verification/example/model.test.ts",
+    "verification/example/module.test.mts",
+    "verification/example/common.test.cts",
+    "verification/example/benchmark.test.mjs",
+  ];
+  const files = [...tests, "apps/web/src/library.test.ts", "verification/example/browser.spec.ts", "verification/example/model.ts"];
+  const missed = (workflow) => neverRun(files, commandsOf(parse(workflow)), () => "");
+  const job = (run) => `jobs:\n  a:\n    steps:\n      - run: ${run}\n`;
+  const explicit = job(`node --test ${tests.join(" ")}`);
+
+  assert.deepEqual(neverRun(files, [], () => ""), tests);
+  assert.deepEqual(missed(explicit), []);
+  assert.deepEqual(missed(`${explicit}        if: false\n`), tests);
+  assert.deepEqual(missed(job("node --test verification/example/*.test.ts verification/example/*.test.mts verification/example/*.test.cts")), tests.slice(3));
+  assert.deepEqual(missed(`${job("pnpm test:unit")}        working-directory: apps/web\n`), tests);
 });
 
 test("an action starts a test only when a step uses it", () => {
@@ -1281,7 +1302,7 @@ test("CI runs every test script", () => {
   const past = ["test_private_trial_setup_recovery.py", "test_offline_boundaries.py", "test_production_worker_state.py", "test_public_edge_ttfb.py"];
   // Each of these is also in the ignore list of the lint it tests.
   const lints = ["test_public_text_lint.py", "test_clean_room_lint.py", "test_check_fixture_licences.py"];
-  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs"]) {
+  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs", "model.test.ts"]) {
     const without = commands.map((run) => run.replaceAll(name, ""));
     assert.deepEqual(neverRun(files, without, read).map((file) => basename(file)), [name]);
   }

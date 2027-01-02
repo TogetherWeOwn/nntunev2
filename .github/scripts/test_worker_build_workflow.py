@@ -49,7 +49,7 @@ def job(text, name):
     return match.group(1)
 
 
-def steps(section):
+def steps(section: str) -> list[str]:
     return re.findall(r"^      - .*?(?=^      - |\Z)", section, re.M | re.S)
 
 
@@ -273,6 +273,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         # Must be read at step level so the production Environment variable is available,
         # with no default that would make a deleted variable look like a requested shutdown.
         self.assertNotIn("REQUEST_FULFILMENT_PRODUCTION_ENABLED", deploy["env"])
+        # Leave import defaults unset so an unconfigured deploy starts no imports.
+        for name in ("REQUEST_FULFILMENT_PRODUCTION_IMPORTS", "REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS"):
+            self.assertEqual(deploy["env"][name], f"${{{{ vars.{name} }}}}")
         steps = deploy["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
@@ -300,6 +303,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual(grants["name"], "Apply request-fulfilment database grants")
         self.assertEqual(grants["if"], "steps.deploy-api.outputs.fulfilment-enabled == 'true'")
         self.assertIn("request_fulfilment_database.py production", grants["run"])
+        self.assertEqual(grants["env"]["REQUEST_FULFILMENT_IMPORTS"], "${{ vars.REQUEST_FULFILMENT_PRODUCTION_IMPORTS }}")
         redact = steps[at["Apply and verify production query redaction"]]
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py apply", redact["run"])
         self.assertIn("python3 -I .github/scripts/production_web_redaction.py\n", redact["run"])
@@ -636,6 +640,12 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertRegex(step, r"(?m)^\s+if: matrix\.leg == '(ledger|s3|boundary|trial)'$")
             self.assertNotIn("GITHUB_ENV", step)
             self.assertNotIn("worker-build --release", step)
+        stack = '-C link-arg=-zstack-size=2097152'
+        self.assertEqual(ci.count(stack), 1)
+        upload = next(step for step in wrapped if stack in step)
+        self.assertIn("if: matrix.leg == 'trial'", upload)
+        self.assertIn(f'RUSTFLAGS="{stack}" RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --lib', upload)
+        self.assertIn("staging-body-wasm-test,encrypted-upload-caller", upload)
         self.assertNotIn("RUSTC_WRAPPER", ci.split("    steps:", 1)[0])
         setup = next(step for step in items if "id: fixture-compiler\n" in step)
         self.assertIn("if: matrix.leg != 'bundles'", setup)

@@ -21,6 +21,13 @@ ARGS = ["psql", "--no-psqlrc", "--no-password", "--quiet", "--tuples-only",
         "--no-align", "--set", "ON_ERROR_STOP=1"]
 
 
+def require_ci_service():
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.environ.get("APPLY_MIGRATION_TEST_DATABASE_URL") != TEST_URL):
+        raise RuntimeError("requires the exact disposable PostgreSQL CI service")
+
+
 def run_psql(env, sql):
     result = subprocess.run(ARGS, input=sql, env=env, text=True,
                             capture_output=True, timeout=15)
@@ -66,6 +73,7 @@ class Fixture:
         self.manifest.write_text(manifest, encoding="utf-8")
 
     def apply(self, name, expect_database=TEST_DB, record_only=False, database=TEST_DB):
+        require_ci_service()
         old = os.environ.get("DATABASE_URL")
         os.environ["DATABASE_URL"] = (
             f"postgresql://postgres:ci-throwaway@localhost:5432/{database}")
@@ -246,10 +254,29 @@ def run_concurrent_apply(root, env):
     print("apply-migration-postgres: passed concurrent-apply-exactly-once")
 
 
+def run_off_runner_refusals():
+    ci = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+          "APPLY_MIGRATION_TEST_DATABASE_URL": TEST_URL}
+    off_runner = [{}, {**ci, "RUNNER_ENVIRONMENT": "self-hosted"},
+                  *({k: v for k, v in ci.items() if k != missing} for missing in ci)]
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = Fixture(pathlib.Path(tmp))
+        for environment in off_runner:
+            for entry in (main, lambda: fixture.apply("0002_alpha.sql")):
+                with patch.dict(os.environ, environment, clear=True), \
+                        patch.object(subprocess, "run") as started:
+                    try:
+                        entry()
+                    except RuntimeError as error:
+                        assert str(error) == "requires the exact disposable PostgreSQL CI service", error
+                    else:
+                        raise AssertionError(f"started off the runner with {sorted(environment)}")
+                started.assert_not_called()
+    print("apply-migration-postgres: passed off-runner-refused")
+
+
 def main():
-    if (os.environ.get("GITHUB_ACTIONS") != "true"
-            or os.environ.get("APPLY_MIGRATION_TEST_DATABASE_URL") != TEST_URL):
-        raise RuntimeError("requires the exact disposable PostgreSQL CI service")
+    require_ci_service()
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL")}
     env.update({
         "PGHOST": "localhost", "PGPORT": "5432", "PGUSER": "postgres",
@@ -363,6 +390,9 @@ def main():
                                    "DROP ROLE apply_column_sneak;")
             print("apply-migration-postgres: passed column-write-privileges-pinned")
 
+            # The cases below each bring a manifest that lists none of these rows, and the runner refuses a
+            # ledger holding rows its manifest does not list, so they start from an empty ledger.
+            run_psql(test_env, "DELETE FROM public.schema_migrations;")
             run_history_cases(fixture, history_manifest(fixture.root), test_env)
             run_concurrent_apply(fixture.root, test_env)
 
@@ -373,4 +403,5 @@ def main():
 
 
 if __name__ == "__main__":
+    run_off_runner_refusals()
     main()

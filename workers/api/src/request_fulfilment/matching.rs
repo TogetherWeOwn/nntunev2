@@ -1,13 +1,13 @@
 use futures_util::stream::{self, StreamExt};
 use nntune_music_source::{
     track_of_recording, tracklist_confirms, without_edition, Isrc, MatchOutcome, MbTracklist,
-    MusicSource, MusicSourceError, ReviewReason, SearchQuery, SourceTrack, Upc,
+    MusicSource, MusicSourceError, ReviewReason, SearchQuery, SourceId, SourceTrack, Upc,
 };
 
 use super::deps::MatchDeps;
 use super::transitions::{fail, not_on_source, source_failure, transition};
 use super::{
-    Candidate, Chosen, FetchScope, FulfilmentJob as Job, FulfilmentSettings, Mirror, Origin, State,
+    Candidate, Chosen, FetchScope, FulfilmentJob as Job, FulfilmentSettings, Mirror, State,
     StoreError, Target, TargetHints, TargetKind,
 };
 
@@ -106,8 +106,9 @@ enum Tracklist {
     NoAlbum,
 }
 
-async fn by_tracklist<D: MatchDeps>(
-    d: &D,
+async fn by_tracklist(
+    source: &impl MusicSource,
+    mirror: &impl Mirror,
     target: &Target,
     release: &MbTracklist,
     walked: &[SourceTrack],
@@ -120,7 +121,7 @@ async fn by_tracklist<D: MatchDeps>(
     }
     let recording = target.kind == TargetKind::Recording;
     for upc in upcs.into_iter().take(MAX_TRACKLIST_ALBUMS) {
-        let found = d.source().search(&SearchQuery::Upc(upc.clone())).await?;
+        let found = source.search(&SearchQuery::Upc(upc.clone())).await?;
         let on_album =
             |t: &SourceTrack| t.upc.as_ref().is_some_and(|u| upc.same_product(u.as_str()));
         let mut album: Vec<_> = found.into_iter().filter(on_album).collect();
@@ -136,7 +137,7 @@ async fn by_tracklist<D: MatchDeps>(
         let Some(first) = album.first() else {
             continue;
         };
-        if !tracklist_confirms(&album, release) || d.mirror().other_edition(target, first).await? {
+        if !tracklist_confirms(&album, release) || mirror.other_edition(target, first).await? {
             continue;
         }
         let track = match recording {
@@ -148,6 +149,7 @@ async fn by_tracklist<D: MatchDeps>(
                 candidate: Candidate::from(track),
                 release_mbid: Some(release.release_mbid.clone()),
                 recording_mbid: recording.then(|| target.mbid.clone()),
+                by_barcode: false,
             })));
         }
     }
@@ -155,25 +157,34 @@ async fn by_tracklist<D: MatchDeps>(
 }
 
 pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
-    let settings = d.settings();
-    let Some(hints) = d.mirror().target_hints(&job.target).await? else {
+    match_with(d.settings(), d.source(), d.mirror(), job, now).await
+}
+
+// Live requests and scheduled jobs use different dependency containers but the
+// same source and mirror. Compile the matching loop once for that pair.
+async fn match_with(
+    settings: &FulfilmentSettings,
+    source: &impl MusicSource,
+    mirror: &impl Mirror,
+    job: Job,
+    now: i64,
+) -> Result<Job, StoreError> {
+    let Some(hints) = mirror.target_hints(&job.target).await? else {
         return Ok(fail(job, "target_not_in_mirror", now));
     };
     let (mut candidates, mut reasons): (Vec<Candidate>, Vec<String>) = (vec![], vec![]);
     let release_target = job.target.kind == TargetKind::Release;
     let tracklist = match hints.isrcs.is_empty() {
-        true => d.mirror().tracklist_without_isrcs(&job.target).await?,
+        true => mirror.tracklist_without_isrcs(&job.target).await?,
         false => None,
     };
     let by_tracks = tracklist.is_some();
     let mut walked: Vec<SourceTrack> = Vec::new();
     'search: for query in queries(&hints) {
-        let found = match d.source().search(&query).await {
+        let found = match source.search(&query).await {
             Ok(found) => found,
             Err(e) => return Ok(source_failure(settings, job, e, now)),
         };
-        let album_requested = job.target.kind == TargetKind::Release
-            || (settings.fetch_full_album && job.origin == Origin::Human);
         let mut seen = candidates.clone();
         let mut found = found;
         found.sort_by_key(|track| likeness(&hints, release_target, track));
@@ -194,52 +205,55 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         let mut outcomes = stream::iter(&reachable)
             .map(|track| async move {
                 let by_barcode = match track.upc.is_some() && !by_tracks {
-                    true => d.mirror().barcode_at(target, track).await?,
+                    true => mirror.barcode_at(target, track).await?,
                     false => None,
                 };
+                let barcoded = by_barcode.is_some();
                 let album = match by_barcode {
                     Some(album) => Some(album),
-                    None if by_tracks || !album_requested || track.album_source_id.is_none() => {
-                        None
-                    }
-                    None if d.mirror().other_edition(target, track).await? => None,
-                    None => d.mirror().album_at(target, track).await?,
+                    None if by_tracks || track.album_source_id.is_none() => None,
+                    None if mirror.other_edition(target, track).await? => None,
+                    None => mirror.album_at(target, track).await?,
                 };
                 let outcome = match album {
                     Some(outcome) => outcome,
-                    None => d.mirror().match_track(track).await?,
+                    None => mirror.match_track(track).await?,
                 };
                 let carries = confirmed(target, &Candidate::from(track), &outcome).is_none()
                     && shared_isrc(&outcome)
-                    && d.mirror().target_carries(target, track).await?;
-                Ok::<_, StoreError>((outcome, carries))
+                    && mirror.target_carries(target, track).await?;
+                Ok::<_, StoreError>((outcome, carries, barcoded))
             })
             .buffered(MIRROR_AHEAD);
         for track in &reachable {
             let Some(verdict) = outcomes.next().await else {
                 break;
             };
-            let (outcome, carries) = verdict?;
+            let (outcome, carries, by_barcode) = verdict?;
             let candidate = Candidate::from(track);
-            let mut chosen = confirmed(&job.target, &candidate, &outcome);
+            let mut chosen = confirmed(&job.target, &candidate, &outcome).map(|chosen| Chosen {
+                by_barcode,
+                ..chosen
+            });
             if carries {
                 chosen = Some(Chosen {
                     candidate: candidate.clone(),
                     release_mbid: None,
                     recording_mbid: Some(job.target.mbid.clone()),
+                    by_barcode: false,
                 });
             }
             let albumless = chosen.is_some();
-            if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {
+            if let Some(state) = chosen.and_then(fetch_state) {
                 return Ok(transition(job, state, now, now));
             }
             match outcome {
+                _ if albumless => reasons.push("no_source_album".into()),
                 MatchOutcome::NeedsReview { reasons: r }
                     if !unrelated(&hints, release_target, track) =>
                 {
                     reasons.extend(r.iter().map(|r| r.as_str().to_owned()))
                 }
-                _ if albumless => reasons.push("no_source_album".into()),
                 _ => reasons.push("matched_other_mbid".into()),
             }
             candidates.push(candidate);
@@ -250,11 +264,11 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         }
     }
     if let Some(release) = &tracklist {
-        match by_tracklist(d, &job.target, release, &walked).await {
+        match by_tracklist(source, mirror, &job.target, release, &walked).await {
             Err(TracklistError::Source(e)) => return Ok(source_failure(settings, job, e, now)),
             Err(TracklistError::Store(e)) => return Err(e),
             Ok(Tracklist::Confirmed(chosen)) => {
-                if let Some(state) = fetch_state(settings, &job, *chosen) {
+                if let Some(state) = fetch_state(*chosen) {
                     return Ok(transition(job, state, now, now));
                 }
                 reasons.push("no_source_album".into());
@@ -304,20 +318,54 @@ fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> 
         candidate: candidate.clone(),
         release_mbid,
         recording_mbid,
+        by_barcode: false,
     })
 }
 
-pub(super) fn fetch_state(s: &FulfilmentSettings, job: &Job, chosen: Chosen) -> Option<State> {
-    let has_album = chosen.candidate.album_source_id.is_some();
-    let release = job.target.kind == TargetKind::Release;
-    let human = job.origin == Origin::Human && chosen.release_mbid.is_some();
-    let scope = match (release, has_album) {
-        (true, false) => return None,
-        (_, true) if release || (s.fetch_full_album && human) => FetchScope::Album,
-        _ => FetchScope::Track,
+/// Whether a match still stands on the mirror as it is now. Only a match the
+/// barcode decided can fall: the files' codes and positions are checked again
+/// at delivery and publication, and an owner's approval is the owner's call.
+pub(super) async fn still_matched<M: Mirror>(
+    mirror: &M,
+    target: &Target,
+    chosen: &Chosen,
+) -> Result<bool, StoreError> {
+    if !chosen.by_barcode {
+        return Ok(true);
+    }
+    let Some(track) = source_track(&chosen.candidate) else {
+        return Ok(false);
     };
-    Some(State::Fetching {
-        scope,
+    let outcome = mirror.barcode_at(target, &track).await?;
+    Ok(outcome.is_some_and(|o| confirmed(target, &chosen.candidate, &o).is_some()))
+}
+
+fn source_track(c: &Candidate) -> Option<SourceTrack> {
+    Some(SourceTrack {
+        source_id: SourceId::parse(&c.source_id).ok()?,
+        album_source_id: c
+            .album_source_id
+            .as_deref()
+            .map(SourceId::parse)
+            .transpose()
+            .ok()?,
+        isrc: c.isrc.as_deref().map(Isrc::parse).transpose().ok()?,
+        upc: c.upc.as_deref().map(Upc::parse).transpose().ok()?,
+        artist: c.artist.clone(),
+        title: c.title.clone(),
+        album: c.album.clone(),
+        disc_number: c.disc_number,
+        track_number: c.track_number,
+        duration_ms: c.duration_ms,
+    })
+}
+
+/// A request brings in the whole confirmed release; a recording
+/// match alone waits until a release confirms it.
+pub(super) fn fetch_state(chosen: Chosen) -> Option<State> {
+    let whole = chosen.release_mbid.is_some() && chosen.candidate.album_source_id.is_some();
+    whole.then_some(State::Fetching {
+        scope: FetchScope::Album,
         chosen,
         slot_reserved: false,
         source_job_id: None,

@@ -21,6 +21,7 @@ ROWS = 100_000_000
 WHOLE = ROWS * 0.01  # cpu_tuple_cost
 # Tables that stay small, so a statement may read them whole.
 SMALL = {
+    "mb_cc0_refresh_state": 1,  # a singleton
     "mb_genre": 2_000,
     "mb_label": 300_000,  # 960 pages (#3138)
     "mb_link_type": 1_000,
@@ -28,6 +29,7 @@ SMALL = {
 }
 # One id names the song, its performer, the compilation and its release group, so any uuid parameter finds something.
 # The compilation is the song's home and its oldest release. Two albums by the performer are what credits the song.
+# The mirror vouches for its titles, and more artists and albums share a name than a search reads by name (0117).
 CATALOGUE = r"""
 \set id '\'%s\''
 \set various '\'%s\''
@@ -43,6 +45,13 @@ INSERT INTO mb_release (mbid, title, artist_mbid, release_group_mbid, release_ty
 INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES (:id, :id, 'Fixture Song', 200000);
 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) SELECT mbid, :id, 1, 1 FROM mb_release;
 INSERT INTO mb_recording_credit (recording_mbid, position, artist_mbid, credited_name) VALUES (:id, 0, :id, '');
+INSERT INTO mb_recording_redirect (old_mbid, recording_mbid) VALUES (md5('old')::uuid, :id);
+INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256, titles_sequence)
+    VALUES (true, 1, 1, now(), repeat('0', 64), 1);
+INSERT INTO mb_artist (mbid, name, sort_name)
+    SELECT md5('crowd' || n)::uuid, 'Fixture Crowd', '' FROM generate_series(1, 21) n;
+INSERT INTO mb_release_group (mbid, name, artist_mbid, type)
+    SELECT md5('crowd' || n)::uuid, 'Fixture Crowd', md5('crowd' || n)::uuid, 'Album' FROM generate_series(1, 21) n;
 INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES (:id, 'USAAA2600001');
 INSERT INTO mb_release_barcode VALUES (:id, '00000000000000');
 INSERT INTO mb_release_info (release_mbid) VALUES (:id);
@@ -63,6 +72,7 @@ INSERT INTO mb_work VALUES (:id, '');
 REFRESH MATERIALIZED VIEW mb_search_artist;
 REFRESH MATERIALIZED VIEW mb_search_album;
 REFRESH MATERIALIZED VIEW mb_search_track;
+REFRESH MATERIALIZED VIEW mb_search_album_pair;
 SELECT pg_restore_relation_stats('schemaname', 'public', 'relname', relname::text, 'relpages', 1,
     'reltuples', coalesce('%s'::json ->> relname, '%s')::real)
 FROM pg_class WHERE relname LIKE 'mb\_%%' AND relkind IN ('r', 'm') AND pg_relation_size(oid) > 0;
@@ -83,7 +93,6 @@ PARTS = {
 # The type the caller sends where the text leaves it open, by file and digest.
 CASTS = {
     "mixes_store.rs:c0197e15": ("THEN $3", "THEN $3::bigint"),
-    "request_fulfilment/mirror.rs:13c7d636": ("($5 IS NOT NULL", "($5::text IS NOT NULL"),
 }
 # Search filters that read a whole view when nothing else narrows the search, by file, view and parameter. They are
 # slow today and nobody has fixed them. Each number covers one statement.
@@ -98,7 +107,6 @@ ALBUM_CREDITS = {
     "mixes_store.rs:5d0d0a78": "songs a mix starts from, which leaves Various Artists out",
     "request_fulfilment/mirror.rs:abd36f24": "what a requested song is looked up by",
     "request_fulfilment/mirror.rs:3e2ac80f": "songs a source file's ISRC may be",
-    "request_fulfilment/mirror.rs:13c7d636": "the artist tag of a requested file",
 }
 FAST = ("Give it an index to use: under an OR write `= ANY(ARRAY(SELECT ..))`, not `IN (SELECT ..)`, or add the index in "
         "a mirror migration (migrations/0100_mb_credit_and_year_indexes.sql). If the table stays small, add its size to "
@@ -160,6 +168,8 @@ def fill(sql: str, types: list[str], given: int | None, text: str) -> str:
             return "false" if kind == "boolean" else f"NULL::{kind}"
         if kind in ("smallint", "integer", "bigint", "real", "double precision"):
             return f"0::{kind}" if re.search(rf"OFFSET \${number}\b", sql) else f"50::{kind}"
+        if kind == "smallint[]":
+            return "ARRAY[1]::smallint[]"  # discs and tracks, and every song here is the first on its disc
         if re.search(rf"\${number}(::text)?::json", sql):
             return "'[]'"
         known = {"boolean": "true", "timestamp with time zone": "now()", "date": "now()::date"}
@@ -220,7 +230,9 @@ def album_credit(row):
     return SONG in values and PERFORMER not in values and ("Various Artists" in values or VARIOUS_ARTISTS in values)
 
 
-def problems(url, statements):
+def problems(
+    url: str, statements: dict[str, str],
+) -> tuple[list[tuple[str, int | None, str, str]], list[str], int]:
     """(name, parameter, what, message) for each problem in {name: sql}, the statements that did not plan, and how many
     rows credited the song to its performer."""
     typed = [*zip(statements.items(), parameter_types(url, [*statements.values()]), strict=True)]

@@ -84,7 +84,7 @@ FROM generate_series(1, 200) n;
 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
 VALUES ('00000000-0000-0000-0000-000000000007', '10000000-0000-0000-0000-000000000009', 1, 3);
 
--- An edition can print another title. No reader here shows it.
+-- Track listings show the printed title, while recording requests use the recording title.
 UPDATE mb_track SET title = 'Track (radio edit)' WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
 
 INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES
@@ -92,6 +92,12 @@ INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES
     ('ffff0000-0000-0000-0000-000000000005', 'USABC2400001'),
     ('10000000-0000-0000-0000-000000000001', 'USABC2400002'),
     ('10000000-0000-0000-0000-000000000003', 'GBXYZ9900003');
+
+UPDATE mb_cc0_refresh_state SET titles_sequence = sequence;
+UPDATE mb_release SET disambiguation = 'First pressing'
+WHERE mbid = '00000000-0000-0000-0000-000000000001';
+UPDATE mb_track SET title = 'Printed version'
+WHERE release_mbid = '00000000-0000-0000-0000-000000000002' AND medium_no = 2 AND track_no = 1;
 
 -- Stands in for the API's mirror login, which cannot open mb_pruned before activation.
 CREATE ROLE compact_reader;
