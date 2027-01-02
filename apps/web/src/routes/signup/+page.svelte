@@ -199,7 +199,7 @@
 			);
 			if (attempt.signal.aborted) return;
 			privateListening = result.private_listening === true;
-			const purge = invalidateLibraryCache();
+			const purge = invalidateLibraryCache('signin');
 			status = 'created';
 			stashSignedInEmail(email.trim());
 			await purge;

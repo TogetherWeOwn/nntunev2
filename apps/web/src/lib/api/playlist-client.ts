@@ -1,10 +1,14 @@
 import { SESSION_BINDING_HEADER } from '../auth-fence.js';
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
+import type { ListenerOwner } from '../listener/ownership.js';
 import { ApiClient, ApiError, isNonEmptyString } from './client.js';
 
 export interface PlaylistFolder { id: string; name: string }
 export interface PlaylistSummary {
 	id: string; name: string; description: string; is_public: boolean; folder_id: string | null;
 	track_count: number; cover_url: string | null; updated_at: number;
+	/** Grows with every change of the cover, also a removal. An API from before it does not say. */
+	cover_version?: number;
 	/** The slot of the Daylist this playlist was saved from. */
 	daylist?: string;
 	/** Set only in this browser: what to say in place of Private or Public while that is not certain. */
@@ -33,6 +37,7 @@ function toPlaylist(value: unknown): PlaylistSummary | null {
 		folder_id: isNonEmptyString(row.folder_id) ? row.folder_id : null,
 		track_count: typeof row.track_count === 'number' ? row.track_count : 0,
 		cover_url: isNonEmptyString(row.cover_url) && (/^\/(?!\/)/.test(row.cover_url) || row.cover_url.startsWith('https://')) ? row.cover_url : null,
+		cover_version: typeof row.cover_version === 'number' ? row.cover_version : undefined,
 		updated_at: typeof row.updated_at === 'number' ? row.updated_at : 0,
 		daylist: isNonEmptyString(row.daylist) ? row.daylist : undefined
 	};
@@ -42,6 +47,11 @@ function toPlaylistDetail(value: unknown, status: number): PlaylistDetail {
 	const head = toPlaylist(value), mbids = record(value)?.track_mbids;
 	if (!head || !Array.isArray(mbids) || !mbids.every(text)) throw invalidPlaylists(status);
 	return { ...head, track_mbids: mbids };
+}
+
+async function orderHash(mbids: readonly string[]): Promise<string> {
+	const sum = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(mbids.join().toLowerCase()));
+	return Array.from(new Uint8Array(sum), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 const PLAYLISTS = '/v1/me/playlists';
@@ -106,12 +116,25 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { track_mbids });
 	}
 
+	async enhancePlaylistTracks(id: string, track_mbids: readonly string[], request_key: string): Promise<PlaylistDetail & { added_mbids: string[] }> {
+		const body = await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { track_mbids, request_key });
+		const added = record(body)?.added_mbids;
+		if (!Array.isArray(added) || !added.every(text)) throw invalidPlaylists(200);
+		return { ...toPlaylistDetail(body, 200), added_mbids: added };
+	}
+
+	async undoPlaylistEnhance(id: string, request_key: string): Promise<PlaylistDetail> {
+		return toPlaylistDetail(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'DELETE', { request_key }), 200);
+	}
+
 	async removePlaylistTrack(id: string, mbid: string): Promise<void> {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/${encodeURIComponent(mbid)}`, 'DELETE');
 	}
 
-	async reorderPlaylistTracks(id: string, track_mbids: readonly string[]): Promise<void> {
-		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order`, 'PUT', { track_mbids });
+	/** `from` is the order that this one changes. The server refuses with 409 if another device has saved a different one since. It goes in the query for the same reason as `daylist`. */
+	async reorderPlaylistTracks(id: string, track_mbids: readonly string[], from?: readonly string[]): Promise<void> {
+		const query = from ? `?${new URLSearchParams({ from: await orderHash(from) })}` : '';
+		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order${query}`, 'PUT', { track_mbids });
 	}
 
 	async writePlaylistCover(id: string, cover: Blob | null): Promise<void> {
@@ -151,3 +174,13 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { session_binding: signIn, playlists });
 	}
 }
+
+const PLAYLIST_CLIENT_KEY = Symbol('nntune.listener.playlistClient');
+
+export const playlistClient = (owner: ListenerOwner): PlaylistClient =>
+	owner.store(PLAYLIST_CLIENT_KEY, (scope) =>
+		new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: scope.session } })
+	);
+
+export const pendingPlaylistClient = (options: ConstructorParameters<typeof PlaylistClient>[0]) =>
+	new PlaylistClient(options);

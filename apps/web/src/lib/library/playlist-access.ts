@@ -8,13 +8,12 @@ export type PlaylistAccess = readonly [said: boolean, ...sent: SentAccess[]];
 /** A change of visibility: a name of its own, so that another one's answer does not end it, and what it asked for. */
 export type SentAccess = readonly [name: string, is_public: boolean];
 
-/**
- * A change without an answer. It can land for as long as the sign-in that sent it lasts, whoever uses this browser by then, so it stays until the server says that this is over.
- * `about` is a hash of the playlist's id and `by` the mark of the sign-in, so only who has the playlist can tell. Each has its own name, so two tabs cannot undo each other.
+/** A change without an answer. It can land while the sign-in that sent it lasts, whoever uses this browser by then.
+ * `about` is a hash of the playlist's id and `by` the mark of the sign-in.
+ * Each has its own key, so two tabs that add one at the same moment do not overwrite each other's.
  */
 type Change = { key: string; about: string; said: boolean; is_public: boolean; by: string };
 
-/** Playlist ids are random and much longer than this, so nobody can find one from it. */
 export const about = (id: string) => ([...id].reduce((hash, letter) => Math.imul(hash ^ letter.charCodeAt(0), 16777619), 2166136261) >>> 0).toString(36);
 
 function changes(): Change[] {

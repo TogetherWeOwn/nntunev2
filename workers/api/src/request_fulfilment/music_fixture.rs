@@ -1,11 +1,11 @@
 use serde::Deserialize;
 
 const MAX_WINDOW_SECS: u64 = 1800;
-const TONE_A: (usize, &str) = (
+pub(super) const TONE_A: (usize, &str) = (
     177_175,
     "c935d3368a1f2f22ca87b8ccfa6b9facae070e6e07be1e16abff513835a5f259",
 );
-const TONE_B: (usize, &str) = (
+pub(super) const TONE_B: (usize, &str) = (
     176_198,
     "282e10c51971566914e576c6f562ab02226186bad3a591174ec1d4f35f732f37",
 );
@@ -100,7 +100,7 @@ impl Plan {
         use crate::handlers::{invalid_request, not_found, unavailable};
         use crate::request_fulfilment::{
             runtime_ingest::{ProgrammaticSink, Tags},
-            VerifiedFile,
+            stored_import, VerifiedFile,
         };
         use sha2::{Digest, Sha256};
 
@@ -134,18 +134,24 @@ impl Plan {
             artist: track.artist.clone(),
             album: track.album.clone(),
         };
-        let verified = VerifiedFile {
+        let received = VerifiedFile {
             bytes: body.len() as u64,
             sha256: digest,
         };
-        sink.ingest(
-            &ticket,
-            &tags,
-            &verified,
-            futures_util::stream::iter([Ok(body)]),
-        )
-        .await
-        .map_err(|_| unavailable())
+        let chunks = || futures_util::stream::iter([Ok(body.clone())]);
+        let import = stored_import::import(chunks(), &received).await;
+        let import = import.map_err(|_| invalid_request())?;
+        let stored = stored_import::stored_digest(chunks(), &import.storage).await;
+        let imported = stored_import::Imported {
+            received,
+            stored: stored.map_err(|_| invalid_request())?,
+            import,
+            proof: None,
+        };
+        sink.ingest(&ticket, &tags, &imported, async || Ok(chunks()))
+            .await
+            .map(drop)
+            .map_err(|_| unavailable())
     }
 }
 

@@ -4,7 +4,8 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
 import { AUTH_GENERATION_KEY, AUTH_LOCK } from '../../src/lib/auth-fence.js';
 import { daylist, emptyDaylist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
-import { installPlaylistMocks } from '../fixtures/playlist-mocks.js';
+import { installPlaylistMocks, PlaylistApi } from '../fixtures/playlist-mocks.js';
+import { hideNoSongs } from '../helpers/hidden-list.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
 const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
@@ -30,13 +31,23 @@ const test = base.extend<object, { origin: string }>({
 
 const failure = (status: number) => ({ status, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'x', message: 'x', retryable: false } });
 
-async function open(page: Page, origin: string, reply?: object | number) {
+async function open(page: Page, origin: string, reply?: object | number, api = new PlaylistApi()) {
 	await installCatalogueMocks(page);
-	const api = await installPlaylistMocks(page);
+	await installPlaylistMocks(page, api);
+	await hideNoSongs(page);
 	if (typeof reply === 'number') await page.route('**/v1/me/daylist**', (route) => route.fulfill(failure(reply)));
 	else if (reply) await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: reply }));
 	await page.goto(origin);
 	return api;
+}
+
+/** The Daylist with a playlist that a song menu can list. The page asks for the playlists once, as it opens, and a menu lists those that had arrived by then. */
+async function openWithMix(page: Page, origin: string) {
+	await open(page, origin, undefined, new PlaylistApi({ playlists: [{ id: 'mix', name: 'Mix' }] }));
+	const song = page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first();
+	await expect(song).toBeVisible();
+	await page.evaluate(() => (window as unknown as { __playlists: () => Promise<void> }).__playlists());
+	return song;
 }
 
 const settle = (page: Page) => page.evaluate(async () => {
@@ -219,13 +230,7 @@ for (const [label, inside] of [['Go to song radio'], ['Add to playlist', 'New pl
 	test(`${label} in a song menu left open since before a sign-in in another tab does nothing`, async ({ page, origin }) => {
 		await page.addInitScript(() => addEventListener('storage', (event) => event.stopImmediatePropagation(), true));
 		await page.route('**/v1/me/taste-exclusions', (route) => route.fulfill({ json: { items: [] } }));
-		const api = await open(page, origin);
-		api.playlists.set('mix', { id: 'mix', name: 'Mix', description: '', is_public: false, folder_id: null, track_mbids: [], cover: false, version: 0, updated_at: 1 });
-		const song = page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first();
-		// The first menu asks for the playlists that the second one lists.
-		await song.click({ button: 'right' });
-		await expect.poll(() => api.calls).toContain('GET /v1/me/playlists');
-		await page.keyboard.press('Escape');
+		const song = await openWithMix(page, origin);
 		await song.click({ button: 'right' });
 		await page.getByRole('menuitem', { name: label }).hover();
 		if (inside) await page.getByRole('menuitem', { name: label }).click();
@@ -244,8 +249,8 @@ for (const [label, inside] of [['Go to song radio'], ['Add to playlist', 'New pl
 
 for (const action of ['Save as playlist', 'Add to new playlist', 'Mix'] as const) {
 	test(`a sign-in in another tab waits for ${action === 'Mix' ? 'Add to playlist' : action} to be answered`, async ({ page, origin }) => {
-		const api = await open(page, origin);
-		if (action === 'Mix') api.playlists.set('mix', { id: 'mix', name: 'Mix', description: '', is_public: false, folder_id: null, track_mbids: [], cover: false, version: 0, updated_at: 1 });
+		if (action === 'Mix') await openWithMix(page, origin);
+		else await open(page, origin);
 		let answer!: () => void;
 		const held = new Promise<void>((resolve) => (answer = resolve));
 		await page.route(/\/v1\/me\/playlists(\/\w+\/tracks|\?daylist=.+)?$/, async (route) => {
@@ -257,13 +262,7 @@ for (const action of ['Save as playlist', 'Add to new playlist', 'Mix'] as const
 		else {
 			const song = page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem').first();
 			await song.click({ button: 'right' });
-			if (action === 'Mix') {
-				// The first menu asks for the playlists that the second one lists.
-				await expect.poll(() => api.calls).toContain('GET /v1/me/playlists');
-				await page.keyboard.press('Escape');
-				await song.click({ button: 'right' });
-				await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
-			}
+			if (action === 'Mix') await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
 			await page.getByRole('menuitem', { name: action }).click();
 		}
 		await sent;
@@ -404,8 +403,8 @@ for (const label of ['Play next', 'Add to queue', 'Add all to queue', 'Go to son
 		await page.evaluate(() => caches.open('nntune.auth.pending.v1.unlocked.other'));
 		if (late) await slowCaches(page, Infinity);
 		await item.click();
-		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 		await expect(page.getByRole('list', { name: 'Wednesday morning songs' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 		await expect(page.getByRole('menuitem')).toHaveCount(0);
 		await expect(playing(page)).toHaveCount(0);
 		await expect(toasts(page)).toHaveCount(0);
@@ -501,7 +500,7 @@ for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 },
 		await installCatalogueMocks(page);
 		await page.route('**/v1/me/daylist**', () => undefined);
 		await page.goto(origin);
-		await expect(page.getByRole('status')).toBeAttached();
+		await expect(page.getByRole('status').filter({ hasText: 'Loading your Daylist…' })).toBeAttached();
 		await page.screenshot({ path: `${shotDir}/daylist-loading-${name}.png` });
 		await context.close();
 	});

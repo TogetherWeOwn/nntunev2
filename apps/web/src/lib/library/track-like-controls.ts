@@ -10,6 +10,7 @@ export interface TrackLikeOwner {
 	liked: (id: string) => boolean | undefined;
 	confirm: (requestId: string, confirmedId: string, liked: boolean) => void;
 	failed: (id: string, error: unknown, taste?: boolean) => void;
+	onStale?: () => void;
 	taste?: {
 		isCurrent?: () => boolean;
 		read: (id: string) => TrackTaste | null | undefined;
@@ -53,7 +54,11 @@ export function createTrackLikeControls(
 			receipt.isCurrent() && owner.liked(id) === liked && taste?.read(id) === saved;
 		const write = async <T,>(start: () => Promise<T>, confirm: (value: T) => void, preference?: typeof taste) => {
 			const canWrite = () => stillCurrent() && (preference?.isCurrent?.() ?? true);
-			if (!canWrite() || inFlight.has(key)) return;
+			if (!canWrite()) {
+				if (!receipt.isCurrent()) owner.onStale?.();
+				return;
+			}
+			if (inFlight.has(key)) return;
 			inFlight.add(key);
 			let finish!: () => void;
 			const settled = new Promise<void>((resolve) => { finish = resolve; });

@@ -7,10 +7,9 @@ export const load: LayoutLoad = async ({ route, url }) => {
 	const id = route.id;
 	const member = !isPublicPath(id ?? url.pathname);
 	const needsPlayer = id !== null && member && !WITHOUT_PLAYER.some((base) => matchesBoundary(id, base));
-	const [sidebar, search, player] = await Promise.all([
-		member ? import('#lib/shell/LibrarySidebar.svelte') : null,
-		member ? import('#lib/search/TopBarSearch.svelte') : null,
+	const [chrome, player] = await Promise.all([
+		member ? import('#lib/shell/member-chrome.js').then((mod) => mod.loadMemberChrome()) : null,
 		needsPlayer ? import('#lib/player/AppPlayer.svelte') : null
 	]);
-	return { shellSidebar: sidebar?.default ?? null, shellSearch: search?.default ?? null, shellPlayer: player?.default ?? null };
+	return { shellSidebar: chrome?.shellSidebar ?? null, shellSearch: chrome?.shellSearch ?? null, shellPlayer: player?.default ?? null };
 };

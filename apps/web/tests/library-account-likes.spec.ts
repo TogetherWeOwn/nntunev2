@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { pageAction } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const CONTEXT = 'account-likes-fixture';
 const KEY = `nntune.library.favorites.v1.${CONTEXT}`;
@@ -127,7 +128,7 @@ for (const cause of ['refused Like', 'failed sign-out']) {
 for (const status of [401, 503]) {
 	test(`Liked Songs handles a direct ${status}`, async ({ page }) => {
 		await seedLibrary(page, [TRACK]);
-		await page.route('**/v1/me/likes', (route) => route.fulfill({ status, json: {} }), { times: 1 });
+		await routeOnce(page, '**/v1/me/likes', (route) => route.fulfill({ status, json: {} }));
 		await page.goto('/library/liked');
 		const main = page.getByRole('main');
 		await expect(main.getByRole('alert')).toContainText('Could not load your Liked Songs.');
@@ -226,6 +227,8 @@ for (const cause of ['shelf overlap', 'retirement overlap', 'shelf mismatch', 'r
 		const checking = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
 		const importing = cause.startsWith('retirement'), overlap = cause.endsWith('overlap');
 		let verifies = 0;
+		// A page that cannot load these asks the route below whose it is, and only the library's own questions are counted there.
+		await page.route(/\/v1\/me\/(hidden|settings|taste-exclusions)$/, (route) => route.fulfill({ json: { ...likes(), tracks: [], artists: [], show_unavailable: true } }));
 		await page.route('**/v1/me/likes/session', async (route) => {
 			const held = ++verifies === (importing ? 3 : 2);
 			if (held) { checking.resolve(); await finish.promise; }

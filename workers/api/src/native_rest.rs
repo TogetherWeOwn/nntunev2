@@ -332,6 +332,12 @@ pub(crate) fn catalogue_page_id(path: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// One song read, which may name the edition it was saved on.
+pub(crate) fn track_page_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1/tracks/")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
 pub(crate) fn like_track_target(path: &str) -> Option<&str> {
     path.strip_prefix("/v1/me/likes/track/")
         .filter(|target| !target.is_empty() && !target.contains('/'))
@@ -409,6 +415,8 @@ pub(crate) enum BrowserSessionRoute<'a> {
     #[cfg(not(feature = "browser-playback-worker"))]
     DeviceCommand(&'a str),
     #[cfg(not(feature = "browser-playback-worker"))]
+    DeviceHandoff(&'a str),
+    #[cfg(not(feature = "browser-playback-worker"))]
     DeviceRemove(&'a str),
     PlayIssue,
     PlayHeartbeat,
@@ -456,6 +464,8 @@ pub(crate) fn browser_route<'a>(
                 .map(PlayEnd);
             #[cfg(not(feature = "browser-playback-worker"))]
             let end = device_target(path, "/commands").map(DeviceCommand).or(end);
+            #[cfg(not(feature = "browser-playback-worker"))]
+            let end = device_target(path, "/handoff").map(DeviceHandoff).or(end);
             end
         }
         ("PUT", path) => like_track_target(path).map(LikeTrack),
