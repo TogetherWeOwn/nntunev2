@@ -22,7 +22,7 @@
 	const key = $derived(keyOf({ kind, mbid, release, place }));
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
-	let failure = $state.raw<{ key: string; message: string; reference?: string }>();
+	let failure = $state.raw<{ key: string; message: string; reference?: string; earlierRequest?: boolean }>();
 	let choice = $state.raw<{ key: string; Menu: typeof ContextMenu; menu: MenuRequest }>();
 	let button = $state<HTMLButtonElement>();
 	let abort: AbortController | undefined;
@@ -90,7 +90,7 @@
 			if (signal.aborted) return;
 			// The API keeps the member's earlier choice of edition and position until that request closes.
 			if (cause instanceof ApiError && cause.status === 409 && cause.code === 'conflict' && cause.message === 'an earlier shared request is still open')
-				return void (failure = { key: target.key, message: 'An earlier shared request is still open.' });
+				return void (failure = { key: target.key, message: 'An earlier shared request is still open.', earlierRequest: true });
 			failure = { key: target.key, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			if (abort === controller) {
@@ -113,7 +113,7 @@
 		</button>
 	{/if}
 	{#if failure?.key === key}
-		<span class="failure" role="alert">{failure.message} {#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</span>
+		<span class="failure" class:earlier-request={failure.earlierRequest} role="alert">{failure.message} {#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</span>
 	{/if}
 	{#if choice?.key === key}<choice.Menu request={choice.menu} onclose={() => (choice = undefined)} />{/if}
 </span>
