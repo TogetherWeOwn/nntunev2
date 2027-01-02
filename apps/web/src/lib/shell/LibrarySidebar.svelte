@@ -100,7 +100,8 @@
 		menu = null;
 	}
 
-	afterNavigate(({ to }) => {
+	afterNavigate(({ from, to }) => {
+		if (from && from.url.pathname !== to?.url.pathname) resetDialogs();
 		refresh();
 		if (to) noteVisit(to.url.pathname);
 	});
@@ -113,20 +114,27 @@
 		return request && 'id' in request ? `${request.kind}:${request.id}` : undefined;
 	});
 	let dismissFailure = () => {};
+	let dialogGeneration = 0;
+	function resetDialogs() {
+		dialogGeneration++;
+		playlistDialogs.close();
+		dismissFailure();
+	}
+
 	$effect(() => {
 		if (!asking) return;
 		dismissFailure();
+		const generation = dialogGeneration;
 		let host: ReturnType<typeof mount> | undefined;
-		let stale = false;
 		void import('../library/PlaylistDialogs.svelte').then(({ default: PlaylistDialogs }) => {
-			if (!stale) host = mount(PlaylistDialogs, { target: document.body });
+			if (generation === dialogGeneration) host = mount(PlaylistDialogs, { target: document.body });
 		}, () => {
-			if (stale) return;
+			if (generation !== dialogGeneration) return;
 			playlistDialogs.close();
 			dismissFailure = pushToast('We couldn’t open that. Try again, or reload the page.');
 		});
 		return () => {
-			stale = true;
+			dialogGeneration++;
 			if (host) void unmount(host);
 		};
 	});
@@ -139,7 +147,7 @@
 		window.addEventListener('storage', onStorage);
 		return () => {
 			window.removeEventListener('storage', onStorage);
-			playlistDialogs.close();
+			resetDialogs();
 		};
 	});
 </script>
