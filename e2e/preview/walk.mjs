@@ -383,10 +383,9 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   check('owner-normal-sign-in-invite-page-works', ownerInvitePage);
   if (!ownerInvitePage) throw new Error('invite page unavailable to an owner signed in normally');
 
-  // The earlier walk's shape, logged for comparison: the owner signs in, then the cookie is put back in place.
-  await probe.context().clearCookies();
-  await signIn(probe, origin, OWNER_EMAIL);
-  const ownerCookie = await session(probe);
+  // Probe whether the session cookie alone allows access in a separate browser.
+  const ownerCookie = await session(owner);
+  if (!ownerCookie) throw new Error('owner sign-in did not set a session cookie');
   await probe.context().clearCookies();
   await probe.context().addCookies([{ name: SESSION, value: ownerCookie, url: origin, secure: true }]);
   console.log(`cookie-swap probe: invite page ${(await inviteFormShown(probe, origin)) ? 'available' : 'unavailable'}`);
