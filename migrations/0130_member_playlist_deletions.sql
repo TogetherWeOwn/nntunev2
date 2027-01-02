@@ -20,6 +20,7 @@ BEGIN
     RETURN NULL;
 END
 $$;
+REVOKE ALL ON FUNCTION public.remember_playlist_deletion() FROM PUBLIC;
 
 CREATE OR REPLACE TRIGGER remember_playlist_deletion
 AFTER DELETE ON public.member_playlists
