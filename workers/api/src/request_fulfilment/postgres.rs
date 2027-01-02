@@ -103,28 +103,68 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         budget: super::fair_share::SourceBudget,
         now: i64,
     ) -> Res<u32> {
-        let sql = format!(
-            "SELECT parked.request_id, parked.target_kind, parked.target_mbid FROM fulfilment_jobs parked \
-             WHERE parked.request_id LIKE '{FOLLOW_UP}%' AND parked.origin = 'auto-popular' \
-               AND parked.state = 'failed' AND parked.job->'state'->>'reason' = ANY($3) \
-               AND parked.due_at <= $1 AND NOT EXISTS (SELECT FROM fulfilment_jobs other \
-                 WHERE other.target_kind = parked.target_kind AND other.state <> 'failed' \
-                   AND NOT (other.target_kind = 'release' AND other.state = 'playable') \
-                   AND lower(other.target_mbid) = lower(parked.target_mbid)) \
-             ORDER BY parked.due_at, parked.request_id LIMIT $2"
-        );
         let room = i64::from(self.follow_up_room(budget, now).await?);
-        let rows = {
-            let client = self.client.lock().await;
-            let params: [Param<'_>; 3] = [
-                (&now, Type::INT8),
-                (&room, Type::INT8),
-                (&&RECHECKED[..], Type::TEXT_ARRAY),
-            ];
-            db(client.query_typed(&sql, &params).await)?
-        };
+        if room == 0 {
+            return Ok(0);
+        }
+        // Try the same target lock as normal admission, only for the bounded due set.
+        // Leave busy targets due and use a fresh snapshot after acquiring the locks.
+        let sql = format!(
+            "WITH due AS MATERIALIZED ( \
+               SELECT parked.request_id, parked.target_kind, parked.target_mbid FROM fulfilment_jobs parked \
+               WHERE parked.request_id LIKE '{FOLLOW_UP}%' AND parked.origin = 'auto-popular' \
+                 AND parked.state = 'failed' AND parked.job->'state'->>'reason' = ANY($3) \
+                 AND parked.due_at <= $1 AND {TARGET_FREE} \
+               ORDER BY parked.due_at, parked.request_id LIMIT $2) \
+             SELECT request_id, target_kind, target_mbid, CASE WHEN {CANONICAL_FOLLOW_UP} THEN \
+               pg_try_advisory_xact_lock(hashtext('{TARGET_LOCK_PREFIX}' || target_kind || ':' || lower(target_mbid))) \
+             END AS locked FROM due"
+        );
+        let mut client = self.client.lock().await;
+        let tx = db(client.read_committed().await)?;
+        db(tx.set_local_statement_timeout(5_000).await)?;
+        let params: [Param<'_>; 3] = [
+            (&now, Type::INT8),
+            (&room, Type::INT8),
+            (&&RECHECKED[..], Type::TEXT_ARRAY),
+        ];
+        let rows = db(tx.query_typed(&sql, &params).await)?;
+        let (mut locked, mut legacy) = (Vec::new(), Vec::new());
+        for (row, (id, target)) in rows.iter().zip(admissions(&rows)?) {
+            match db(row.try_get("locked"))? {
+                Some(true) => locked.push(id),
+                Some(false) => {}
+                None => legacy.push(target),
+            }
+        }
+
         let mut queued = 0;
-        for (_, target) in admissions(&rows)? {
+        if !locked.is_empty() {
+            let update = format!(
+                "UPDATE fulfilment_jobs parked SET job = parked.job || jsonb_build_object( \
+                 'state', jsonb_build_object('state', 'queued'), 'attempts', 0, 'due_at', $1::bigint, \
+                 'created_at', $1::bigint, 'updated_at', $1::bigint, 'version', parked.version + 1, \
+                 'last_error', NULL::text, 'requeues', {REQUEUES}) \
+                 WHERE parked.request_id = ANY($2) AND {CANONICAL_FOLLOW_UP} \
+                   AND parked.origin = 'auto-popular' \
+                   AND parked.state = 'failed' AND parked.job->'state'->>'reason' = ANY($3) \
+                   AND parked.due_at <= $1 AND {TARGET_FREE}"
+            );
+            queued = db(u32::try_from(db(tx
+                .execute_typed(
+                    &update,
+                    &[
+                        (&now, Type::INT8),
+                        (&locked, Type::TEXT_ARRAY),
+                        (&&RECHECKED[..], Type::TEXT_ARRAY),
+                    ],
+                )
+                .await)?))?;
+        }
+        db(tx.commit().await)?;
+        drop(client);
+        // Old noncanonical jobs still follow the original admission path.
+        for target in legacy {
             queued += u32::from(self.queue_follow_up(target.kind, &target.mbid, now).await?);
         }
         Ok(queued)
@@ -602,9 +642,35 @@ async fn map_request(pg: &impl PgQuery, request_id: &str, job: &str) -> Result<b
     Ok(db(pg.execute_typed(sql, &params).await)? == 1)
 }
 
-const TARGET_LOCK_SQL: &str =
-    "SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:' || ($1::jsonb->>'kind') || ':' \
-       || lower($1::jsonb->>'mbid')))";
+macro_rules! target_lock_prefix {
+    () => {
+        "fulfilment_target:"
+    };
+}
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const TARGET_LOCK_PREFIX: &str = target_lock_prefix!();
+const TARGET_LOCK_SQL: &str = concat!(
+    "SELECT pg_advisory_xact_lock(hashtext('",
+    target_lock_prefix!(),
+    "' || ($1::jsonb->>'kind') || ':' || lower($1::jsonb->>'mbid')))"
+);
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const CANONICAL_FOLLOW_UP: &str =
+    "request_id = 'follow-up.' || target_kind || '.' || lower(target_mbid)";
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const TARGET_FREE: &str = "NOT EXISTS (SELECT FROM fulfilment_jobs other \
+    WHERE other.target_kind = parked.target_kind AND other.state <> 'failed' \
+      AND NOT (other.target_kind = 'release' AND other.state = 'playable') \
+      AND lower(other.target_mbid) = lower(parked.target_mbid))";
 
 async fn has_live_peer(pg: &impl PgQuery, target: &str, id: &str) -> Res<bool> {
     let sql = format!(

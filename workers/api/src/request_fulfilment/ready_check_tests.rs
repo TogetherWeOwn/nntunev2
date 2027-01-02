@@ -1,25 +1,30 @@
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use futures_util::FutureExt;
 use serde_json::Value;
 
 use super::fixtures::{block_on, deps, REC, REL};
 use super::matching_tests::album_on;
-use super::ready_check::{check, Deps, Reasons, Release, Request, Totals, Track};
+use super::ready_check::{
+    check, Deps, Reasons, Release, Request, Totals, Track, RECORDING_BATCH, REQUEST_BATCH,
+};
 use super::worker_tests::{complete, file, started_kinds};
 use super::{run_tick, FulfilmentJob, FulfilmentStore, State, TargetKind, POLL_SECS};
 use crate::catalogue::{Audio, Playable};
-use crate::catalogue_detail::Page;
 use crate::logging::{fields_from_json, Level};
 
 #[derive(Default)]
 struct Fake {
     reasons: Reasons,
     playable: Playable,
-    page: Option<Page>,
+    on_page: bool,
     tracks: Vec<Track>,
     jobs: RefCell<Vec<FulfilmentJob>>,
     events: RefCell<Vec<(String, Value)>>,
+    release_reads: RefCell<Vec<usize>>,
+    playable_reads: RefCell<Vec<usize>>,
+    reason_reads: RefCell<Vec<usize>>,
 }
 
 impl Fake {
@@ -39,31 +44,40 @@ impl Fake {
 }
 
 impl Deps for Fake {
-    async fn release(&self, mbid: &str) -> Result<Release, &'static str> {
-        match mbid {
-            "broken" => Err("mirror"),
-            "stalled" => std::future::pending().await,
-            REL => Ok(Release {
-                tracks: self.tracks.clone(),
-                page: self.page.clone(),
-            }),
-            _ => Ok(Release {
-                tracks: vec![Track {
-                    disc: 1,
-                    number: 1,
-                    mbid: format!("{mbid}-track"),
-                    title: "Song".into(),
-                }],
-                page: None,
-            }),
+    async fn releases(&self, mbids: &[&str]) -> Result<HashMap<String, Release>, &'static str> {
+        self.release_reads.borrow_mut().push(mbids.len());
+        let mut releases = HashMap::new();
+        for &mbid in mbids {
+            let release = match mbid {
+                "broken" => return Err("mirror"),
+                "stalled" if mbids.len() > 1 => return Err("mirror"),
+                "stalled" => std::future::pending().await,
+                REL => Release {
+                    tracks: self.tracks.clone(),
+                    on_page: self.on_page,
+                },
+                _ => Release {
+                    tracks: vec![Track {
+                        disc: 1,
+                        number: 1,
+                        mbid: format!("{mbid}-track"),
+                        title: "Song".into(),
+                    }],
+                    on_page: false,
+                },
+            };
+            releases.insert(mbid.into(), release);
         }
+        Ok(releases)
     }
 
-    async fn playable(&self, _: &[&str]) -> Result<Playable, &'static str> {
+    async fn playable(&self, recordings: &[&str], _: &[&str]) -> Result<Playable, &'static str> {
+        self.playable_reads.borrow_mut().push(recordings.len());
         Ok(self.playable.clone())
     }
 
-    async fn reasons(&self, _: TargetKind, _: &[&str]) -> Result<Reasons, &'static str> {
+    async fn reasons(&self, _: TargetKind, mbids: &[&str]) -> Result<Reasons, &'static str> {
+        self.reason_reads.borrow_mut().push(mbids.len());
         Ok(self.reasons.clone())
     }
 
@@ -129,6 +143,67 @@ fn successive_cutoffs_still_reach_every_release() {
 }
 
 #[test]
+fn a_full_hour_reads_every_request_once_in_bounded_batches() {
+    const RELEASES: usize = 1_915;
+    let ids: Vec<_> = (0..RELEASES).map(|id| format!("release-{id}")).collect();
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    let mut requests = releases(&ids);
+    // Two supporters chose different positions for the same recording.
+    for position in [(1, 1), (2, 1)] {
+        requests.push(Request {
+            id: "shared-song-request".into(),
+            kind: "recording".into(),
+            mbid: "shared-song".into(),
+            title: "Song".into(),
+            release: Some("selected-edition".into()),
+            position: Some(position),
+        });
+    }
+    let (fake, mut totals) = (Fake::default(), Totals::default());
+    block_on(check(&fake, &requests, 19, 0, &mut totals));
+    assert_eq!(totals.checked, requests.len());
+    assert_eq!(totals.skipped, 0);
+    let events = fake.event("api.ready_check.short");
+    let checked: HashSet<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "release")
+        .map(|e| e["target_mbid"].as_str().unwrap())
+        .collect();
+    assert_eq!(events.len(), requests.len());
+    assert_eq!(checked, ids.into_iter().collect());
+    let batches = RELEASES.div_ceil(REQUEST_BATCH);
+    let reads = fake.release_reads.borrow();
+    assert_eq!(reads.len(), batches);
+    assert_eq!(reads.iter().sum::<usize>(), RELEASES);
+    assert!(reads.iter().all(|&n| n <= REQUEST_BATCH));
+    assert_eq!(fake.playable_reads.borrow().len(), batches + 1);
+    assert_eq!(fake.reason_reads.borrow().len(), batches + 1);
+    assert!(3 * (batches + 1) < RELEASES / 10);
+}
+
+#[test]
+fn a_large_edition_checks_all_tracks_and_bounds_recording_queries() {
+    let tracks = (1..=1_125)
+        .map(|number| Track {
+            disc: 1,
+            number,
+            mbid: format!("song-{number}"),
+            title: "Song".into(),
+        })
+        .collect();
+    let fake = album(tracks);
+    let mut totals = Totals::default();
+    block_on(check(&fake, &releases(&[REL]), 0, 0, &mut totals));
+    assert_eq!(
+        (totals.checked, totals.tracks, totals.matched),
+        (1, 1_125, 0)
+    );
+    for reads in [&fake.playable_reads, &fake.reason_reads] {
+        assert_eq!(*reads.borrow(), [RECORDING_BATCH, RECORDING_BATCH, 101]);
+    }
+}
+
+#[test]
 fn only_a_missing_or_retryable_follow_up_is_queued_while_there_is_room() {
     let reason = |mbid: &str, reason: &str| (format!("{mbid}-track"), Some(reason.to_owned()));
     let reasons = Reasons::from([
@@ -170,23 +245,8 @@ fn album_tracks() -> Vec<Track> {
 }
 
 fn album(songs: Vec<Track>) -> Fake {
-    let tracks: Vec<_> = songs
-        .iter()
-        .map(|track| {
-            serde_json::json!({
-                "mbid": track.mbid, "title": track.title, "medium_no": track.disc,
-                "track_no": track.number, "release_mbid": REL, "available": false
-            })
-        })
-        .collect();
-    let page = serde_json::from_value(serde_json::json!({
-        "album": {"mbid": "group", "title": "Album", "art_url": "/art"},
-        "requested": REL,
-        "editions": [{"release": REL, "title": "Album", "countries": [], "tracks": tracks}]
-    }))
-    .unwrap();
     Fake {
-        page: Some(Page::Album(page)),
+        on_page: true,
         tracks: songs,
         ..Fake::default()
     }

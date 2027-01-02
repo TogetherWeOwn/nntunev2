@@ -11887,17 +11887,18 @@ pub(crate) async fn owner_playable(
     env: &Env,
     db: &impl crate::postgres::PgQuery,
     recordings: &[&str],
+    editions: &[&str],
 ) -> Result<crate::catalogue::Playable, StoreError> {
     let cohort = env_string_raw(env, "PRIVATE_LISTENING_COHORT").ok_or(StoreError)?;
     let policy = crate::private_listening::PrivateListening::parse(&cohort).ok_or(StoreError)?;
     let settings = private_browser_worker::Settings::load(env).ok_or(StoreError)?;
-    let found = crate::private_catalogue_playable::playable_tracks(
+    let found = crate::private_catalogue_playable::audit_tracks(
         db,
         &policy.owner_user_id,
         &policy,
         settings.scope(),
         recordings,
-        &[],
+        editions,
     )
     .await?;
     Ok(found.into_iter().collect())
