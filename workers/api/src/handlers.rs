@@ -14,6 +14,7 @@ use crate::auth::{
 };
 use crate::b64::{decode as b64url_decode, encode as b64url_encode};
 use crate::catalogue_detail::ArtistList;
+use crate::catalogue_search::TitleSource;
 use crate::session::{self, SessionClaims, SessionRecord};
 use crate::vault::{self, AuditEvent, ValidatedTarget};
 use crate::webauthn;
@@ -6081,9 +6082,14 @@ where
     }
     // A search for a release shows the one it asked for, whichever copy plays.
     if !parsed.filters.names_release()
-        && show_copies(ctx.store, &available, found.tracks.iter_mut())
-            .await
-            .is_err()
+        && show_copies(
+            ctx.store,
+            &available,
+            found.tracks.iter_mut(),
+            TitleSource::SearchMatch,
+        )
+        .await
+        .is_err()
     {
         return unavailable();
     }
@@ -6151,7 +6157,10 @@ where
         hit.track.explicit = crate::explicit_flag::mark(&flags, &hit.track.mbid);
     });
     let songs = found.iter_mut().map(|hit| &mut hit.track);
-    if show_copies(ctx.store, &available, songs).await.is_err() {
+    if show_copies(ctx.store, &available, songs, TitleSource::PlayingCopy)
+        .await
+        .is_err()
+    {
         return unavailable();
     }
     catalogue_response(&serde_json::json!({ "items": found }))
@@ -6438,7 +6447,10 @@ where
         match available {
             Ok(available) => {
                 let songs = found.entries.iter_mut().map(|entry| &mut entry.hit);
-                if show_copies(ctx.store, &available, songs).await.is_err() {
+                if show_copies(ctx.store, &available, songs, TitleSource::PlayingCopy)
+                    .await
+                    .is_err()
+                {
                     return unavailable();
                 }
                 charts::tracks_response(chart, found, &available, &flags)
@@ -6762,12 +6774,12 @@ pub(crate) async fn available_recordings(
         .collect())
 }
 
-/// Shows each song as the copy that plays. One that plays from another release than it was found
-/// on takes its titles from there.
+/// Show the album of the copy that plays. Title search keeps the matched song name.
 async fn show_copies<'a>(
     store: &impl Store,
     playable: &crate::catalogue::Playable,
     songs: impl Iterator<Item = &'a mut crate::catalogue_search::TrackHit>,
+    source: TitleSource,
 ) -> Result<(), StoreError> {
     let mut moved: Vec<_> = songs
         .filter_map(|song| {
@@ -6780,7 +6792,9 @@ async fn show_copies<'a>(
         .collect();
     if !wanted.is_empty() {
         let titles = store.catalogue_titles(&wanted).await?;
-        moved.iter_mut().for_each(|t| t.set_title(&titles));
+        moved
+            .iter_mut()
+            .for_each(|t| t.apply_titles(&titles, source));
     }
     Ok(())
 }
@@ -14823,7 +14837,12 @@ pub(crate) mod tests {
                 .filter_map(|w| {
                     Some((
                         w.split(' ').next()?.to_owned(),
-                        ("Picked".into(), Some(1000), Some("Album".into())),
+                        (
+                            "Picked".into(),
+                            Some(1000),
+                            Some("Album".into()),
+                            "Picked".into(),
+                        ),
                     ))
                 })
                 .collect())

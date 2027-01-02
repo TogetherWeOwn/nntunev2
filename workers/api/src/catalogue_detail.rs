@@ -150,7 +150,7 @@ const PLAYLIST_ARTISTS_SQL: &str = "SELECT r.artist_mbid::text AS mbid FROM mb_t
 const TITLES_SQL: &str = concat!(
     "SELECT split_part(w.k, ' ', 1) AS mbid, ",
     track_title!(),
-    " AS title, rec.duration_ms, \
+    " AS title, coalesce(dt.title, rec.title) AS recording_title, rec.duration_ms, \
      rel.title AS release_title FROM unnest($1::text[]) AS w(k) \
      JOIN mb_recording rec ON rec.mbid = split_part(w.k, ' ', 1)::uuid \
      LEFT JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid \
@@ -159,8 +159,8 @@ const TITLES_SQL: &str = concat!(
     display_title_join!()
 );
 
-/// Each song's title, length and release title, which is `None` for an unknown release.
-pub type Titles = HashMap<String, (String, Option<i32>, Option<String>)>;
+/// Each song's printed title, length, optional release title and recording display title.
+pub type Titles = HashMap<String, (String, Option<i32>, Option<String>, String)>;
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
@@ -716,6 +716,7 @@ pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Title
                     row.try_get("title")?,
                     row.try_get("duration_ms")?,
                     row.try_get("release_title")?,
+                    row.try_get("recording_title")?,
                 ),
             ))
         })
