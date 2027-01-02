@@ -2,11 +2,8 @@
 	import { onMount } from 'svelte';
 	import { ApiError } from '#lib/api/client.js';
 	import { AdminPlansClient, ADMIN_PLAN_ID, type AdminPlan, type AdminPlanAssignment } from '#lib/api/admin-plans-client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
+	import { listener, type ListenerOwner } from '#lib/listener/index.svelte.js';
 
-	const account = observeAccountSession(clear);
 	const unavailable = 'Plans are unavailable. Reload this page to check access again.';
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
@@ -14,7 +11,8 @@
 	const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 	const hours = (seconds: number) => (seconds / 3600).toFixed(1);
 
-	let owner: Fence | undefined;
+	let owner: ListenerOwner | undefined;
+	let activeOwner: ListenerOwner | undefined;
 	let binding: string | undefined;
 	let plans = $state.raw<AdminPlan[] | null>(null);
 	let assignments = $state.raw<AdminPlanAssignment[]>([]);
@@ -44,7 +42,7 @@
 		request?.abort();
 		request = undefined;
 		busy = notice = planError = memberError = confirming = '';
-		owner = binding = undefined;
+		owner = activeOwner = binding = undefined;
 		plans = null;
 		assignments = [];
 		error = message;
@@ -67,25 +65,27 @@
 	}
 
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
 		void load();
-		return () => { account.dispose(); unsubscribe(); clear(); };
+		return () => { offSwitch(); clear(); };
 	});
 
-	async function run<T>(fence: Fence | undefined, send: (client: AdminPlansClient, signal: AbortSignal) => Promise<T>,
-		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
-		account.prepare();
+	async function run<T>(fence: ListenerOwner | undefined, send: (client: AdminPlansClient, signal: AbortSignal) => Promise<T>,
+		apply: (result: T, fence: ListenerOwner) => void, fail: (cause: unknown) => void) {
 		const attempt = new AbortController();
 		request = attempt;
 		try {
-			const guard = fence ?? await account.capture();
-			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new AdminPlansClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
+			const guard = fence ?? await listener.acquire(attempt.signal);
+			if (guard && !attempt.signal.aborted) activeOwner = guard;
+			const sent = guard && await guard.session.run(() => attempt.signal.aborted ? undefined : {
+				result: send(new AdminPlansClient({ baseUrl: '', session: { owner: guard.session, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
 			if (attempt.signal.aborted) return;
-			const applied = publish && await guard?.run(() => {
+			const applied = publish && await guard?.session.run(() => {
 				if (!attempt.signal.aborted) publish();
 				return true;
 			});
@@ -104,7 +104,7 @@
 		await reload(owner, true);
 	}
 
-	async function reload(fence: Fence, first = false) {
+	async function reload(fence: ListenerOwner, first = false) {
 		await run(fence, (client, signal) => client.readAdminPlans(signal), (read) => {
 			plans = read.plans;
 			assignments = read.assignments;
@@ -195,7 +195,7 @@
 	}
 </script>
 
-<svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
+<svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(); } }} />
 <section aria-labelledby="owner-plans">
 	<h2 class="nt-workbench-heading" id="owner-plans" tabindex="-1" bind:this={heading}>Plans</h2>
 	{#if error}<p role="alert">{error}</p>{/if}
