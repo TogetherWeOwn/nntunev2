@@ -447,12 +447,22 @@ test('a link that the listener left before it opened does not take over on Back'
 	await page.waitForURL('**/library/tracks');
 	await finish();
 	const row = page.getByTestId('library-item').filter({ hasText: 'New Song 7' });
-	await row.getByTestId('track-more').click();
-	const add = page.getByRole('menu', { name: 'Actions for New Song 7' }).getByRole('menuitem', { name: 'Add to queue', exact: true });
+	const more = row.getByTestId('track-more');
+	await more.click();
+	const menu = page.getByRole('menu', { name: 'Actions for New Song 7' });
+	const add = menu.getByRole('menuitem', { name: 'Add to queue', exact: true });
 	await expect(add).toBeVisible();
+	const pane = page.getByRole('main');
+	const initialScroll = await pane.evaluate((main) => main.scrollTop);
 	// The late notice above the rows makes Chromium adjust the Library pane's scroll position.
 	likes.resolve();
 	await expect(page.getByText('Account likes are unavailable. Refresh the library to try again.')).toBeVisible();
+	await expect.poll(() => pane.evaluate((main) => main.scrollTop)).not.toBe(initialScroll);
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+	await expect(add).toBeVisible();
+	await pane.evaluate((main, offset) => { main.scrollTop = offset; }, initialScroll);
+	await expect(menu).toHaveCount(0);
+	await more.click();
 	await add.click();
 	await library.openQueue(page);
 	await expect(nowPlaying(page)).toContainText('New Song 7');

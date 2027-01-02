@@ -212,6 +212,11 @@
 		const anchor = invoker.getBoundingClientRect();
 		for (let node = invoker.parentElement; node; node = node.parentElement) opened.set(node, scrolled(node));
 		const scroll = (event: Event) => {
+			const current = invoker.getBoundingClientRect();
+			if (!invoker.isConnected || (current.width === 0 && current.height === 0)) {
+				close();
+				return;
+			}
 			if (event.target instanceof Node && menu.contains(event.target)) {
 				if (event.target === menu && menu.scrollTop !== menuScrollTop) {
 					menuScrollTop = menu.scrollTop;
@@ -226,7 +231,6 @@
 				if (opened.get(event.target) === position) return;
 				// Scroll anchoring can compensate for a layout shift above the
 				// invoker, with up to a pixel of rounding in its position.
-				const current = invoker.getBoundingClientRect();
 				if (Math.abs(current.left - anchor.left) < 1 && Math.abs(current.bottom - anchor.bottom) < 1) {
 					opened.set(event.target, position);
 					return;
