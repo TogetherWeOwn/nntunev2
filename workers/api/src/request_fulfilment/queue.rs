@@ -47,7 +47,10 @@ pub async fn enqueue_request<D: FulfilmentDeps>(
         updated_at: now,
         version: 0,
         last_error: None,
+        releasing: None,
+        settle: None,
         requeues: 0,
+        source_start: None,
     };
     Ok(if deps.store().insert(&job).await? {
         EnqueueOutcome::Queued

@@ -24,20 +24,22 @@
 	import { ApiError } from '#lib/api/client.js';
 	import { PlaylistClient } from '#lib/api/playlist-client.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { observeAccountSession, signInSettled, type AccountSession } from '#lib/auth-fence.js';
+	import { generation, observeAccountSession, signInSettled, type AccountSession } from '#lib/auth-fence.js';
 	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import type { PickedId } from '#lib/catalogue/ids.js';
 	import { playTracks } from '#lib/catalogue/play.js';
 	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { browserStorage, invalidateLibraryCache } from '#lib/library/cache.js';
-	import { loadCollections, type Collection } from '#lib/library/collections.js';
+	import { albumHref, loadCollections, type Collection } from '#lib/library/collections.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { loadRecentFinds, recordRecentFind, saveRecentFinds } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
+	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/storage-keys.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { focusSearchBox, searchBox, typed } from '#lib/search/live.svelte.js';
@@ -48,6 +50,7 @@
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
 		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'playlists', label: 'Playlists' }, { id: 'lyrics', label: 'Lyrics' }
 	];
+	const RECHECK_MS = 3000;
 	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10, PLAYLISTS_PREVIEW = 8, PLAYLISTS_PAGE = 25;
 
 	const player = getAppPlayer();
@@ -58,10 +61,18 @@
 	let browse = $state.raw<{ albums: Collection[]; artists: Collection[] } | 'error'>();
 
 	let reread = false, signedOutHere = false;
+	/** Words that come in this generation make the page ask nobody: it opened in it, or the server has refused in it. */
+	let settledIn: string | null;
+	/** The server's refusal then was a 403: someone is signed in, without a library. Later words of the same generation change nothing about that. */
+	let signedInWithoutLibrary = false;
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
 		onAccessRefused: (status) => {
+			if (status) {
+				settledIn = generation();
+				signedInWithoutLibrary = status === 403;
+			}
 			// After a purge the player admits only the signed-in listener's songs, so an earlier listener's leftover library must not stop them.
 			const ownSongs = player.needsAdmission && player.sessionOwner?.isCurrent();
 			if (status || !ownSongs) player.purgeAtAuthBoundary();
@@ -70,7 +81,7 @@
 			reread ||= !status;
 		},
 		onStateChange: (state, update) => {
-			requiresSignIn = state.requiresSignIn;
+			requiresSignIn = state.requiresSignIn && !(signedInWithoutLibrary && settledIn === generation());
 			if (update.authBoundary) {
 				session = null;
 				recents = [];
@@ -84,10 +95,33 @@
 	});
 	onMount(() => mountLibraryRefresher(refresher));
 	onMount(() => subscribeLocalAuthTransition(() => { signedOutHere = true; }));
+	onMount(() => {
+		const mounted = new AbortController();
+		settledIn = generation();
+		let again: ReturnType<typeof setTimeout> | undefined;
+		const unknown = () => requiresSignIn && !signedOutHere && settledIn !== generation();
+		async function ask() {
+			clearTimeout(again);
+			await read(mounted.signal, async () => { if (unknown()) await refresher.refresh(); }).catch(() => {});
+			if (unknown() && !mounted.signal.aborted) again = setTimeout(ask, RECHECK_MS);
+		}
+		// Several words tell of one change elsewhere, and each can come after this page has asked for the new listener. It takes that answer away, so the page asks until it knows.
+		// A refusal sends such words to the other tabs, so once the server has refused, only the next change counts.
+		addEventListener('storage', ({ key }) => {
+			if (key !== LIBRARY_AUTH_TRANSITION_KEY || settledIn === generation()) return;
+			signedOutHere = false;
+			void ask();
+		}, { signal: mounted.signal });
+		mounted.signal.addEventListener('abort', () => clearTimeout(again));
+		return () => mounted.abort();
+	});
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
 	const query = $derived(applied.trim().slice(0, QUERY_MAX));
+	// Count NFC for the hint, but preserve the exact spelling for playlist matches.
+	// Also respect the API's raw scalar minimum when NFC expands a single code point.
+	const searchable = $derived([...query].length >= QUERY_MIN && [...query.normalize('NFC')].length >= QUERY_MIN);
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
 	const TAGS = ['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new'];
@@ -114,13 +148,22 @@
 		return signal.aborted ? undefined : value;
 	}
 
+	/** Another tab changed the account, and this page has just heard who is signed in now. */
+	function switched() {
+		if (requiresSignIn && !signedOutHere) void refresher.refresh();
+	}
+
 	$effect(() => {
 		const [q, active] = [query, tab];
 		void attempt;
 		void catalogueVisibility.version;
-		if (q.length < QUERY_MIN) return void (phase = 'idle');
 		const controller = new AbortController();
 		const { signal } = controller;
+		if (!searchable) {
+			phase = 'idle';
+			if (attempt) read(signal, async () => switched()).catch(() => {});
+			return () => controller.abort();
+		}
 		phase = 'loading';
 		reference = undefined;
 		const lyricsTab = active.id === 'lyrics', playlistsTab = active.id === 'playlists', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
@@ -141,11 +184,15 @@
 			return { found, session: owner };
 		}).then((loaded) => {
 			if (signal.aborted) return;
-			if (!loaded) return void (phase = 'sign-in');
+			if (!loaded) {
+				// Only this browser was asked so far. Its storage can come back, and then the search runs.
+				phase = 'error';
+				const recheck = setInterval(() => void account.capture().then((owner) => { if (owner && !signal.aborted) attempt++; }), RECHECK_MS);
+				return signal.addEventListener('abort', () => clearInterval(recheck), { once: true });
+			}
 			shown = { tab: active.id, q, session: loaded.session, ...loaded.found };
 			phase = 'idle';
-			// Another tab changed the account, and this search answered for the new listener.
-			if (requiresSignIn && !signedOutHere) void refresher.refresh();
+			switched();
 		}, (cause: unknown) => {
 			if (signal.aborted) return;
 			phase = cause instanceof ApiError && cause.status === 401 ? 'sign-in' : 'error';
@@ -169,7 +216,7 @@
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
-		query.length === 0 ? '' : query.length < QUERY_MIN ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		query === '' ? '' : !searchable ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
 	);
 	function keepRecent() {
@@ -182,7 +229,7 @@
 		if (shown?.session.isCurrent()) void run(shown.session);
 		else attempt++;
 	}
-	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined) => act((session) => playTracks(player, tracks, chosen, undefined, session));
+	const play = (tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, picked: PickedId) => act((session) => playTracks(player, tracks, chosen, picked, session));
 	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 
@@ -214,10 +261,10 @@
 		<p>Sign in to search the catalogue. <a href="/login">Sign in</a></p>
 	{:else if phase === 'error'}
 		<div role="alert" class="notice">
-			<p>Search isn’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p>Search isn’t available right now. {#if reference}<ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
-	{:else if view && query.length >= QUERY_MIN}
+	{:else if view && searchable}
 		<div class="results" aria-busy={phase === 'loading'} onclickcapture={(event) => { if ((event.target as Element).closest('a, button')) keepRecent(); }}>
 			{#if total}
 				<SearchResultsView results={view} {lyrics} {playlists} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} onradio={(row) => act((session) => songRadio(player, session)(row))} />
@@ -234,7 +281,7 @@
 				</div>
 			{/if}
 		</div>
-	{:else if query && query.length < QUERY_MIN}
+	{:else if query && !searchable}
 		<p class="notice">Keep typing: search needs at least {QUERY_MIN} characters.</p>
 	{:else if query}
 		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
@@ -263,7 +310,7 @@
 				<Shelf title="Albums in your library" href="/library">
 					{#each browse.albums.slice(0, 12) as album (album.id)}
 						<MediaCard title={album.title} lines={[album.creator]} art={artAt(album.artPath, 250)} color={album.color}
-							href={`/library?${new URLSearchParams({ album: album.title })}`} />
+							href={albumHref(album)} />
 					{/each}
 				</Shelf>
 			{/if}

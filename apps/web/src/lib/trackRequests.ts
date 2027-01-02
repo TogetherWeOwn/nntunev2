@@ -1,6 +1,6 @@
-import type {
-	CreatedTrackRequest, RequestFulfilment, RequestProgress, TrackRequest, TrackRequestQuota, TrackRequestRelease, TrackRequestState,
-	TrackRequestStatus
+import {
+	editionTitle, type CreatedTrackRequest, type RequestFulfilment, type RequestProgress, type TrackRequest, type TrackRequestQuota,
+	type TrackRequestRelease, type TrackRequestState, type TrackRequestStatus, type WantedChoice
 } from './api/client.js';
 import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
 import { artUrl } from './library/art.js';
@@ -67,6 +67,7 @@ export const TRACK_REQUEST_PROGRESS_LABELS: Record<RequestProgress, string> = {
 	queued: 'Queued',
 	fetching: 'Fetching',
 	ready: 'Ready to play',
+	incomplete: 'Some songs missing',
 	not_found: 'Couldn’t find this one'
 };
 
@@ -82,18 +83,35 @@ export const TRACK_REQUEST_FULFILMENT_LABELS: Record<RequestFulfilment['state'],
 	failed: 'Failed', playable: 'Available'
 };
 
+export const placeLabel = (place: WantedChoice['place']) =>
+	place ? `disc ${place.medium_no} track ${place.track_no}` : 'any position (none recorded)';
+
+/** The owner's one way on once a download was sent for and never confirmed. */
+export const uploadInstead = (what: string) => `its download couldn’t be confirmed and won’t be tried again, so upload ${what}`;
+
+/** A choice as the owner reads it: which edition, where on it, and whether anything is left to upload. */
+export function wantedLabel({ release_mbid, place, published, start_unconfirmed, edition }: WantedChoice): string {
+	const parts = !release_mbid ? ['Any edition (none chosen)']
+		: [edition ? [editionTitle(edition.title, edition.disambiguation), edition.year].filter(Boolean).join(', ')
+			: `Edition ${release_mbid} (name unavailable)`, placeLabel(place)];
+	const next = published ? ['already published']
+		: start_unconfirmed ? [uploadInstead(release_mbid ? 'this edition' : 'any album with this song')] : [];
+	return [...parts, ...next].join(' · ');
+}
+
 export type RequestTone = 'queued' | 'progress' | 'available' | 'declined' | 'failed';
 
 const FULFILMENT_TONES: Record<RequestFulfilment['state'], RequestTone> = {
 	queued: 'queued', matching: 'progress', needs_review: 'progress', fetching: 'progress', pulling: 'progress',
 	ingesting: 'progress', failed: 'failed', playable: 'available'
 };
-const PROGRESS_TONES: Record<RequestProgress, RequestTone> = { queued: 'queued', fetching: 'progress', ready: 'available', not_found: 'failed' };
+const PROGRESS_TONES: Record<RequestProgress, RequestTone> = { queued: 'queued', fetching: 'progress', ready: 'available', incomplete: 'queued', not_found: 'failed' };
 const STATUS_TONES: Record<TrackRequestStatus, RequestTone> = { open: 'queued', fulfilled: 'available', declined: 'declined' };
 
-export function requestChip(row: Pick<TrackRequest, 'fulfilment' | 'progress' | 'status'>): { label: string; tone: RequestTone } {
+export function requestChip(row: Pick<TrackRequest, 'fulfilment' | 'playable' | 'progress' | 'status'>): { label: string; tone: RequestTone } {
 	if (row.fulfilment?.state === 'failed' && row.fulfilment.reason === 'not_on_source') return { label: 'Not available yet', tone: 'queued' };
 	if (row.fulfilment) return { label: TRACK_REQUEST_FULFILMENT_LABELS[row.fulfilment.state], tone: FULFILMENT_TONES[row.fulfilment.state] };
+	if (row.progress === 'incomplete' && !row.playable) return { label: 'Not available yet', tone: 'queued' };
 	if (row.progress) return { label: TRACK_REQUEST_PROGRESS_LABELS[row.progress], tone: PROGRESS_TONES[row.progress] };
 	return { label: TRACK_REQUEST_STATUS_LABELS[row.status], tone: STATUS_TONES[row.status] };
 }
@@ -101,8 +119,9 @@ export function requestChip(row: Pick<TrackRequest, 'fulfilment' | 'progress' | 
 export const requestArt = (kind: 'release' | 'recording', mbid: string) =>
 	kind === 'release' ? artUrl('release', mbid, 250) : null;
 
-export const requestLibraryHref = (row: Pick<TrackRequest, 'kind' | 'title' | 'fulfilment' | 'progress' | 'status'>) =>
-	row.kind === 'release' && requestChip(row).tone === 'available' ? `/library?${new URLSearchParams({ album: row.title })}` : null;
+/** The album page shows the requested release, or the edition that plays most when that one has no track list. */
+export const requestAlbumHref = (row: Pick<TrackRequest, 'kind' | 'mbid' | 'fulfilment' | 'playable' | 'progress' | 'status'>) =>
+	row.kind === 'release' && (row.playable || requestChip(row).tone === 'available') ? `/album/${row.mbid}` : null;
 
 export function formatTrackDuration(ms: number | null): string {
 	if (ms === null || !Number.isFinite(ms) || ms < 0) return '';

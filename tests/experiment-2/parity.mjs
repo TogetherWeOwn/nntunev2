@@ -22,7 +22,8 @@ for (const spec of TRACKS) {
 const next = random(7);
 const server = new Server({ file: Buffer.alloc(1), durationMs: 1 }, 'play-1');
 let now = 0;
-const steps = Array.from({ length: 500 }, () => [(now += Math.floor(next() * 9000)), 1 + Math.floor(next() * 11_000)]);
+const steps = Array.from({ length: 500 }, () => [(now += Math.floor(next() * 4000)), 1 + Math.floor(next() * 11_000)]);
+steps.push([now - 1000, 60_001], [now, 60_001], [now + 60_000, 60_001]);
 ask.push(`clock ${steps.map((step) => step.join(':')).join(' ')}`);
 mine.push(steps.map(([at, cost]) => server.admit(at, cost)).join(' '));
 

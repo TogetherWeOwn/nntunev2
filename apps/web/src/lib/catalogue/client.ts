@@ -10,7 +10,7 @@ export type CatalogueAlbum = {
 	mbid: string; title: string; type: string | null; year: number | null;
 	artist_mbid: string | null; artist: string | null; release_mbid: string | null;
 	art_url: string | null;
-	track_count?: number; reissue?: true; original?: true;
+	track_count?: number; reissue?: true; original?: true; hasSeparateEdition?: true;
 };
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
@@ -98,10 +98,12 @@ export function track(row: Json): CatalogueTrack | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title || typeof row.available !== 'boolean') return null;
 	const release_mbid = id(row.release_mbid), track_id = id(row.track_id), plays = count(row.plays);
+	// Search names a song's place on its edition as one `position` pair.
+	const [medium_no, track_no] = Array.isArray(row.position) ? row.position : [row.medium_no, row.track_no];
 	const artists = credits(row.artists), artist_credit = text(row.artist_credit);
 	return {
 		mbid, title, artist: text(row.artist), artist_mbid: id(row.artist_mbid), release_mbid, release: text(row.release),
-		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
+		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(medium_no), track_no: count(track_no),
 		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
 		...(artists.length && { artists }), ...(artist_credit && { artist_credit }),
 		...(plays !== null && { plays }), ...(track_id && { track_id }), ...(row.other_version === true && { other_version: true as const }), ...(row.explicit === true && { explicit: true as const })
@@ -119,14 +121,21 @@ export function parseArtist(value: unknown): ArtistDetail {
 	const body = obj(value) ?? {};
 	const head = artist(obj(body.artist) ?? {});
 	if (!head) throw new Error('Invalid artist');
-	return { artist: head, albums: rows(body.albums, album), top_tracks: rows(body.top_tracks, track) };
+	// The API limits the shared cards and adds every one this member can play.
+	const albums = rows(body.albums, album, Infinity);
+	// A group link can open the most playable edition, even when it already has its own card.
+	const editions = new Set(albums.filter(a => !a.original && a.release_mbid).map(a => a.mbid));
+	for (const a of albums) if (a.original && editions.has(a.mbid)) a.hasSeparateEdition = true;
+	return { artist: head, albums, top_tracks: rows(body.top_tracks, track) };
 }
 
 export function parseAlbum(value: unknown): AlbumDetail {
 	const body = obj(value) ?? {};
 	const head = album(obj(body.album) ?? {});
 	if (!head) throw new Error('Invalid album');
-	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
+	// Read the full edition returned by the album API so later positions remain playable.
+	const tracks = rows(body.tracks, (row) => track({ ...row, release_mbid: row.release_mbid ?? head.release_mbid }), Infinity)
+		.map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks, versions: rows(body.versions, version) };
 }
 
@@ -159,7 +168,8 @@ export async function searchCatalogue(client: Reader, q: string, type: 'artist' 
 const TAG = /(?:^|\s)(?:(?:artist|album|track|genre|label):(?:"[^"]*"|\S+)|year:\d{4}(?:-\d{4})?|tag:new)(?=\s|$)/gi;
 const LYRICS_WORDS = 3;
 const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
-export const lyricsSearchable = (q: string) => lyricsText(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).length >= LYRICS_WORDS;
+/** Counts words as the API does or fewer: it answers a query it counts under three words in with an error. */
+export const lyricsSearchable = (q: string) => (lyricsText(q).match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu)?.length ?? 0) >= LYRICS_WORDS;
 
 export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<ListedTrack[]> {
 	const query = new URLSearchParams({ q: lyricsText(q), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
@@ -177,18 +187,39 @@ export async function readArtist(client: Reader, mbid: string, signal: AbortSign
 }
 
 export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
-	if (!id(mbid)) throw new TypeError('Invalid album MBID');
-	const detail = parseAlbum(await client.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
+	const releaseId = id(mbid);
+	if (!releaseId) throw new TypeError('Invalid album MBID');
+	const body = await client.get(`/v1/release-groups/${releaseId}${playableOnly ? '?playable=1' : ''}`, undefined, signal)
+		.catch(async (cause: unknown) => {
+			if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
+			// A release without a catalogue group still has its own track list.
+			const detail = obj(await client.get(`/v1/releases/${releaseId}`, undefined, signal));
+			const release = obj(detail?.release);
+			if (!release || id(release.mbid) !== releaseId) throw new Error('Invalid release');
+			return {
+				album: { ...release, type: release.release_type, release_mbid: releaseId },
+				tracks: detail?.tracks
+			};
+		});
+	const detail = parseAlbum(body);
 	const versions = playableOnly
 		? detail.versions.filter((v) => v.playable_count > 0 || v.release_mbid === detail.album.release_mbid)
 		: detail.versions;
 	return { ...detail, tracks: playable(detail.tracks, playableOnly), versions };
 }
 
-export async function readTrack(client: Reader, mbid: RecordingId, signal: AbortSignal): Promise<CatalogueTrack | null> {
-	if (!id(mbid)) return null;
+/** A saved song: its recording and, when it was saved on one, the edition. */
+export type SavedSong = { mbid: RecordingId; release_mbid?: string | null };
+/** One key per saved song: a recording alone, or with its edition. */
+export const songKey = (song: RecordingId | SavedSong) => typeof song === 'string' ? song
+	: [song.mbid, song.release_mbid].filter(Boolean).join('@');
+
+/** A song saved on an edition reads as that edition's copy or as unavailable, never as another edition's. */
+export async function readTrack(client: Reader, song: RecordingId | SavedSong, signal: AbortSignal): Promise<CatalogueTrack | null> {
+	const { mbid, release_mbid: release } = typeof song === 'string' ? { mbid: song } : song;
+	if (!id(mbid) || (release && !id(release))) return null;
 	try {
-		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
+		const row = obj(await client.get(`/v1/tracks/${mbid}${release ? `?release=${release}` : ''}`, undefined, signal));
 		return row && track({ available: true, ...row });
 	} catch (cause) {
 		if (cause instanceof ApiError && cause.status === 404) return null;

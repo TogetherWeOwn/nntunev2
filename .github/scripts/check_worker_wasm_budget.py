@@ -162,6 +162,7 @@ def build_worker(root: Path, spec: dict) -> tuple[bool, str]:
             stderr=subprocess.STDOUT,
             text=True,
             timeout=BUILD_TIMEOUT_SECONDS,
+            check=False,
         )
     except subprocess.TimeoutExpired:
         return False, f"timed out after {BUILD_TIMEOUT_SECONDS}s"

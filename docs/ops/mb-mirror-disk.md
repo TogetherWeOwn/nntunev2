@@ -76,7 +76,7 @@ cover catalogue reads and ingest matching. Direct API callers include
 | release | `mbid, artist_mbid, title, release_type, year, caa_url, release_group_mbid` | MBID key, title trigram, non-null artist and group indexes |
 | release_group | `mbid, name, artist_mbid, type` | MBID key |
 | recording | `mbid, release_mbid, title, track_no, duration_ms` | MBID key, title trigram for the Worker's supported recording search |
-| track | `release_mbid, recording_mbid, medium_no, track_no` | Release key, then track positions. API occurrence reads supply release or release/recording pairs |
+| track | `release_mbid, recording_mbid, medium_no, track_no` | Release key, then track positions. API occurrence reads supply release or release/recording pairs. Performer credits on compilations supply only the recording |
 | url | `mbid, url` | MBID key |
 | artist_url | `artist_mbid, url_mbid, link_name` | Relationship key beginning with artist |
 | recording_url | `recording_mbid, url_mbid, link_name, is_video` | Relationship key beginning with recording, then filter video rows |
@@ -85,11 +85,12 @@ cover catalogue reads and ingest matching. Direct API callers include
 
 The candidate retains the recording title trigram index even though the
 point-in-time counter was zero. The query supports recording search.
-The existing track recording index and URL link reverse indexes also
-serve writer cascades. Migration
+The track recording index and URL link reverse indexes also serve
+writer cascades. Migration
 [`0071`](../../migrations/0071_mb_url_link_indexes.sql) documents the
 live replay timeout that required indexing URL deletes. The projection
-omits these writer indexes and row audit columns only in its read schema.
+packs the recording lookup and omits the URL link indexes and row audit
+columns only in its read schema.
 The live loader, replay, refresh, import DLQ and checkpoint ledger keep
 their write contract. Credits and redirects are outside the traced read
 set at this revision. Repeat the inventory on the release revision.
@@ -102,7 +103,8 @@ consistent source snapshot. It retains all occurrence rows through a view
 over pages keyed by the first two bytes of a release UUID. Each track page
 uses the corresponding release page's UUID directory and stores cumulative
 track offsets into arrays of
-recording references and paired positions. Recording pages store the
+recording references, paired positions and edition titles. A second set of
+pages lists each recording's tracks. Recording pages store the
 original UUIDs. Each reference encodes a recording page and a slot in it.
 The release key bounds the page lookup and the offsets bound the release's
 slice. The group order preserves repeated
@@ -171,7 +173,13 @@ the [mirror migration procedure](../../containers/mb-import/README.md#mirror-sli
    matching replay state. Rehearse the protected cutover and undo with
    real reader permissions on the restored copy. Protect the previous
    reader binding and checkpoint until the observation window closes.
-3. Run the approved protected cutover. Verify the new readers and their
+3. Before cutover, verify `caching.disabled=true` on every MB mirror
+   Hyperdrive config. Readers detect activation and rollback with a plain
+   `SELECT` on the layout marker. Cached results can keep readers on the
+   previous layout for up to about 75 seconds. See the Hyperdrive cache
+   checks in [the operations runbook](../ops.md).
+
+   Run the approved protected cutover. Verify the new readers and their
    query probes, then resume only the intended publisher and confirm a
    packet advances the new checkpoint. If the chosen cutover shrinks the
    existing volume, queue and apply PlanetScale's manual shrink during

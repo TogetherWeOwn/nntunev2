@@ -2,6 +2,7 @@ import { openPlaybackOptions } from './helpers/playback-options.js';
 import { expect, test, type Page } from '@playwright/test';
 import { nextButton, openQueue, queueSong } from './helpers/library-page.js';
 import { queuedPlayName } from './helpers/private-music-fixture.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const coral = { id: 'retry-coral', title: 'Coral', streamUrl: '/api/demo/audio?track=coral' };
 const moss = { id: 'retry-moss', title: 'Moss', streamUrl: '/api/demo/audio?track=moss' };
@@ -22,19 +23,19 @@ async function openPlayer(page: Page) {
 	};
 }
 
-const failInitialLoad = (page: Page) => page.route(coralMedia, (route) =>
-	route.fulfill({ status: 404, body: '' }), { times: 1 });
+const failInitialLoad = (page: Page) => routeOnce(page, coralMedia, (route) =>
+	route.fulfill({ status: 404, body: '' }));
 
 test('keyboard Retry resumes real audio on the same decoder without automatic or duplicate reloads', async ({ page }) => {
 	let retryRequests = 0;
 	const requested = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
-	await page.route(coralMedia, async (route) => {
+	await routeOnce(page, coralMedia, async (route) => {
 		retryRequests += 1;
 		requested.resolve();
 		await release.promise;
 		await route.continue();
-	}, { times: 1 });
+	});
 	await failInitialLoad(page);
 	const { audio, status, retry, pause } = await openPlayer(page);
 	try {
@@ -117,12 +118,12 @@ for (const boundary of ['new selection', 'auth transition'] as const) {
 		const requested = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const responded = Promise.withResolvers<void>();
-		await page.route(coralMedia, async (route) => {
+		await routeOnce(page, coralMedia, async (route) => {
 			requested.resolve();
 			await release.promise;
 			await route.fulfill({ status: 200, contentType: 'audio/wav', body: 'stale response' }).catch(() => {});
 			responded.resolve();
-		}, { times: 1 });
+		});
 		await failInitialLoad(page);
 		const { audio, status, retry } = await openPlayer(page);
 		try {
