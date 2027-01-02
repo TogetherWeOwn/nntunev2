@@ -12,7 +12,14 @@
 -- by word similarity. A single word uses the prefix path. For groups outside the search
 -- view, the title and artist/title indexes supply live candidates. Ordinary searches rank
 -- all of those matches by similarity, title bonuses and log release count before the limit.
-WITH tagged AS NOT MATERIALIZED (
+-- $18 lists opening marks that the query may omit.
+WITH marks AS MATERIALIZED (
+    -- Where the titles start that open with a mark and then the query: `low`, up to the query's first wildcard, is
+    -- read from the prefix index, and `pattern` and `exact` check the rest.
+    SELECT mark || split_part(replace($3, '%', '_'), '_', 1) AS low, repeat('_', length(mark)) || $3 AS pattern,
+           '^' || repeat('.', length(mark)) || $13 AS exact
+    FROM unnest($18::text[]) mark),
+tagged AS NOT MATERIALIZED (
     SELECT $5::text IS NOT NULL OR $6::text IS NOT NULL OR $7::int IS NOT NULL OR $9::bool
            OR $10::text IS NOT NULL OR $11::text IS NOT NULL OR $12::text IS NOT NULL AS value),
 labelled AS MATERIALIZED (
@@ -73,7 +80,7 @@ live_groups AS MATERIALIZED (
     -- ordinary title prefix unbounded and visible to the anti join planner.
     SELECT g.mbid, g.name, g."type", g.artist_mbid
     FROM public.mb_release_group g CROSS JOIN tagged t
-    WHERE NOT t.value AND $1 <> '' AND lower(left(g.name, 200)) COLLATE "C" LIKE $3 || '%'
+    WHERE NOT t.value AND $3 <> '' AND lower(left(g.name, 200)) COLLATE "C" LIKE $3 || '%'
       AND ($4::text[] IS NULL OR g.mbid = ANY($4::text[]::uuid[]))
       AND NOT EXISTS (SELECT FROM public.mb_search_album v WHERE v.mbid = g.mbid)
     UNION
@@ -86,6 +93,92 @@ live_groups AS MATERIALIZED (
           (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
            WHERE $6::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($6, 2, length($6) - 2) || '%'
            ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
+          UNION
+          (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM marks m
+           CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
+                               WHERE $13::text IS NULL
+                                 AND lower(left(name, 200)) COLLATE "C" >= m.low
+                                 AND lower(left(name, 200)) COLLATE "C" < m.low || chr(1114111)
+                                 AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+                               ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 100) x
+           ORDER BY length(x.name), x.mbid LIMIT 300)
+          UNION
+          (WITH RECURSIVE walk AS (
+               SELECT m.low, hit.k COLLATE "default" AS k,
+                      substr(hit.k COLLATE "default", length(m.low) + 1) !~ '[[:alnum:]]' AS whole
+               FROM marks m
+               CROSS JOIN LATERAL (
+                   SELECT lower(left(name, 200)) COLLATE "C" AS k
+                   FROM public.mb_release_group
+                   WHERE $13::text IS NULL AND $3 <> ''
+                     AND lower(left(name, 200)) COLLATE "C" >= m.low
+                     AND lower(left(name, 200)) COLLATE "C" < m.low || chr(1114111)
+                   ORDER BY lower(left(name, 200)) COLLATE "C"
+                   LIMIT 1) hit
+               UNION ALL
+               SELECT w.low, hit.k COLLATE "default",
+                      substr(hit.k COLLATE "default", length(w.low) + 1) !~ '[[:alnum:]]'
+               FROM walk w
+               CROSS JOIN LATERAL (
+                   SELECT CASE WHEN w.whole THEN NULL::text[]
+                               ELSE regexp_match(substr(w.k, length(w.low) + 1), '^([^[:alnum:]]*)([[:alnum:]])')
+                          END AS rm) r
+               CROSS JOIN LATERAL (
+                   SELECT CASE
+                       WHEN w.whole OR r.rm IS NULL OR ascii(r.rm[2]) >= 1114111 THEN w.k || chr(1)
+                       ELSE w.low || r.rm[1] || CASE
+                           WHEN ascii(r.rm[2]) BETWEEN 48 AND 57 THEN ':'
+                           WHEN ascii(r.rm[2]) BETWEEN 65 AND 90 THEN '['
+                           WHEN ascii(r.rm[2]) BETWEEN 97 AND 122 THEN '{'
+                           WHEN ascii(r.rm[2]) BETWEEN 223 AND 246 THEN chr(247)
+                           WHEN ascii(r.rm[2]) BETWEEN 248 AND 687 THEN chr(688)
+                           WHEN ascii(r.rm[2]) BETWEEN 945 AND 969 THEN chr(970)
+                           WHEN ascii(r.rm[2]) BETWEEN 1072 AND 1103 THEN chr(1104)
+                           WHEN ascii(r.rm[2]) BETWEEN 1488 AND 1514 THEN chr(1515)
+                           WHEN ascii(r.rm[2]) BETWEEN 1569 AND 1594 THEN chr(1595)
+                           WHEN ascii(r.rm[2]) BETWEEN 1601 AND 1610 THEN chr(1611)
+                           WHEN ascii(r.rm[2]) BETWEEN 2309 AND 2361 THEN chr(2362)
+                           WHEN ascii(r.rm[2]) BETWEEN 3585 AND 3630 THEN chr(3631)
+                           WHEN ascii(r.rm[2]) BETWEEN 12353 AND 12438 THEN chr(12439)
+                           WHEN ascii(r.rm[2]) BETWEEN 12449 AND 12538 THEN chr(12539)
+                           WHEN ascii(r.rm[2]) BETWEEN 19968 AND 40959 THEN chr(40960)
+                           WHEN ascii(r.rm[2]) BETWEEN 44032 AND 55203 THEN chr(55204)
+                           WHEN ascii(r.rm[2]) = 55295 THEN chr(57344)
+                           ELSE chr(ascii(r.rm[2]) + 1)
+                       END
+                   END AS probe) nxt
+               CROSS JOIN LATERAL (
+                   SELECT lower(left(name, 200)) COLLATE "C" AS k
+                   FROM public.mb_release_group
+                   WHERE lower(left(name, 200)) COLLATE "C" >= nxt.probe
+                     AND lower(left(name, 200)) COLLATE "C" < w.low || chr(1114111)
+                   ORDER BY lower(left(name, 200)) COLLATE "C"
+                   LIMIT 1) hit)
+           SELECT g.mbid, g.name, g."type", g.artist_mbid
+           FROM walk w
+           CROSS JOIN LATERAL (
+               SELECT rg.mbid, rg.name, rg."type", rg.artist_mbid
+               FROM public.mb_release_group rg
+               WHERE lower(left(rg.name, 200)) COLLATE "C" = w.k
+                 AND substr(lower(rg.name), length(w.low) + 1) !~ '[[:alnum:]]'
+                 AND ($4::text[] IS NULL OR rg.mbid = ANY($4::text[]::uuid[]))
+                 AND EXISTS (SELECT FROM public.mb_release r WHERE r.release_group_mbid = rg.mbid)
+                 AND NOT EXISTS (SELECT FROM public.mb_search_album v WHERE v.mbid = rg.mbid)
+               LIMIT 20) g
+           WHERE w.whole
+           LIMIT 100)
+          UNION
+          (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM marks m
+           CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid,
+                                      name ~* (m.exact || '[^[:alnum:]]*$') AS whole
+                               FROM public.mb_release_group
+                               WHERE $13::text IS NOT NULL
+                                 AND lower(left(name, 200)) COLLATE "C" >= m.low
+                                 AND lower(left(name, 200)) COLLATE "C" < m.low || chr(1114111)
+                                 AND lower(name) LIKE m.pattern || '%' AND name ~* m.exact
+                                 AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+                               ORDER BY whole DESC, lower(left(name, 200)) COLLATE "C" LIMIT 100) x
+           ORDER BY x.whole DESC, length(x.name), x.mbid LIMIT 300)
           UNION
           (SELECT x.mbid, x.name, x."type", x.artist_mbid FROM (SELECT DISTINCT mbid, title FROM named) n CROSS JOIN tagged t
            CROSS JOIN LATERAL (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
@@ -134,6 +227,20 @@ album AS NOT MATERIALIZED (
     FROM public.mb_search_album
     UNION ALL
     SELECT mbid, name, type, artist_mbid, artist_name, year, releases, search_text, true FROM single),
+opened AS MATERIALIZED (
+    -- Titles that open with a mark the query lacks, or that the query lost ("#SELFIE", "“Heroes”"): the 300 most
+    -- released behind each mark, those with the query's words and no others first. They score as if the mark
+    -- were not there. No tag is checked, as there are no marks when one is set.
+    SELECT s.* FROM marks m
+    CROSS JOIN LATERAL (
+        SELECT mbid, name, artist_name, releases, name || ' ' || coalesce(artist_name, '') AS search_text,
+               CASE WHEN m.exact IS NULL THEN substr(lower(name), length(m.low) + 1) !~ '[[:alnum:]]'
+                    ELSE name ~* (m.exact || '[^[:alnum:]]*$') END AS whole
+        FROM album
+        WHERE lower(name) ~>=~ m.low AND lower(name) ~<~ (m.low || chr(1114111))
+          AND lower(name) LIKE m.pattern || '%' AND (m.exact IS NULL OR name ~* m.exact)
+          AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
+        ORDER BY whole DESC, releases DESC, mbid LIMIT 300) s),
 starts AS MATERIALIZED (
     SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
     FROM (SELECT mbid, name, artist_mbid, artist_name, releases, year,
@@ -189,7 +296,12 @@ cand AS (
     WHERE NOT t.value
       AND ((lower(s.name) LIKE $3 || '%' AND ($13::text IS NULL OR s.name ~* ('^' || $13)))
            OR (position(' ' in $1) > 0 AND $1 <% s.search_text))
-      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[])))
+      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
+    UNION ALL
+    SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
+    FROM (SELECT DISTINCT ON (mbid) * FROM opened ORDER BY mbid, whole DESC) s
+    WHERE NOT ((lower(s.name) LIKE $3 || '%' AND ($13::text IS NULL OR s.name ~* ('^' || $13)))
+               OR (position(' ' in $1) > 0 AND $1 <% s.search_text)))
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
        a.artist_mbid::text AS artist_mbid, h.artist_name AS artist
 FROM (SELECT c.mbid, c.name, c.artist_name,
@@ -213,8 +325,8 @@ FROM (SELECT c.mbid, c.name, c.artist_name,
                          ELSE greatest(similarity(c.name, $1), similarity(c.search_text, $1),
                                        0.8 * word_similarity($1, c.search_text))
                     END
-                    + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END
-                    + CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END
+                    + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) OR c.mbid IN (SELECT mbid FROM opened) THEN 0.35 ELSE 0 END
+                    + CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) OR c.mbid IN (SELECT mbid FROM opened WHERE whole) THEN 0.5 ELSE 0 END
              END
              + 0.3 * ln(1 + c.releases) AS score
       FROM cand c

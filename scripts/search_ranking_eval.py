@@ -10,6 +10,7 @@ does. It only reads. Exits 1 when any query misses its expected rank (position 1
 """
 
 import argparse
+import ast
 import json
 import re
 import statistics
@@ -18,6 +19,7 @@ import sys
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 SQL = Path(__file__).resolve().parents[1] / "workers/api/src/catalogue_search"
 CASES = [
@@ -47,14 +49,14 @@ CASES = [
     ("the w", "artists", "The Who", None),
 ]
 TYPES = {
-    "artists": "text[], text, text, text, text, text, text, text, text, text",
-    "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text, text, text",
-    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text, text, text, text, text",
+    "artists": "text[], text, text, text, text, text, text, text, text, text, text[]",
+    "albums": "text[], text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text, text, text, text[]",
+    "tracks": "text[], text, text, text, int, int, bool, text, text, text, text, text, text, text, text, text, text, text, text, text, text, text[], bool",
 }
 FILTERS = {
-    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, :'searched', NULL, NULL",
-    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
-    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+    "artists": "NULL, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, :'searched', NULL, NULL, :'o'",
+    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, :'o'",
+    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL, NULL, NULL, NULLIF(:'x', ''), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, :'o', false",
 }
 COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
 
@@ -103,6 +105,16 @@ def raw_pattern(query):
 def pattern(query: str) -> str:
     prefix = raw_pattern(query)
     return "".join("_%" if i and lower_variant(c) else c for i, c in enumerate(prefix)).replace("İ", "i%")
+
+
+def openings():
+    """`openings` there, as an array literal, for a query that opens with no mark, as every case here does."""
+    source = SQL.with_suffix(".rs").read_text()
+    constant = re.search(r'const OPENINGS: &str = (".*");', source)
+    if constant is None:
+        raise ValueError("OPENINGS is missing from catalogue_search.rs")
+    marks = cast(str, ast.literal_eval(constant[1]))
+    return "{" + ",".join(json.dumps(mark, ensure_ascii=False) for mark in [*marks, "..."]) + "}"
 
 
 def exact_pattern(query):
@@ -161,13 +173,13 @@ def collation_ranks(dsn: str, names: list[str]) -> dict[str, int]:
 
 
 def execute(args: Sequence[str], *, input: str, alternate: str | None, text: str) -> list[str]:
-    args = [*args, "-v", f"searched={text}"]
+    args = [*args, "-v", f"o={openings()}", "-v", f"searched={text}"]
     if alternate is not None:
         args.extend(["-v", f"p={alternate}"])
     return subprocess.run(args, input=input, capture_output=True, text=True, check=True).stdout.splitlines()
 
 
-def run_prefix(dsn, kind, query, limit, runs, floor, prefix: str | None, text: str):
+def run_prefix(dsn: str, kind, query, limit, runs, floor, prefix: str | None, text: str):
     sql = (SQL / ("albums_unicode.sql" if kind == "albums" else f"{kind}.sql")).read_text()
     script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]

@@ -6263,7 +6263,7 @@ where
             found.retain(|s| {
                 use crate::catalogue_suggest::Kind;
                 match (s.kind, &holders) {
-                    (Kind::Track, _) => available.contains(&s.mbid),
+                    (Kind::Track, _) => s.is_playable(&available),
                     (Kind::Album, Some(holders)) => holders.groups.contains(&s.mbid),
                     (Kind::Artist, Some(holders)) => holders.artists.contains(&s.mbid),
                     (_, None) => true,

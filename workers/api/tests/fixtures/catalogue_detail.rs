@@ -39,6 +39,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         track_id: None,
         explicit: None,
         position: None,
+        other_prints: Vec::new(),
     };
     let artist_page = Page::Artist(ArtistPage {
         albums: vec![ArtistAlbum {
@@ -165,6 +166,9 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
             subtitle: String::new(),
             art_url: Some(group_art),
             album_mbid: None,
+            release_mbid: None,
+            position: None,
+            other_prints: Vec::new(),
             available: None,
             explicit: None,
             artists: Vec::new(),

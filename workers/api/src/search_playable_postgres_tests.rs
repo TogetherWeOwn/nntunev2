@@ -302,6 +302,33 @@ mod search_playable {
             .collect()
     }
 
+    // Only the song on the 50-release group plays. Each silent namesake
+    // belongs to its own five-release group. Add the last three matches one at a time.
+    async fn seed_suggestion_boundary(db: &Client) {
+        let mut c = Catalogue(vec!["SET session_replication_role = replica".into()]);
+        c.artist(95, "Ranking Artist");
+        for n in 0..=301 {
+            let group = 5000 + n;
+            let first = group * 100;
+            c.group(group, &format!("Ranking Group {n}"), 95);
+            let releases = if n == 0 { 50 } else { 5 };
+            for r in first..first + releases {
+                c.release(r, 95, Some(group), 2020);
+            }
+            let title = match n {
+                0 => "Zzwhole Story",
+                1..=298 => "Zzwhole",
+                _ => "Other Name",
+            };
+            c.recording(group, title, first);
+            c.on(first, group, 1);
+        }
+        c.published(95, 5000, 500000);
+        c.0.push(format!("UPDATE tracks SET track_no = 1 WHERE id = '{}'", uid(TRACK, 95)));
+        c.0.push("SET session_replication_role = origin".into());
+        db.batch_execute(&c.0.join(";\n")).await.unwrap();
+    }
+
     #[tokio::test]
     async fn playable_search_and_typeahead_use_real_sql_for_an_eligible_member() {
         let db = connect_search().await.unwrap();
@@ -405,6 +432,279 @@ mod search_playable {
         }
         for other in ["zq-other", &uid(TRACK, 99), &uid(RECORDING, 20)] {
             assert!(!store.has_private_source(other).await.unwrap(), "{other}");
+        }
+
+        // Confirmed edition titles: /v1/search and /v1/search/suggest agree on availability.
+        let mut sig = Catalogue(vec![
+            "INSERT INTO public.mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256, revision, titles_sequence)
+             VALUES (true, 7, 1, now(), repeat('0', 64), 1, 7)
+             ON CONFLICT (singleton) DO UPDATE SET sequence = 7, titles_sequence = 7, revision = 1".into(),
+        ]);
+        sig.artist(90, "Zqsig Artist");
+        sig.group(90, "Zqsig Group", 90);
+        for n in 901..=905u32 {
+            sig.release(n, 90, Some(90), 2020);
+        }
+        sig.recording(90, "#Zzsignal", 905);
+        for n in 901..=905u32 {
+            sig.on(n, 90, 1);
+        }
+        let mut sig_sql = vec!["SET session_replication_role = replica".to_owned()];
+        sig_sql.extend(sig.0);
+        sig_sql.push("SET session_replication_role = origin".into());
+        db.batch_execute(&sig_sql.join(";\n")).await.unwrap();
+        db.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+        let rec90 = uid(RECORDING, 90);
+        let r1: String = db
+            .query_one(
+                "SELECT release_mbid::text FROM public.mb_search_track WHERE mbid = $1::text::uuid",
+                &[&rec90],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let r2: String = db
+            .query_one(
+                "SELECT mbid::text FROM public.mb_release
+                 WHERE release_group_mbid = $1::text::uuid AND mbid <> $2::text::uuid
+                 ORDER BY mbid LIMIT 1",
+                &[&uid(GROUP, 90), &r1],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let set_prints = async |canon: Option<&str>, alt: &str| {
+            db.execute(
+                "UPDATE public.mb_track SET title = CASE release_mbid
+                   WHEN $1::text::uuid THEN $3::text
+                   WHEN $2::text::uuid THEN $4::text
+                   ELSE 'Other Name' END
+                 WHERE recording_mbid = $5::text::uuid",
+                &[&r1, &r2, &canon, &alt, &rec90],
+            )
+            .await
+            .unwrap();
+        };
+        let add_copy = async |n: u32, release: &str, medium: i16, track: i16| {
+            let mut c = Catalogue(Vec::new());
+            c.copies(n, n, &format!("'{rec90}'"), &format!("'{release}'"));
+            let mut sql = vec!["SET session_replication_role = replica".to_owned()];
+            sql.extend(c.0);
+            sql.push(format!(
+                "UPDATE tracks SET medium_no = {medium}, track_no = {track} WHERE id = '{}'::uuid",
+                uid(TRACK, n)
+            ));
+            sql.push("SET session_replication_role = origin".into());
+            db.batch_execute(&sql.join(";\n")).await.unwrap();
+        };
+        let drop_copy = async |n: u32| {
+            let sql = format!(
+                "SET session_replication_role = replica;
+                 DELETE FROM catalogue_s3_sources WHERE track_id = '{t}'::uuid;
+                 DELETE FROM storage_s3_locator_intents WHERE object_id = '{o}'::uuid;
+                 DELETE FROM storage_validated_digest_references WHERE object_id = '{o}'::uuid;
+                 DELETE FROM storage_validated_digest_winners WHERE object_id = '{o}'::uuid;
+                 DELETE FROM storage_digest_inventory_intents WHERE map_id = '{m}'::uuid;
+                 DELETE FROM storage_digest_map_intents WHERE map_id = '{m}'::uuid;
+                 DELETE FROM storage_object_intents WHERE object_id = '{o}'::uuid;
+                 DELETE FROM tracks WHERE id = '{t}'::uuid;
+                 SET session_replication_role = origin;",
+                t = uid(TRACK, n),
+                o = uid(OBJECT, n),
+                m = uid(MAP, n),
+            );
+            db.batch_execute(&sql).await.unwrap();
+        };
+        let art_of = |rel: &str| format!("/v1/releases/{rel}/art");
+        let sig_tracks = |body: &Value| {
+            body["tracks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["mbid"] == rec90)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let sig_suggest = |body: &Value| {
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["kind"] == "track" && i["mbid"] == rec90)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        set_prints(Some("#Zzsignal (Acoustic)"), "Other Name").await;
+        add_copy(91, &r2, 1, 1).await;
+        for q in ["%23Zzsignal", "Zzsignal"] {
+            let sp = get(&member, &format!("/v1/search?q={q}&playable=1")).await;
+            let gp = get(&member, &format!("/v1/search/suggest?q={q}&playable=1")).await;
+            assert!(sig_tracks(&sp).is_empty(), "only r2 search playable [{q}]");
+            assert!(sig_suggest(&gp).is_empty(), "only r2 suggest playable [{q}]");
+            let s = sig_tracks(&get(&member, &format!("/v1/search?q={q}")).await);
+            let g = sig_suggest(&get(&member, &format!("/v1/search/suggest?q={q}")).await);
+            assert_eq!(s.len(), 1);
+            assert_eq!(g.len(), 1);
+            assert_eq!(s[0]["title"], "#Zzsignal (Acoustic)");
+            assert_eq!(g[0]["title"], "#Zzsignal (Acoustic)");
+            assert_eq!(s[0]["art_url"], art_of(&r1));
+            assert_eq!(g[0]["art_url"], art_of(&r1));
+            assert_eq!(s[0]["position"], serde_json::json!([1, 1]));
+            assert_eq!(g[0]["position"], serde_json::json!([1, 1]));
+            assert_eq!(s[0]["available"], false);
+            assert_eq!(g[0]["available"], false);
+            assert!(s[0]["track_id"].is_null());
+        }
+        // Wrong position on canonical release stays unavailable on both endpoints.
+        add_copy(92, &r1, 2, 1).await;
+        for q in ["%23Zzsignal", "Zzsignal"] {
+            let sp = get(&member, &format!("/v1/search?q={q}&playable=1")).await;
+            let gp = get(&member, &format!("/v1/search/suggest?q={q}&playable=1")).await;
+            assert!(sig_tracks(&sp).is_empty(), "wrong pos search [{q}]");
+            assert!(sig_suggest(&gp).is_empty(), "wrong pos suggest [{q}]");
+            let s = sig_tracks(&get(&member, &format!("/v1/search?q={q}")).await);
+            let g = sig_suggest(&get(&member, &format!("/v1/search/suggest?q={q}")).await);
+            assert_eq!(s[0]["available"], false);
+            assert_eq!(g[0]["available"], false);
+        }
+        // Matching copy at canonical 1-1 makes both endpoints agree and mark available.
+        db.execute(
+            "UPDATE tracks SET medium_no = 1, track_no = 1 WHERE id = $1::text::uuid",
+            &[&uid(TRACK, 92)],
+        )
+        .await
+        .unwrap();
+        for q in ["%23Zzsignal", "Zzsignal"] {
+            let sp = sig_tracks(&get(&member, &format!("/v1/search?q={q}&playable=1")).await);
+            let gp = sig_suggest(&get(&member, &format!("/v1/search/suggest?q={q}&playable=1")).await);
+            assert_eq!(sp.len(), 1);
+            assert_eq!(gp.len(), 1);
+            assert_eq!(sp[0]["title"], "#Zzsignal (Acoustic)");
+            assert_eq!(gp[0]["title"], "#Zzsignal (Acoustic)");
+            assert_eq!(sp[0]["art_url"], art_of(&r1));
+            assert_eq!(gp[0]["art_url"], art_of(&r1));
+            assert_eq!(sp[0]["available"], true);
+            assert_eq!(gp[0]["available"], true);
+            assert_eq!(sp[0]["track_id"], uid(TRACK, 92));
+        }
+        // Control: NULL canonical print falls back to recording-level availability.
+        drop_copy(92).await;
+        set_prints(None, "Other Name").await;
+        for q in ["%23Zzsignal", "Zzsignal"] {
+            let sp = sig_tracks(&get(&member, &format!("/v1/search?q={q}&playable=1")).await);
+            let gp = sig_suggest(&get(&member, &format!("/v1/search/suggest?q={q}&playable=1")).await);
+            assert_eq!(sp.len(), 1);
+            assert_eq!(gp.len(), 1);
+            assert_eq!(sp[0]["title"], "#Zzsignal");
+            assert_eq!(gp[0]["title"], "#Zzsignal");
+            assert!(sp[0]["position"].is_null());
+            assert!(gp[0]["position"].is_null());
+            assert_eq!(sp[0]["available"], true);
+            assert_eq!(gp[0]["available"], true);
+        }
+        // Control: noncanonical edition requires its own copy at 1-1.
+        drop_copy(91).await;
+        add_copy(92, &r1, 1, 1).await;
+        set_prints(Some("Other Name"), "Zzsignal (Radio Edit)").await;
+        let sp = get(&member, "/v1/search?q=Zzsignal&playable=1").await;
+        let gp = get(&member, "/v1/search/suggest?q=Zzsignal&playable=1").await;
+        assert!(sig_tracks(&sp).is_empty());
+        assert!(sig_suggest(&gp).is_empty());
+        let s = sig_tracks(&get(&member, "/v1/search?q=Zzsignal").await);
+        let g = sig_suggest(&get(&member, "/v1/search/suggest?q=Zzsignal").await);
+        assert_eq!(s[0]["title"], "Zzsignal (Radio Edit)");
+        assert_eq!(g[0]["title"], "Zzsignal (Radio Edit)");
+        assert_eq!(s[0]["art_url"], art_of(&r2));
+        assert_eq!(g[0]["art_url"], art_of(&r2));
+        assert_eq!(s[0]["position"], serde_json::json!([1, 1]));
+        assert_eq!(g[0]["position"], serde_json::json!([1, 1]));
+        assert_eq!(s[0]["available"], false);
+        assert_eq!(g[0]["available"], false);
+
+        drop_copy(92).await;
+
+        // The ranked print is 901, the canonical one 905. Either can be the
+        // listener's only copy, even though both print exactly the same title.
+        assert_eq!(r1, uid(RELEASE, 905));
+        assert_eq!(r2, uid(RELEASE, 901));
+        for (recording, title) in [("#Zzsignal", "Zzsignal"), ("!!! Studio", "!!!")] {
+            db.execute(
+                "UPDATE mb_recording SET title = $1 WHERE mbid = $2::text::uuid",
+                &[&recording, &rec90],
+            )
+            .await
+            .unwrap();
+            set_prints(Some(title), title).await;
+            db.batch_execute("SELECT public.mb_refresh_search()").await.unwrap();
+            for (release, number, copy) in [(&r2, 901, 91), (&r1, 905, 92)] {
+                add_copy(copy, release, 1, 1).await;
+                for filter in ["", "&playable=1"] {
+                    let query = format!("?q={title}{filter}");
+                    let songs = sig_tracks(&get(&member, &format!("/v1/search{query}")).await);
+                    let items = sig_suggest(&get(&member, &format!("/v1/search/suggest{query}")).await);
+                    for rows in [&songs, &items] {
+                        assert_eq!(rows.len(), 1, "{query} with only {number}");
+                        let hit = &rows[0];
+                        assert_eq!(hit["title"], title);
+                        assert_eq!(hit["release_mbid"], release.as_str());
+                        assert_eq!(hit["art_url"], art_of(release));
+                        assert_eq!(hit["position"], serde_json::json!([1, 1]));
+                        assert_eq!(hit["available"], true);
+                        assert!(hit.get("other_prints").is_none());
+                    }
+                    assert_eq!(songs[0]["release"], format!("Release {number}"));
+                    assert_eq!(songs[0]["track_id"], uid(TRACK, copy));
+                    assert_eq!(items[0]["album_mbid"], group(90));
+                }
+                drop_copy(copy).await;
+            }
+            add_copy(92, &r1, 2, 1).await;
+            let query = format!("?q={title}&playable=1");
+            assert!(sig_tracks(&get(&member, &format!("/v1/search{query}")).await).is_empty());
+            assert!(sig_suggest(&get(&member, &format!("/v1/search/suggest{query}")).await).is_empty());
+            drop_copy(92).await;
+        }
+        db.batch_execute(&format!(
+            "SET session_replication_role = replica;
+             DELETE FROM public.mb_cc0_refresh_state;
+             DELETE FROM mb_track WHERE recording_mbid = '{rec90}'::uuid;
+             DELETE FROM mb_recording WHERE mbid = '{rec90}'::uuid;
+             DELETE FROM mb_release WHERE release_group_mbid = '{grp}'::uuid;
+             DELETE FROM mb_release_group WHERE mbid = '{grp}'::uuid;
+             DELETE FROM mb_artist WHERE mbid = '{art}'::uuid;
+             SET session_replication_role = origin;
+             SELECT public.mb_refresh_search();",
+            grp = uid(GROUP, 90),
+            art = uid(ARTIST, 90),
+        ))
+        .await
+        .unwrap();
+
+        // Check the actual suggestion windows on both sides of full search's 300-row cut.
+        seed_suggestion_boundary(&db).await;
+        let winner = uid(RECORDING, 5000);
+        for n in 299..=301 {
+            db.execute(
+                "UPDATE mb_recording SET title = 'Zzwhole' WHERE mbid = $1::text::uuid",
+                &[&uid(RECORDING, 5000 + n)],
+            ).await.unwrap();
+            if n == 301 {
+                db.execute(
+                    "UPDATE mb_recording SET title = '#' || title
+                     WHERE mbid BETWEEN $1::text::uuid AND $2::text::uuid",
+                    &[&winner, &uid(RECORDING, 5301)],
+                ).await.unwrap();
+            }
+            db.batch_execute("SELECT public.mb_refresh_search()").await.unwrap();
+            let query = if n == 301 { "%23Zzwhole" } else { "Zzwhole" };
+            let path = format!("/v1/search/suggest?q={query}");
+            let all = typed(&get(&member, &path).await, "track");
+            assert_eq!(all.first(), Some(&winner), "{n} competitors");
+            let filtered = get(&member, &format!("{path}&playable=1")).await;
+            assert_eq!(typed(&filtered, "track"), std::slice::from_ref(&winner), "{n} competitors");
+            assert_eq!(filtered["items"][0]["available"], true);
         }
 
         for (path, took) in &log.0 {

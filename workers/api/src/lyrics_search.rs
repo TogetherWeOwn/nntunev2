@@ -218,6 +218,7 @@ mod tests {
             track_id: None,
             explicit: None,
             position: None,
+            other_prints: Vec::new(),
         };
         let found = vec![
             ("b".to_owned(), "line b".to_owned()),

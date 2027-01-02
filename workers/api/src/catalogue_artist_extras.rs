@@ -163,6 +163,7 @@ impl PickCandidates {
             track_id: Some(track_id),
             explicit: None,
             position: None,
+            other_prints: Vec::new(),
         })
     }
 }

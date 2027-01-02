@@ -8,7 +8,7 @@ use tokio_postgres::{
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    catalogue::{release_art_path, TrackTitles},
+    catalogue::{release_art_path, Audio, Playable, ReleasePosition, TrackTitles},
     catalogue_credit::{Credit, Credited, CreditedArtist},
     handlers::StoreError,
     postgres::{MirrorQuery, PgQuery},
@@ -233,6 +233,8 @@ pub struct TrackHit {
     /// Disc and track on `release_mbid` of a row found by that edition's own title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<(i16, i16)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) other_prints: Vec<OtherPrint>,
 }
 
 impl Credited for TrackHit {
@@ -245,23 +247,65 @@ impl Credited for TrackHit {
     }
 }
 
-impl TrackHit {
-    pub fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
-        // A row found by an edition's title plays that edition's copy at that position or nothing.
-        if let (Some(release), Some(at)) = (self.release_mbid.as_deref(), self.position) {
-            let copy = crate::catalogue::ReleasePosition {
-                recording: &self.mbid,
-                release,
-                medium_no: at.0,
-                track_no: at.1,
-            }
-            .audio(playable);
-            self.available = copy.is_some();
-            self.track_id = copy.and_then(|a| a.track_id.clone());
-            return;
+/// Other copies with the very same printed title. Cached with the mirror row,
+/// consumed when the caller's audio is known and never sent in the response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OtherPrint {
+    pub release_mbid: String,
+    pub position: (i16, i16),
+    pub release: Option<String>,
+    pub year: Option<i16>,
+    pub group_mbid: Option<String>,
+}
+
+/// Prefer the ranked print, then its identical alternatives in release and position
+/// order. A recording-level hit without a position retains its usual fallback.
+pub(crate) fn playable_copy<'a, 'p>(
+    playable: &'a Playable,
+    mbid: &str,
+    release: Option<&str>,
+    position: Option<(i16, i16)>,
+    others: &'p [OtherPrint],
+) -> Option<(&'a Audio, Option<&'p OtherPrint>)> {
+    let (Some(release), Some(at)) = (release, position) else {
+        return playable.audio(mbid, release).map(|copy| (copy, None));
+    };
+    let placed = |release, (medium_no, track_no)| {
+        ReleasePosition {
+            recording: mbid,
+            release,
+            medium_no,
+            track_no,
         }
-        self.available = playable.contains(&self.mbid);
-        self.track_id = playable.track_id(&self.mbid, self.release_mbid.as_deref());
+        .audio(playable)
+    };
+    if let Some(copy) = placed(release, at) {
+        return Some((copy, None));
+    }
+    others.iter().find_map(|print| {
+        placed(&print.release_mbid, print.position).map(|copy| (copy, Some(print)))
+    })
+}
+
+impl TrackHit {
+    pub fn set_playable(&mut self, playable: &Playable) {
+        let others = std::mem::take(&mut self.other_prints);
+        let selected = playable_copy(
+            playable,
+            &self.mbid,
+            self.release_mbid.as_deref(),
+            self.position,
+            &others,
+        );
+        self.available = selected.is_some();
+        self.track_id = selected.and_then(|(copy, _)| copy.track_id.clone());
+        if let Some((_, Some(print))) = selected {
+            self.release_mbid = Some(print.release_mbid.clone());
+            self.art_url = release_art_path(&print.release_mbid);
+            self.release.clone_from(&print.release);
+            self.year = print.year;
+            self.position = Some(print.position);
+        }
     }
 }
 
@@ -301,6 +345,46 @@ fn spellings(c: char) -> Option<String> {
             .iter()
             .collect(),
     )
+}
+
+/// The marks a title is also looked up behind when the query opens with none, so `heroes` finds
+/// “Heroes”. Each costs an index lookup, so this holds only those titles often open with.
+const OPENINGS: &str = "\"“”„«'‘’([{<「『【《（#$¿¡*.…+-‐–—@&/~_!?♥";
+
+/// The marks to look titles up behind, as `q` drops its own ([`searched`]): the ones `q` opens with,
+/// in each of their spellings, else each of [`OPENINGS`].
+pub(crate) fn openings(q: &str) -> Vec<String> {
+    let typed = q.chars().take_while(|c| !c.is_alphanumeric());
+    let runs = typed.fold(vec![String::new()], |runs, c| {
+        // Many marks in a row stay as typed past this many spellings.
+        let all = spellings(c).filter(|all| runs.len() * all.chars().count() <= 64);
+        let all = all.unwrap_or_else(|| c.to_string());
+        let longer = |run: &String| all.chars().map(|c| format!("{run}{c}")).collect::<Vec<_>>();
+        runs.iter().flat_map(longer).collect()
+    });
+    if runs.iter().any(|run| !run.is_empty()) {
+        return runs;
+    }
+    let singles = OPENINGS.chars().map(String::from);
+    singles.chain(["...".to_owned()]).collect()
+}
+
+/// Whether `q` has no letter or digit ("!!!"). Its marks are then all there is to match, and it has no
+/// trigrams, so a fuzzy read for it would scan everything.
+pub(crate) fn only_marks(q: &str) -> bool {
+    !q.chars().any(char::is_alphanumeric)
+}
+
+/// `q` as the LIKE pattern that takes its marks as typed, so one of [`only_marks`] still uses the index.
+pub(crate) fn literal_pattern(q: &str) -> String {
+    let mut pattern = String::new();
+    for c in q.to_lowercase().chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
 }
 
 /// Leading punctuation is dropped: a pattern opening with `_` scans every row.
@@ -363,10 +447,10 @@ pub(crate) fn exact_pattern(q: &str) -> Option<String> {
     let needs_exact = q
         .chars()
         .any(|c| c == 'İ' || spellings(c).is_some() || lower_variant(c).is_some());
-    needs_exact.then(|| literal_pattern(&q))
+    needs_exact.then(|| literal_regex(&q))
 }
 
-fn literal_pattern(q: &str) -> String {
+fn literal_regex(q: &str) -> String {
     let mut pattern = String::new();
     for c in q.chars() {
         if let Some(other) = lower_variant(c) {
@@ -399,6 +483,7 @@ enum Kind {
     Artists,
     Albums,
     Tracks,
+    SuggestedTracks,
 }
 
 impl Kind {
@@ -414,7 +499,7 @@ impl Kind {
             }
             Self::Albums if pairs == Pairs::Read => ALBUMS_SQL,
             Self::Albums => ALBUMS.get_or_init(|| crate::catalogue::cut(ALBUMS_SQL, "pairs")),
-            Self::Tracks => editions.statement(&TRACKS, TRACKS_SQL),
+            Self::Tracks | Self::SuggestedTracks => editions.statement(&TRACKS, TRACKS_SQL),
         }
     }
 }
@@ -481,7 +566,7 @@ impl Pairs {
 /// (dropped it, or took the API's right to read it), or anything else, a timeout or cancellation
 /// included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(crate) enum Failure {
     Withdrawn,
     Other,
 }
@@ -506,13 +591,13 @@ fn contains(value: &str) -> String {
     format!("%{}%", like(value, false))
 }
 
-async fn run<T>(
+async fn run<T, E: Into<Failure>>(
     db: &impl PgQuery,
     wanted: bool,
     statement: (Kind, Editions, Pairs),
     query: &SearchQuery,
     only: Option<&[String]>,
-    hit: fn(&Row) -> Result<T, Error>,
+    hit: fn(&Row) -> Result<T, E>,
 ) -> Result<Vec<T>, Failure> {
     if !wanted {
         return Ok(Vec::new());
@@ -526,7 +611,10 @@ async fn run<T>(
         }
     }
     if reads == 1 {
-        return Ok(rows.iter().map(hit).collect::<Result<_, _>>()?);
+        return rows
+            .iter()
+            .map(|row| hit(row).map_err(Into::into))
+            .collect();
     }
     Ok(ranked(db, rows, hit, |_| 0)
         .await?
@@ -553,7 +641,11 @@ impl SearchQuery {
 }
 
 pub(crate) fn prefixes(text: &str) -> impl Iterator<Item = String> {
-    let pattern = like_pattern(text);
+    let pattern = if only_marks(text) {
+        literal_pattern(text)
+    } else {
+        like_pattern(text)
+    };
     let mut chars = pattern.chars();
     let alternate = chars.next().and_then(lower_variant).map(|mut other| {
         other.push_str(chars.as_str());
@@ -564,15 +656,15 @@ pub(crate) fn prefixes(text: &str) -> impl Iterator<Item = String> {
 
 // Merge in SQL order, including the title before printed-title substitution. Keep the highest
 // scoring edition of each recording before applying the caller's limits.
-pub(crate) async fn ranked<T>(
+pub(crate) async fn ranked<T, E: Into<Failure>>(
     db: &impl PgQuery,
     rows: Vec<Row>,
-    hit: fn(&Row) -> Result<T, Error>,
+    hit: fn(&Row) -> Result<T, E>,
     kind: fn(&T) -> u8,
-) -> Result<Vec<T>, Error> {
+) -> Result<Vec<T>, Failure> {
     let mut ranked = Vec::new();
     for row in &rows {
-        let item = hit(row)?;
+        let item = hit(row).map_err(Into::into)?;
         ranked.push((
             kind(&item),
             row.try_get::<_, f64>("score")?,
@@ -632,8 +724,8 @@ impl Tag {
         {
             Some(format!(
                 "(?:{}|{})",
-                literal_pattern(&searched(value)),
-                literal_pattern(&searched(&other))
+                literal_regex(&searched(value)),
+                literal_regex(&searched(&other))
             ))
         } else {
             exact_pattern(value)
@@ -656,6 +748,14 @@ async fn search_rows(
 ) -> Result<Vec<Row>, Failure> {
     let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
     let filters = &query.filters;
+    let marks = filters.is_empty() && only_marks(&query.text);
+    let text = if marks { "" } else { query.text.as_str() };
+    // With a tag the text already matches anywhere (`wide`).
+    let openings = if filters.is_empty() && !marks {
+        openings(&query.text)
+    } else {
+        Vec::new()
+    };
     let artist = Tag::new(filters.artist.as_deref(), contains);
     let album = Tag::new(filters.album.as_deref(), contains);
     let track = Tag::new(filters.track.as_deref(), contains);
@@ -668,11 +768,12 @@ async fn search_rows(
     let new = filters.new;
     let text_exact = exact_pattern(&query.text);
     let base = [
-        (&query.text as &(dyn ToSql + Sync), Type::TEXT),
+        (&text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
         (&pattern, Type::TEXT),
         (&only, Type::TEXT_ARRAY),
     ];
+    let prefix = matches!(kind, Kind::SuggestedTracks);
     let artist_text;
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
         Kind::Artists => {
@@ -708,7 +809,7 @@ async fn search_rows(
             (&genre.alternate, Type::TEXT),
             (&label.alternate, Type::TEXT),
         ],
-        Kind::Tracks => vec![
+        Kind::Tracks | Kind::SuggestedTracks => vec![
             (&artist.pattern, Type::TEXT),
             (&album.pattern, Type::TEXT),
             (&track.pattern, Type::TEXT),
@@ -739,6 +840,10 @@ async fn search_rows(
     let mut params: Vec<_> = base.into_iter().chain(own).collect();
     if matches!(kind, Kind::Albums) && !unicode {
         params.truncate(17);
+    }
+    params.push((&openings, Type::TEXT_ARRAY));
+    if matches!(kind, Kind::Tracks | Kind::SuggestedTracks) {
+        params.push((&prefix, Type::BOOL));
     }
     db.query_with_overlays(kind.statement(editions, pairs, unicode), &params)
         .await
@@ -793,7 +898,44 @@ pub(crate) fn track(row: &Row) -> Result<TrackHit, Error> {
         track_id: None,
         explicit: None,
         position: at("medium_no").zip(at("track_no")),
+        other_prints: Vec::new(),
     })
+}
+
+fn matched_track(row: &Row) -> Result<TrackHit, Failure> {
+    let mut hit = track(row)?;
+    if let Some(json) = row.try_get::<_, Option<String>>("other_prints")? {
+        hit.other_prints = serde_json::from_str(&json).map_err(|_| Failure::Other)?;
+    }
+    Ok(hit)
+}
+
+pub(crate) async fn suggested_tracks(
+    db: &impl PgQuery,
+    text: String,
+    limit: usize,
+) -> Result<Vec<(TrackHit, Option<String>)>, StoreError> {
+    let editions = Editions::read(db).await?;
+    let query = SearchQuery {
+        q: text.clone(),
+        text,
+        limit,
+        filters: Filters::default(),
+        artists: false,
+        albums: false,
+        tracks: true,
+        playable: false,
+    };
+    run(
+        db,
+        true,
+        (Kind::SuggestedTracks, editions, Pairs::Cut),
+        &query,
+        None,
+        |row| Ok::<_, Failure>((matched_track(row)?, row.try_get("group_mbid")?)),
+    )
+    .await
+    .map_err(|_| StoreError)
 }
 
 pub(crate) async fn recordings(
@@ -825,9 +967,6 @@ pub(crate) async fn search_mirror(
     query: &SearchQuery,
     only: Option<&[String]>,
 ) -> Result<SearchResults, StoreError> {
-    if !query.text.chars().any(char::is_alphanumeric) && query.filters.is_empty() {
-        return Ok(SearchResults::default());
-    }
     let only = match only {
         Some(recordings) => Some(Only::read(db, recordings).await?),
         None => None,
@@ -924,7 +1063,7 @@ async fn search_once(
             (Kind::Tracks, editions, pairs),
             query,
             tracks_only,
-            track,
+            matched_track,
         ),
     )
     .await?;
@@ -954,7 +1093,7 @@ async fn search_once(
                 (Kind::Tracks, editions, pairs),
                 query,
                 tracks_only,
-                track,
+                matched_track,
             ),
         )
         .await?;

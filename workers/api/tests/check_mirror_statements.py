@@ -100,7 +100,7 @@ SLOW_FILTERS = {
     ("catalogue_search.rs", "mb_search_artist"): {7},
     ("catalogue_search.rs", "mb_search_album"): {5, 6, 7, 9, 11},
     # The Unicode album statement has the same single-filter plans. Pin its exact SQL.
-    ("catalogue_search.rs:e2aca927", "mb_search_album"): {5, 6, 7, 9, 11},
+    ("catalogue_search.rs:a01a26a2", "mb_search_album"): {5, 6, 7, 9, 11},
     ("catalogue_search.rs", "mb_search_track"): {7, 8, 10, 12, 13},
 }
 # Statements that name the album's artist next to a song, by file and digest. Editing one ends its exception.

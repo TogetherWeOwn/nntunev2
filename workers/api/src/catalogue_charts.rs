@@ -306,6 +306,7 @@ mod tests {
             track_id: None,
             explicit: None,
             position: None,
+            other_prints: Vec::new(),
         }
     }
 

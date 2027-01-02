@@ -455,6 +455,2072 @@ async fn punctuation_matches_its_own_spellings_and_no_other_character() {
         set(found.albums.iter().map(|a| &*a.title)),
         set(["Qqqqa-b", "Qqqqa‐b"])
     );
+    tx.rollback().await.unwrap();
+    // Not a test of its own: ci.yml expects exactly eight in this module.
+    a_name_is_found_behind_the_mark_it_opens_with(&client.transaction().await.unwrap()).await;
+}
+
+async fn a_name_is_found_behind_the_mark_it_opens_with(tx: &Transaction<'_>) {
+    let names = [
+        "#ZZSELFIE",
+        "#İzzmir",
+        "“Zzheroes”",
+        "$zzuicide$",
+        "!!!",
+        "%_zz",
+        "Zzking Tune",
+        "“Zzking”",
+    ];
+    seed(tx, &names.map(|name| (name, 0))).await;
+    // An album of one release, which the search view leaves out.
+    seed_group(tx, "¿Zzlone?", 1).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let mut wrong = Vec::new();
+    for (typed, want) in [
+        ("#ZZSELFIE", &["#ZZSELFIE"][..]),
+        ("#İzzmir", &["#İzzmir"]),
+        ("İzzmir", &["#İzzmir"]),
+        ("zzselfie", &["#ZZSELFIE"]),
+        ("zzself", &["#ZZSELFIE"]),
+        ("$zzselfie", &[]),
+        ("“Zzheroes”", &["“Zzheroes”"]),
+        ("\"zzheroes\"", &["“Zzheroes”"]),
+        ("zzheroes", &["“Zzheroes”"]),
+        ("$zzuicide$", &["$zzuicide$"]),
+        ("zzuicide$", &["$zzuicide$"]),
+        ("zzuicide!", &[]),
+        ("!!!", &["!!!"]),
+        ("!!", &["!!!"]),
+        ("!?", &[]),
+        ("%_", &["%_zz"]),
+        // The whole name ranks above a longer one, as it does without marks.
+        ("zzking", &["“Zzking”", "Zzking Tune"]),
+    ] {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let found = search(tx, typed).await;
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&raw).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(tx, &suggest)
+            .await
+            .unwrap();
+        let suggested = |kind| {
+            (suggested.iter())
+                .filter(|s| s.kind == kind)
+                .map(|s| s.title.clone())
+                .collect::<Vec<_>>()
+        };
+        use crate::catalogue_suggest::Kind;
+        for (place, titles) in [
+            (
+                "artists",
+                found.artists.into_iter().map(|a| a.name).collect(),
+            ),
+            (
+                "albums",
+                found.albums.into_iter().map(|a| a.title).collect(),
+            ),
+            ("songs", found.tracks.into_iter().map(|t| t.title).collect()),
+            ("suggested artists", suggested(Kind::Artist)),
+            ("suggested albums", suggested(Kind::Album)),
+            ("suggested songs", suggested(Kind::Track)),
+        ] {
+            let titles: Vec<String> = titles;
+            // Artists also match by their letters alone, whatever the marks.
+            let letters = want.is_empty() && place == "artists";
+            if titles != want && !letters {
+                wrong.push(format!("{typed} in {place}: {titles:?}"));
+            }
+        }
+    }
+    let lone = search(tx, "zzlone").await;
+    if !lone.albums.iter().any(|a| a.title == "¿Zzlone?") {
+        wrong.push(format!("zzlone: {:?}", lone.albums));
+    }
+
+    // An edition that prints the name without its marks is still the same song, listed once.
+    before_titles(tx).await;
+    tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await
+        .unwrap();
+    tx.batch_execute(&format!(
+        "{TITLES};
+         UPDATE public.mb_track t SET title = 'Zzheroes' FROM public.mb_release r
+           WHERE r.mbid = t.release_mbid AND r.title = '“Zzheroes”';
+         {EDITION_INDEX}"
+    ))
+    .await
+    .unwrap();
+    let songs = search(tx, "zzheroes").await.tracks.len();
+    let suggest = crate::catalogue_suggest::parse_suggest_query("q=zzheroes").unwrap();
+    let suggested = crate::catalogue_suggest::suggest_mirror(tx, &suggest)
+        .await
+        .unwrap();
+    let kind = crate::catalogue_suggest::Kind::Track;
+    let suggested = suggested.iter().filter(|s| s.kind == kind).count();
+    if (songs, suggested) != (1, 1) {
+        wrong.push(format!(
+            "with editions: {songs} songs, {suggested} suggested"
+        ));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_quoted_single_release_album_and_marked_display_alias_are_found() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    // 100 longer single-release titles sort before the closing quote (` ` < `”`).
+    seed_group(&tx, "“Zzheroes”", 1).await;
+    for n in 1..=100 {
+        seed_group(&tx, &format!("“Zzheroes Live {n}”"), 1).await;
+    }
+    // A five-release symbol-only recording whose display alias opens with a mark.
+    seed(&tx, &[("!!*", 0)]).await;
+    tx.execute(
+        "INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+         SELECT mbid, '#Zzalias' FROM public.mb_recording WHERE title = '!!*'",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let suggested = async |typed: &str, kind: Kind| {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = parse_suggest_query(&raw).unwrap();
+        suggest_mirror(&tx, &query)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == kind)
+            .map(|s| s.title)
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = Vec::new();
+    for typed in ["“Zzheroes”", "\"Zzheroes\""] {
+        let albums: Vec<_> = search(&tx, typed)
+            .await
+            .albums
+            .into_iter()
+            .map(|a| a.title)
+            .collect();
+        if albums != ["“Zzheroes”"] {
+            wrong.push(format!("{typed} albums: {albums:?}"));
+        }
+        let sug = suggested(typed, Kind::Album).await;
+        if sug != ["“Zzheroes”"] {
+            wrong.push(format!("{typed} suggested albums: {sug:?}"));
+        }
+    }
+    for (typed, want) in [
+        ("!!*", &["#Zzalias"][..]),
+        ("#Zzalias", &["#Zzalias"]),
+        ("zzalias", &["#Zzalias"]),
+        ("$zzalias", &[]),
+    ] {
+        let tracks: Vec<_> = search(&tx, typed)
+            .await
+            .tracks
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        if tracks != want {
+            wrong.push(format!("{typed} songs: {tracks:?}"));
+        }
+        let sug = suggested(typed, Kind::Track).await;
+        if sug != want {
+            wrong.push(format!("{typed} suggested songs: {sug:?}"));
+        }
+    }
+    // An edition printing the alias without its mark still lists the song once.
+    before_titles(&tx).await;
+    tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await
+        .unwrap();
+    tx.batch_execute(&format!(
+        "{TITLES};
+         UPDATE public.mb_track t SET title = 'Zzalias' FROM public.mb_release r
+           WHERE r.mbid = t.release_mbid AND r.title = '!!*';
+         {EDITION_INDEX}"
+    ))
+    .await
+    .unwrap();
+    let songs = search(&tx, "zzalias").await.tracks.len();
+    let sug = suggested("zzalias", Kind::Track).await.len();
+    if (songs, sug) != (1, 1) {
+        wrong.push(format!(
+            "alias with edition: {songs} songs, {sug} suggested"
+        ));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_whole_single_release_album_beats_a_hundred_earlier_sorting_neighbors() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    // ASCII `-` sorts before U+2010 and ` ` sorts before `”` under C ordering.
+    seed_group(&tx, "#Zzanti\u{2010}hero", 1).await;
+    for n in 1..=100 {
+        seed_group(&tx, &format!("#Zzanti-hero Live {n}"), 1).await;
+    }
+    seed_group(&tx, "“Zzrare”", 1).await;
+    for n in 1..=100 {
+        seed_group(&tx, &format!("“Zzrare Live {n}”"), 1).await;
+    }
+    for (whole, prefix) in [
+        ("“Zzellip…”", "“Zzellip Live "),
+        ("“Zzdots...”", "“Zzdots Live "),
+        ("“Zzhyph...”", "“Zzhyph-Live "),
+        ("“Zzbang?!”", "“Zzbang Live "),
+        ("“Zzspace ”", "“Zzspace Live "),
+    ] {
+        seed_group(&tx, whole, 1).await;
+        for n in 1..=100 {
+            seed_group(&tx, &format!("{prefix}{n}”"), 1).await;
+        }
+    }
+    seed_group(&tx, "“Zzwide\u{2010}hero...”", 1).await;
+    for opener in ['"', '\'', '#', '('] {
+        for n in 1..=99 {
+            seed_group(&tx, &format!("{opener}Zzwide-hero {n}"), 1).await;
+        }
+    }
+    seed_group(&tx, "“Zzsolo”", 1).await;
+    seed_group(&tx, "“Zzsolo Live 1”", 1).await;
+    // More than 256 distinct non-whole prefixes (both emoji and pure ASCII pairs).
+    seed_group(&tx, "“Zzemoji”", 1).await;
+    seed_group(&tx, "“Zzexcl”", 1).await;
+    tx.batch_execute(
+        "INSERT INTO public.mb_artist (mbid, name)
+           SELECT md5('emo' || n)::uuid, '“Zzemoji ' || chr(127744 + n) || ' Live”'
+             FROM generate_series(1, 257) n
+           UNION ALL
+           SELECT md5('exc' || n)::uuid,
+                  '“Zzexcl' || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) / 17, 1)
+                            || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) % 17, 1) || 'Live”'
+             FROM generate_series(1, 257) n;
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           SELECT md5('emo' || n)::uuid, '“Zzemoji ' || chr(127744 + n) || ' Live”', md5('emo' || n)::uuid
+             FROM generate_series(1, 257) n
+           UNION ALL
+           SELECT md5('exc' || n)::uuid,
+                  '“Zzexcl' || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) / 17, 1)
+                            || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) % 17, 1) || 'Live”',
+                  md5('exc' || n)::uuid
+             FROM generate_series(1, 257) n;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('emo' || n)::uuid, md5('emo' || n)::uuid,
+                  '“Zzemoji ' || chr(127744 + n) || ' Live”', 2020, md5('emo' || n)::uuid
+             FROM generate_series(1, 257) n
+           UNION ALL
+           SELECT md5('exc' || n)::uuid, md5('exc' || n)::uuid,
+                  '“Zzexcl' || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) / 17, 1)
+                            || substr('!\"#$%&''()*+,-./:;', 1 + (n - 1) % 17, 1) || 'Live”',
+                  2020, md5('exc' || n)::uuid
+             FROM generate_series(1, 257) n;
+         SELECT public.mb_refresh_search();
+         SET LOCAL pg_trgm.similarity_threshold = 1;",
+    )
+    .await
+    .unwrap();
+
+    let suggested = async |typed: &str| {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = parse_suggest_query(&raw).unwrap();
+        suggest_mirror(&tx, &query)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == Kind::Album)
+            .map(|s| s.title)
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = Vec::new();
+    for (typed, want) in [
+        ("#Zzanti\u{2010}hero", "#Zzanti\u{2010}hero"),
+        ("#Zzanti-hero", "#Zzanti\u{2010}hero"),
+        ("Zzrare", "“Zzrare”"),
+        ("“Zzrare”", "“Zzrare”"),
+        ("Zzellip", "“Zzellip…”"),
+        ("Zzdots", "“Zzdots...”"),
+        ("Zzhyph", "“Zzhyph...”"),
+        ("Zzbang", "“Zzbang?!”"),
+        ("Zzspace", "“Zzspace ”"),
+        ("Zzwide-hero", "“Zzwide\u{2010}hero...”"),
+        ("Zzemoji", "“Zzemoji”"),
+        ("Zzexcl", "“Zzexcl”"),
+    ] {
+        let albums: Vec<_> = search(&tx, typed)
+            .await
+            .albums
+            .into_iter()
+            .map(|a| a.title)
+            .collect();
+        if albums.first().map(String::as_str) != Some(want) {
+            wrong.push(format!("{typed} albums: {albums:?}"));
+        }
+        let sug = suggested(typed).await;
+        if sug.first().map(String::as_str) != Some(want) {
+            wrong.push(format!("{typed} suggested albums: {sug:?}"));
+        }
+    }
+    // Under 100 neighbors both unpunctuated arms match `“Zzsolo”`; UNION lists it once.
+    let solo_albums = search(&tx, "Zzsolo")
+        .await
+        .albums
+        .into_iter()
+        .filter(|a| a.title == "“Zzsolo”")
+        .count();
+    let solo_sug = suggested("Zzsolo")
+        .await
+        .into_iter()
+        .filter(|t| t == "“Zzsolo”")
+        .count();
+    if (solo_albums, solo_sug) != (1, 1) {
+        wrong.push(format!(
+            "Zzsolo count: {solo_albums} albums, {solo_sug} suggested"
+        ));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_elsewhere() {
+    use crate::catalogue_suggest::{parse_suggest_query, suggest_mirror, Kind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    before_titles(&tx).await;
+    tx.batch_execute(crate::catalogue::checkpoints::CONFIRMED)
+        .await
+        .unwrap();
+    tx.batch_execute(&format!(
+        "{TITLES};
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('sig-a')::uuid, 'Sig Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('sig-g')::uuid, 'Sig Group', md5('sig-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('sig-r' || n)::uuid, md5('sig-a')::uuid, 'Sig Group', 2020, md5('sig-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('sig-t')::uuid, md5('sig-r1')::uuid, '#Zzsignal');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('sig-r' || n)::uuid, md5('sig-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         SELECT public.mb_refresh_search();
+         {EDITION_INDEX}"
+    ))
+    .await
+    .unwrap();
+    let rel1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE title = '#Zzsignal'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let rel2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('sig-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&rel1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN 'Different Name'
+                                                              WHEN $2::text::uuid THEN 'Zzsignal' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&rel1, &rel2],
+    )
+    .await
+    .unwrap();
+    let suggested = async |typed: &str| {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = parse_suggest_query(&raw).unwrap();
+        suggest_mirror(&tx, &query)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == Kind::Track)
+            .collect::<Vec<_>>()
+    };
+    let art = |release: &str| Some(format!("/v1/releases/{release}/art"));
+
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel2));
+
+    let found = search(&tx, "#Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("#Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel2));
+
+    // Unequal scores (`Radio Edit` / `Live`) still win while canonical prints `Different Name`.
+    for edition in ["Zzsignal (Radio Edit)", "Zzsignal Live"] {
+        tx.execute(
+            "UPDATE public.mb_track SET title = $1 WHERE release_mbid = $2::text::uuid",
+            &[&edition, &rel2],
+        )
+        .await
+        .unwrap();
+        for typed in ["Zzsignal", "#Zzsignal"] {
+            let found = search(&tx, typed).await.tracks;
+            assert_eq!(found.len(), 1, "{edition} / {typed}");
+            assert_eq!(found[0].title, edition);
+            assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+            assert_eq!(found[0].position, Some((1, 1)));
+            let sug = suggested(typed).await;
+            assert_eq!(sug.len(), 1, "{edition} / {typed}");
+            assert_eq!(sug[0].title, edition);
+            assert_eq!(sug[0].art_url, art(&rel2));
+        }
+    }
+
+    // When the canonical release prints `#Zzsignal`, it beats the lower-scoring edition.
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN NULL
+                                                              WHEN $2::text::uuid THEN 'Zzsignal (Radio Edit)' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&rel1, &rel2],
+    )
+    .await
+    .unwrap();
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "#Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel1.as_str()));
+    assert_eq!(found[0].position, None);
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "#Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel1));
+
+    // Equal-score tie with canonical printing `#Zzsignal`: unmarked picks edition, marked picks canonical.
+    tx.execute(
+        "UPDATE public.mb_track SET title = 'Zzsignal' WHERE release_mbid = $1::text::uuid",
+        &[&rel2],
+    )
+    .await
+    .unwrap();
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel2));
+
+    let found = search(&tx, "#Zzsignal").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "#Zzsignal");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(rel1.as_str()));
+    assert_eq!(found[0].position, None);
+    let sug = suggested("#Zzsignal").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "#Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel1));
+
+    // Only the edition carries the searched words.
+    tx.batch_execute("SAVEPOINT marked_edition").await.unwrap();
+    tx.execute(
+        "UPDATE public.mb_recording SET title = 'Different Name' WHERE mbid = md5('sig-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '#Zzsignal' WHERE release_mbid = $1::text::uuid",
+        &[&rel2],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for typed in ["Zzsignal", "#Zzsignal"] {
+        let found = search(&tx, typed).await.tracks;
+        let sug = suggested(typed).await;
+        assert_eq!((found.len(), sug.len()), (1, 1), "{typed}");
+        assert_eq!(found[0].title, "#Zzsignal");
+        assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+        assert_eq!(found[0].position, Some((1, 1)));
+        assert_eq!(sug[0].title, "#Zzsignal");
+        assert_eq!(sug[0].art_url, art(&rel2));
+    }
+
+    tx.batch_execute("ROLLBACK TO SAVEPOINT marked_edition")
+        .await
+        .unwrap();
+
+    // Display-alias recording `!!*` (`#Zzals`) with unrelated canonical title still picks the edition.
+    tx.batch_execute(
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('als-a')::uuid, 'Als Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('als-g')::uuid, 'Als Group', md5('als-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('als-r' || n)::uuid, md5('als-a')::uuid, 'Als Group', 2020, md5('als-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('als-t')::uuid, md5('als-r1')::uuid, '!!*');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('als-r' || n)::uuid, md5('als-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('als-t')::uuid, '#Zzals');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let a1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE mbid = md5('als-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let a2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('als-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&a1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN 'Different Name'
+                                                              WHEN $2::text::uuid THEN 'Zzals (Radio Edit)' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&a1, &a2],
+    )
+    .await
+    .unwrap();
+    let found = search(&tx, "Zzals").await.tracks;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Zzals (Radio Edit)");
+    assert_eq!(found[0].release_mbid.as_deref(), Some(a2.as_str()));
+    assert_eq!(found[0].position, Some((1, 1)));
+    let sug = suggested("Zzals").await;
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].title, "Zzals (Radio Edit)");
+    assert_eq!(sug[0].art_url, art(&a2));
+
+    // Display-alias cutoff: 7 competing editions keep the radio edit 8th; 8 push it out without Different Name.
+    tx.batch_execute("SAVEPOINT sp_als").await.unwrap();
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Zzals {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let sug = suggested("Zzals").await;
+    let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Zzals 1",
+            "Zzals 2",
+            "Zzals 3",
+            "Zzals 4",
+            "Zzals 5",
+            "Zzals 6",
+            "Zzals 7",
+            "Zzals (Radio Edit)"
+        ]
+    );
+    assert_eq!(sug[7].art_url, art(&a2));
+
+    seed_editions(&tx, "Zzals 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let sug = suggested("Zzals").await;
+    let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Zzals 1", "Zzals 2", "Zzals 3", "Zzals 4", "Zzals 5", "Zzals 6", "Zzals 7", "Zzals 8"]
+    );
+    let found = search(&tx, "Zzals").await.tracks;
+    assert!(!found.iter().any(|t| t.title == "Different Name"));
+    assert!(found.iter().any(|t| t.title == "Zzals (Radio Edit)"
+        && t.release_mbid.as_deref() == Some(a2.as_str())
+        && t.position == Some((1, 1))));
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_als")
+        .await
+        .unwrap();
+
+    // Reset #Zzsignal: canonical prints Different Name, second release prints Zzsignal (Radio Edit).
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN 'Different Name'
+                                                              WHEN $2::text::uuid THEN 'Zzsignal (Radio Edit)' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&rel1, &rel2],
+    )
+    .await
+    .unwrap();
+
+    // Suggest cutoff: 7 competitors keep radio edit 8th; 8 and 9 return Zzsignal 1..8 (no Different Name).
+    tx.batch_execute("SAVEPOINT sp_sig_ed").await.unwrap();
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Zzsignal {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for typed in ["Zzsignal", "#Zzsignal"] {
+        let sug = suggested(typed).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Zzsignal 1",
+                "Zzsignal 2",
+                "Zzsignal 3",
+                "Zzsignal 4",
+                "Zzsignal 5",
+                "Zzsignal 6",
+                "Zzsignal 7",
+                "Zzsignal (Radio Edit)"
+            ],
+            "{typed}"
+        );
+        assert_eq!(sug[7].art_url, art(&rel2), "{typed}");
+    }
+
+    seed_editions(&tx, "Zzsignal 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for typed in ["Zzsignal", "#Zzsignal"] {
+        let sug = suggested(typed).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Zzsignal 1",
+                "Zzsignal 2",
+                "Zzsignal 3",
+                "Zzsignal 4",
+                "Zzsignal 5",
+                "Zzsignal 6",
+                "Zzsignal 7",
+                "Zzsignal 8"
+            ],
+            "{typed}"
+        );
+    }
+    let found = search(&tx, "Zzsignal").await.tracks;
+    assert_eq!(found.len(), 9);
+    assert!(!found.iter().any(|t| t.title == "Different Name"));
+    assert!(found.iter().any(|t| t.title == "Zzsignal (Radio Edit)"
+        && t.release_mbid.as_deref() == Some(rel2.as_str())
+        && t.position == Some((1, 1))));
+
+    seed_editions(&tx, "Zzsignal 9", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let sug = suggested("Zzsignal").await;
+    let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Zzsignal 1",
+            "Zzsignal 2",
+            "Zzsignal 3",
+            "Zzsignal 4",
+            "Zzsignal 5",
+            "Zzsignal 6",
+            "Zzsignal 7",
+            "Zzsignal 8"
+        ]
+    );
+
+    // Cleared canonical print (#Zzsignal) still appears first even behind 9 competing editions.
+    tx.execute(
+        "UPDATE public.mb_track SET title = NULL WHERE release_mbid = $1::text::uuid",
+        &[&rel1],
+    )
+    .await
+    .unwrap();
+    let sug = suggested("Zzsignal").await;
+    assert_eq!(sug.len(), 8);
+    assert_eq!(sug[0].title, "#Zzsignal");
+    assert_eq!(sug[0].art_url, art(&rel1));
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_ed")
+        .await
+        .unwrap();
+
+    // Full search scored cutoff: 10 higher-pop direct tracks leave no Different Name.
+    tx.batch_execute("SAVEPOINT sp_sig_scored").await.unwrap();
+    for n in 1..=10 {
+        seed_group(&tx, &format!("Zzsignal {n:02}"), 30).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let found = search(&tx, "Zzsignal").await.tracks;
+    let want: Vec<_> = (1..=10).map(|n| format!("Zzsignal {n:02} Song")).collect();
+    let got: Vec<_> = found.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(got, want);
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_scored")
+        .await
+        .unwrap();
+
+    // No matching edition control: rel2 prints Other Name behind 8 competitors, leaving no Different Name.
+    tx.batch_execute("SAVEPOINT sp_sig_noed").await.unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = 'Other Name' WHERE release_mbid = $1::text::uuid",
+        &[&rel2],
+    )
+    .await
+    .unwrap();
+    for n in 1..=8 {
+        seed_editions(&tx, &format!("Zzsignal {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let want = [
+        "Zzsignal 1",
+        "Zzsignal 2",
+        "Zzsignal 3",
+        "Zzsignal 4",
+        "Zzsignal 5",
+        "Zzsignal 6",
+        "Zzsignal 7",
+        "Zzsignal 8",
+    ];
+    let sug = suggested("Zzsignal").await;
+    let sug_titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(sug_titles, want);
+    let found = search(&tx, "Zzsignal").await.tracks;
+    let found_titles: Vec<_> = found.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(found_titles, want);
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_sig_noed")
+        .await
+        .unwrap();
+
+    // Marks-only literal path: canonical printed titles are checked and editions stay eligible.
+    tx.batch_execute(
+        "SAVEPOINT sp_marks;
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('mrk-a')::uuid, 'Marks Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('mrk-g')::uuid, 'Marks Group', md5('mrk-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('mrk-r' || n)::uuid, md5('mrk-a')::uuid, 'Marks Group', 2020, md5('mrk-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('mrk-t')::uuid, md5('mrk-r1')::uuid, '!!! Studio');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('mrk-r' || n)::uuid, md5('mrk-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let m1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE mbid = md5('mrk-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let m2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('mrk-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&m1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE WHEN release_mbid = $1::text::uuid THEN '!!!'
+                                                ELSE 'Different Name' END
+           WHERE recording_mbid = md5('mrk-t')::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    let check_marks = async |case: &str, want: &str, release: &str, pos: Option<(i16, i16)>| {
+        let found = search(&tx, "!!!").await.tracks;
+        assert_eq!(found.len(), 1, "{case} search len");
+        assert_eq!(found[0].title, want, "{case} search title");
+        assert_eq!(
+            found[0].release_mbid.as_deref(),
+            Some(release),
+            "{case} search rel"
+        );
+        assert_eq!(found[0].position, pos, "{case} search pos");
+        let sug = suggested("!!!").await;
+        assert_eq!(sug.len(), 1, "{case} sug len");
+        assert_eq!(sug[0].title, want, "{case} sug title");
+        assert_eq!(sug[0].art_url, art(release), "{case} sug art");
+    };
+    check_marks("studio rec vs exact ed", "!!!", &m2, Some((1, 1))).await;
+
+    // Control: renaming the recording to Zzcontrol preserves the same edition match.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = 'Zzcontrol' WHERE mbid = md5('mrk-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    check_marks("zzcontrol vs exact ed", "!!!", &m2, Some((1, 1))).await;
+
+    // Exact recording vs radio edit and longer recording vs live edit both keep the matching edition.
+    for (case, rec, ed) in [
+        ("exact rec vs radio edit", "!!!", "!!! (Radio Edit)"),
+        ("studio rec vs live edit", "!!! Studio", "!!! Live"),
+    ] {
+        tx.execute(
+            "UPDATE public.mb_recording SET title = $1 WHERE mbid = md5('mrk-t')::uuid",
+            &[&rec],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE public.mb_track SET title = $1 WHERE release_mbid = $2::text::uuid",
+            &[&ed, &m2],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+        check_marks(case, ed, &m2, Some((1, 1))).await;
+    }
+
+    // Display-alias marks-only matches follow the same printed-title rule.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '???' WHERE mbid = md5('mrk-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('mrk-t')::uuid, '!!! Studio');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '!!!' WHERE release_mbid = $1::text::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    check_marks("alias studio vs exact ed", "!!!", &m2, Some((1, 1))).await;
+    tx.execute(
+        "UPDATE public.mb_recording_display_title SET title = '!!!' WHERE recording_mbid = md5('mrk-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '!!! Live' WHERE release_mbid = $1::text::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    check_marks("alias exact vs live ed", "!!! Live", &m2, Some((1, 1))).await;
+    tx.batch_execute(
+        "DELETE FROM public.mb_recording_display_title WHERE recording_mbid = md5('mrk-t')::uuid",
+    )
+    .await
+    .unwrap();
+
+    // No matching edition leaves no track row in either path.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!!' WHERE mbid = md5('mrk-t')::uuid;
+         UPDATE public.mb_track SET title = 'Different Name' WHERE recording_mbid = md5('mrk-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    assert!(search(&tx, "!!!").await.tracks.is_empty());
+    assert!(suggested("!!!").await.is_empty());
+
+    // Canonical NULL beats a radio edit when canonical is exact, and yields to an exact edition when longer.
+    tx.execute(
+        "UPDATE public.mb_recording SET title = '!!! Studio' WHERE mbid = md5('mrk-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = CASE release_mbid WHEN $1::text::uuid THEN NULL
+                                                              WHEN $2::text::uuid THEN '!!!' END
+           WHERE release_mbid IN ($1::text::uuid, $2::text::uuid)",
+        &[&m1, &m2],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    check_marks("longer canonical vs exact ed", "!!!", &m2, Some((1, 1))).await;
+
+    tx.execute(
+        "UPDATE public.mb_recording SET title = '!!!' WHERE mbid = md5('mrk-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '!!! (Radio Edit)' WHERE release_mbid = $1::text::uuid",
+        &[&m2],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    check_marks("exact canonical vs radio edit", "!!!", &m1, None).await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_marks")
+        .await
+        .unwrap();
+
+    // Printed-title ranking: canonical prints are scored as displayed, not by the hidden recording title.
+    tx.batch_execute(
+        "SAVEPOINT sp_printed_rank;
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('pr-a')::uuid, 'Print Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('pr-g')::uuid, 'Print Group', md5('pr-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('pr-r' || n)::uuid, md5('pr-a')::uuid, 'Print Group', 2020, md5('pr-g')::uuid
+           FROM generate_series(1, 5) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           VALUES (md5('pr-t')::uuid, md5('pr-r1')::uuid, '#Night');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('pr-r' || n)::uuid, md5('pr-t')::uuid, 1, 1 FROM generate_series(1, 5) n;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let n1: String = tx
+        .query_one(
+            "SELECT release_mbid::text FROM public.mb_search_track WHERE mbid = md5('pr-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let n2: String = tx
+        .query_one(
+            "SELECT mbid::text FROM public.mb_release
+               WHERE release_group_mbid = md5('pr-g')::uuid AND mbid <> $1::text::uuid
+               ORDER BY mbid LIMIT 1",
+            &[&n1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let check_printed =
+        async |case: &str, q: &str, want: &str, release: &str, pos: Option<(i16, i16)>| {
+            let found = search(&tx, q).await.tracks;
+            assert_eq!(found.len(), 1, "{case} [{q}] search len");
+            assert_eq!(found[0].title, want, "{case} [{q}] search title");
+            assert_eq!(
+                found[0].release_mbid.as_deref(),
+                Some(release),
+                "{case} [{q}] search rel"
+            );
+            assert_eq!(found[0].position, pos, "{case} [{q}] search pos");
+            let sug = suggested(q).await;
+            assert_eq!(sug.len(), 1, "{case} [{q}] sug len");
+            assert_eq!(sug[0].title, want, "{case} [{q}] sug title");
+            assert_eq!(sug[0].art_url, art(release), "{case} [{q}] sug art");
+        };
+    let set_prints = async |canon: Option<&str>, alt: &str| {
+        tx.execute(
+            "UPDATE public.mb_track SET title = CASE release_mbid
+               WHEN $1::text::uuid THEN $3::text
+               WHEN $2::text::uuid THEN $4::text
+               ELSE 'Other Name' END
+             WHERE recording_mbid = md5('pr-t')::uuid",
+            &[&n1, &n2, &canon, &alt],
+        )
+        .await
+        .unwrap();
+    };
+
+    // Core #Night / #Nightmare cases, radio edit, and canonical print controls.
+    for (case, canon, alt, q, want, rel, pos) in [
+        (
+            "nightmare vs night",
+            Some("#Nightmare"),
+            "Night",
+            "#Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "nightmare vs night",
+            Some("#Nightmare"),
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "nightmare vs radio",
+            Some("#Nightmare"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "nightmare vs radio",
+            Some("#Nightmare"),
+            "Night (Radio Edit)",
+            "#Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "diff vs radio",
+            Some("Different Name"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "unmarked nightmare vs night",
+            Some("Nightmare"),
+            "Night",
+            "#Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "unmarked nightmare vs night",
+            Some("Nightmare"),
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "unmarked nightmare vs radio",
+            Some("Nightmare"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bang vs exact",
+            Some("Night!"),
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bang vs exact",
+            Some("Night!"),
+            "Night",
+            "#Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "#Night",
+            "#Night (Acoustic)",
+            &n1,
+            Some((1, 1)),
+        ),
+        (
+            "acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs night",
+            None,
+            "Night",
+            "#Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+        (
+            "null vs night",
+            None,
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs radio",
+            None,
+            "Night (Radio Edit)",
+            "Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+    ] {
+        set_prints(canon, alt).await;
+        check_printed(case, q, want, rel, pos).await;
+    }
+
+    // Multi-position on canonical: 1-1 prints #Nightmare while 2-1 prints Night.
+    tx.batch_execute("SAVEPOINT sp_multipos").await.unwrap();
+    set_prints(Some("#Nightmare"), "Other Name").await;
+    tx.execute(
+        "INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           VALUES ($1::text::uuid, md5('pr-t')::uuid, 2, 1, 'Night')",
+        &[&n1],
+    )
+    .await
+    .unwrap();
+    for q in ["#Night", "Night"] {
+        check_printed("multipos canon 2-1", q, "Night", &n1, Some((2, 1))).await;
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_multipos")
+        .await
+        .unwrap();
+
+    // Display alias (!!* aliased to #Night) follows the same printed-title rule.
+    tx.batch_execute("SAVEPOINT sp_pr_alias").await.unwrap();
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!*' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '#Night');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night").await;
+    for q in ["#Night", "Night"] {
+        check_printed("alias vs night", q, "Night", &n2, Some((1, 1))).await;
+    }
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed("alias vs radio", q, "Night (Radio Edit)", &n2, Some((1, 1))).await;
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_alias")
+        .await
+        .unwrap();
+
+    // Marks-only literal path: canonical !!! Studio yields to exact !!! for recording and display alias.
+    tx.batch_execute("SAVEPOINT sp_pr_marks").await.unwrap();
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!!' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("!!! Studio"), "!!!").await;
+    check_printed("marks rec studio vs exact", "!!!", "!!!", &n2, Some((1, 1))).await;
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '???' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '!!!');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    check_printed(
+        "marks alias studio vs exact",
+        "!!!",
+        "!!!",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_marks")
+        .await
+        .unwrap();
+
+    // Competing editions: 7 keep radio edit 8th; 8 push it out without letting #Nightmare appear.
+    tx.batch_execute("SAVEPOINT sp_pr_comp").await.unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Night {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Night", "#Night"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Night 1",
+                "Night 2",
+                "Night 3",
+                "Night 4",
+                "Night 5",
+                "Night 6",
+                "Night 7",
+                "Night (Radio Edit)"
+            ],
+            "night 7 comp [{q}]"
+        );
+        assert_eq!(sug[7].art_url, art(&n2), "night 7 comp [{q}] art");
+    }
+    seed_editions(&tx, "Night 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Night", "#Night"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Night 1", "Night 2", "Night 3", "Night 4", "Night 5", "Night 6", "Night 7",
+                "Night 8"
+            ],
+            "night 8 comp [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_comp")
+        .await
+        .unwrap();
+
+    // Eight longer competing editions do not drop Extended Radio Version before per-recording dedup.
+    tx.batch_execute("SAVEPOINT sp_pr_longcomp").await.unwrap();
+    set_prints(Some("#Nightmare"), "Night (Extended Radio Version)").await;
+    for n in 1..=8 {
+        seed_editions(&tx, &format!("Night (Radio Edit {n})"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Night", "#Night"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Night (Radio Edit 1)",
+                "Night (Radio Edit 2)",
+                "Night (Radio Edit 3)",
+                "Night (Radio Edit 4)",
+                "Night (Radio Edit 5)",
+                "Night (Radio Edit 6)",
+                "Night (Radio Edit 7)",
+                "Night (Radio Edit 8)",
+            ],
+            "long comp [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_pr_longcomp")
+        .await
+        .unwrap();
+
+    // Artist matches and long-word similarity must not override title-only within-recording ranking.
+    tx.batch_execute(
+        "SAVEPOINT sp_artist_tie;
+         UPDATE public.mb_artist SET name = 'Night Shift' WHERE mbid = md5('pr-a')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed(
+            "night shift vs radio",
+            q,
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+    set_prints(Some("#Nightmare"), "Night").await;
+    for q in ["#Night", "Night"] {
+        check_printed("night shift vs exact", q, "Night", &n2, Some((1, 1))).await;
+    }
+    for (case, canon, alt, q, want, rel, pos) in [
+        (
+            "night shift null vs night",
+            None,
+            "Night",
+            "#Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+        (
+            "night shift null vs night",
+            None,
+            "Night",
+            "Night",
+            "Night",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "night shift null vs radio",
+            None,
+            "Night (Radio Edit)",
+            "Night",
+            "#Night",
+            &n1,
+            None,
+        ),
+        (
+            "night shift acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "#Night",
+            "#Night (Acoustic)",
+            &n1,
+            Some((1, 1)),
+        ),
+        (
+            "night shift acoustic vs radio",
+            Some("#Night (Acoustic)"),
+            "Night (Radio Edit)",
+            "Night",
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+    ] {
+        set_prints(canon, alt).await;
+        check_printed(case, q, want, rel, pos).await;
+    }
+
+    // Display alias under Night Shift still returns the radio edit on both paths.
+    tx.batch_execute("SAVEPOINT sp_ns_alias").await.unwrap();
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '!!*' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '#Night');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed(
+            "night shift alias vs radio",
+            q,
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_ns_alias")
+        .await
+        .unwrap();
+
+    // Restoring Print Artist keeps the radio edit in both paths.
+    tx.batch_execute(
+        "UPDATE public.mb_artist SET name = 'Print Artist' WHERE mbid = md5('pr-a')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Nightmare"), "Night (Radio Edit)").await;
+    for q in ["#Night", "Night"] {
+        check_printed(
+            "print artist vs radio",
+            q,
+            "Night (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+
+    // Long prefix words (similarity > 0.80) still lose to word-exact editions for either artist.
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '#Extraordinary' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for artist in ["Print Artist", "Extraordinary Band"] {
+        tx.execute(
+            "UPDATE public.mb_artist SET name = $1 WHERE mbid = md5('pr-a')::uuid",
+            &[&artist],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+        set_prints(Some("#Extraordinarys"), "Extraordinary (Radio Edit)").await;
+        for q in ["#Extraordinary", "Extraordinary"] {
+            check_printed(artist, q, "Extraordinary (Radio Edit)", &n2, Some((1, 1))).await;
+        }
+        set_prints(Some("#Extraordinary 1"), "Extraordinary (Radio Edit)").await;
+        check_printed(
+            artist,
+            "#Extraordinary",
+            "#Extraordinary 1",
+            &n1,
+            Some((1, 1)),
+        )
+        .await;
+        check_printed(
+            artist,
+            "Extraordinary",
+            "Extraordinary (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        )
+        .await;
+    }
+    // Repeated trigrams must not qualify a longer title as whole or word-exact.
+    tx.batch_execute(
+        "SAVEPOINT sp_trigram_dup;
+         UPDATE public.mb_artist SET name = 'Print Artist' WHERE mbid = md5('pr-a')::uuid;
+         UPDATE public.mb_recording SET title = '#Banana' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for (case, canon, alt, q, want, rel, pos) in [
+        (
+            "bananana vs banana",
+            Some("#Bananana"),
+            "Banana",
+            "#Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananana vs banana",
+            Some("#Bananana"),
+            "Banana",
+            "Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananas ctrl vs banana",
+            Some("#Bananas"),
+            "Banana",
+            "#Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananana vs radio",
+            Some("#Bananana"),
+            "Banana (Radio Edit)",
+            "#Banana",
+            "Banana (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "bananana vs radio",
+            Some("#Bananana"),
+            "Banana (Radio Edit)",
+            "Banana",
+            "Banana (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs banana",
+            None,
+            "Banana",
+            "#Banana",
+            "#Banana",
+            &n1,
+            None,
+        ),
+        (
+            "null vs banana",
+            None,
+            "Banana",
+            "Banana",
+            "Banana",
+            &n2,
+            Some((1, 1)),
+        ),
+        (
+            "null vs banana radio",
+            None,
+            "Banana (Radio Edit)",
+            "Banana",
+            "#Banana",
+            &n1,
+            None,
+        ),
+        (
+            "unmarked bananana vs radio",
+            Some("Bananana"),
+            "Banana (Radio Edit)",
+            "Banana",
+            "Banana (Radio Edit)",
+            &n2,
+            Some((1, 1)),
+        ),
+    ] {
+        set_prints(canon, alt).await;
+        check_printed(case, q, want, rel, pos).await;
+    }
+
+    // Artist Banana Split still picks Banana (Radio Edit) over #Bananana.
+    tx.batch_execute(
+        "SAVEPOINT sp_bsplit;
+         UPDATE public.mb_artist SET name = 'Banana Split' WHERE mbid = md5('pr-a')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Bananana"), "Banana (Radio Edit)").await;
+    check_printed(
+        "banana split vs radio",
+        "#Banana",
+        "Banana (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_bsplit")
+        .await
+        .unwrap();
+
+    // Display alias !!* -> #Banana follows exact whole and word-start checks.
+    tx.batch_execute(
+        "SAVEPOINT sp_ban_alias;
+         UPDATE public.mb_recording SET title = '!!*' WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+           VALUES (md5('pr-t')::uuid, '#Banana');
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("#Bananana"), "Banana").await;
+    check_printed(
+        "alias #banana vs exact",
+        "#Banana",
+        "Banana",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    set_prints(Some("#Bananana"), "Banana (Radio Edit)").await;
+    check_printed(
+        "alias #banana vs radio",
+        "#Banana",
+        "Banana (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_ban_alias")
+        .await
+        .unwrap();
+
+    // Competing editions Banana 1..7 keep Radio Edit 8th; Banana 1..8 drop #Bananana.
+    tx.batch_execute("SAVEPOINT sp_ban_comp").await.unwrap();
+    set_prints(Some("#Bananana"), "Banana (Radio Edit)").await;
+    for n in 1..=7 {
+        seed_editions(&tx, &format!("Banana {n}"), 2020, 5, 1).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Banana", "#Banana"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Banana 1",
+                "Banana 2",
+                "Banana 3",
+                "Banana 4",
+                "Banana 5",
+                "Banana 6",
+                "Banana 7",
+                "Banana (Radio Edit)",
+            ],
+            "banana 7 comp [{q}]"
+        );
+        assert_eq!(sug[7].art_url, art(&n2), "banana 7 comp [{q}] art");
+    }
+    seed_editions(&tx, "Banana 8", 2020, 5, 1).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for q in ["Banana", "#Banana"] {
+        let sug = suggested(q).await;
+        let titles: Vec<_> = sug.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Banana 1", "Banana 2", "Banana 3", "Banana 4", "Banana 5", "Banana 6", "Banana 7",
+                "Banana 8",
+            ],
+            "banana 8 comp [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_ban_comp")
+        .await
+        .unwrap();
+
+    // Repeated syllable, repeated word, and repeated hyphenated syllable controls.
+    for (rec, canon, alt, q) in [
+        ("#Lalala", "#Lalalala", "Lalala", "#Lalala"),
+        ("#Night", "#Night Night", "Night", "#Night"),
+        ("#Night", "#Night Night", "Night", "Night"),
+        (
+            "#Super\u{2010}Hero",
+            "#Super\u{2010}Hero\u{2010}Hero",
+            "Super-Hero",
+            "#Super\u{2010}Hero",
+        ),
+    ] {
+        tx.execute(
+            "UPDATE public.mb_recording SET title = $1 WHERE mbid = md5('pr-t')::uuid",
+            &[&rec],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+        set_prints(Some(canon), alt).await;
+        check_printed(canon, q, alt, &n2, Some((1, 1))).await;
+    }
+
+    // Marks-only escaped underscore (___) measures unescaped length for word_start.
+    tx.batch_execute(
+        "SAVEPOINT sp_esc_marks;
+         UPDATE public.mb_recording SET title = '___' WHERE mbid = md5('pr-t')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    set_prints(Some("___Studio"), "___ (Radio Edit)").await;
+    check_printed(
+        "escaped underscore vs radio",
+        "___",
+        "___ (Radio Edit)",
+        &n2,
+        Some((1, 1)),
+    )
+    .await;
+    set_prints(Some("___ Studio"), "___").await;
+    check_printed("escaped underscore exact", "___", "___", &n2, Some((1, 1))).await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_esc_marks")
+        .await
+        .unwrap();
+
+    // Whole #Banana (5 rels) outranks #Bananana (20 rels) in tracks, albums, and artists.
+    tx.batch_execute(
+        "SAVEPOINT sp_trigram_cross;
+         DELETE FROM public.mb_track WHERE recording_mbid = md5('pr-t')::uuid;
+         DELETE FROM public.mb_recording WHERE mbid = md5('pr-t')::uuid;
+         INSERT INTO public.mb_artist (mbid, name) VALUES
+           (md5('tr-a1')::uuid, '#Banana'), (md5('tr-a2')::uuid, '#Bananana');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid) VALUES
+           (md5('tr-g1')::uuid, '#Banana', md5('tr-a1')::uuid),
+           (md5('tr-g2')::uuid, '#Bananana', md5('tr-a2')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('tr-r1-' || n)::uuid, md5('tr-a1')::uuid, '#Banana', 2020, md5('tr-g1')::uuid
+           FROM generate_series(1, 5) n
+           UNION ALL
+           SELECT md5('tr-r2-' || n)::uuid, md5('tr-a2')::uuid, '#Bananana', 2020, md5('tr-g2')::uuid
+           FROM generate_series(1, 20) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title) VALUES
+           (md5('tr-t1')::uuid, md5('tr-r1-1')::uuid, '#Banana'),
+           (md5('tr-t2')::uuid, md5('tr-r2-1')::uuid, '#Bananana');
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('tr-r1-' || n)::uuid, md5('tr-t1')::uuid, 1, 1 FROM generate_series(1, 5) n
+           UNION ALL
+           SELECT md5('tr-r2-' || n)::uuid, md5('tr-t2')::uuid, 1, 1 FROM generate_series(1, 20) n;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for q in ["#Banana", "Banana"] {
+        let res = search(&tx, q).await;
+        assert_eq!(
+            res.tracks
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            ["#Banana", "#Bananana"],
+            "cross tracks [{q}]"
+        );
+        assert_eq!(
+            res.albums
+                .iter()
+                .map(|a| a.title.as_str())
+                .collect::<Vec<_>>(),
+            ["#Banana", "#Bananana"],
+            "cross albums [{q}]"
+        );
+        assert_eq!(
+            res.artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["#Banana", "#Bananana"],
+            "cross artists [{q}]"
+        );
+    }
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_trigram_cross")
+        .await
+        .unwrap();
+
+    // Eight low-pop exact titles must not evict a high-pop prefix track in suggestions.
+    tx.batch_execute(
+        "SAVEPOINT sp_suggest_pop;
+         INSERT INTO public.mb_artist (mbid, name) VALUES (md5('sp-a')::uuid, 'Pop Artist');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid) VALUES
+           (md5('sp-g-low')::uuid, 'Low Group', md5('sp-a')::uuid),
+           (md5('sp-g-hi')::uuid, 'High Group', md5('sp-a')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('sp-rl-' || n)::uuid, md5('sp-a')::uuid, 'Low Group', 2020, md5('sp-g-low')::uuid
+           FROM generate_series(1, 5) n
+           UNION ALL
+           SELECT md5('sp-rh-' || n)::uuid, md5('sp-a')::uuid, 'High Group', 2020, md5('sp-g-hi')::uuid
+           FROM generate_series(1, 50) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('sp-tl-' || n)::uuid, md5('sp-rl-1')::uuid, 'Zzwhole' FROM generate_series(1, 8) n
+           UNION ALL
+           SELECT md5('sp-th')::uuid, md5('sp-rh-1')::uuid, 'Zzwhole Story';
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT md5('sp-rl-' || r)::uuid, md5('sp-tl-' || n)::uuid, 1, n
+           FROM generate_series(1, 5) r, generate_series(1, 8) n
+           UNION ALL
+           SELECT md5('sp-rh-' || r)::uuid, md5('sp-th')::uuid, 1, 1 FROM generate_series(1, 50) r;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    let sug = suggested("Zzwhole").await;
+    assert_eq!(
+        sug.first().map(|s| s.title.as_str()),
+        Some("Zzwhole Story"),
+        "suggest high-pop prefix [Zzwhole]"
+    );
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = '#Zzwhole'
+           WHERE mbid IN (SELECT md5('sp-tl-' || n)::uuid FROM generate_series(1, 8) n);
+         UPDATE public.mb_recording SET title = '#Zzwhole Story' WHERE mbid = md5('sp-th')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for q in ["Zzwhole", "#Zzwhole"] {
+        let sug = suggested(q).await;
+        assert_eq!(
+            sug.first().map(|s| s.title.as_str()),
+            Some("#Zzwhole Story"),
+            "suggest high-pop marked prefix [{q}]"
+        );
+    }
+    // Popularity alone would drop Nightfall. Alphabetical order would drop
+    // the higher-scoring print behind 301 editions of other recordings.
+    seed_group(&tx, "Symphony", 6).await;
+    tx.batch_execute(
+        "INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('symphony-' || n)::uuid, md5('Symphonyrelease1')::uuid,
+                  'Zznight at the Symphony ' || n FROM generate_series(1, 301) n;
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           SELECT md5('Symphonyrelease1')::uuid, md5('symphony-' || n)::uuid, disc, n + 1,
+                  CASE WHEN disc = 2 THEN 'Zzprint' END
+           FROM generate_series(1, 301) n, generate_series(1, 2) disc;
+         UPDATE public.mb_recording SET title = 'Zznightfall' WHERE mbid = md5('sp-tl-1')::uuid;
+         UPDATE public.mb_track SET title = 'Zzprint Story' WHERE release_mbid = md5('sp-rh-1')::uuid;
+         SELECT public.mb_refresh_search();",
+    )
+    .await
+    .unwrap();
+    for (q, winner) in [("Zznight", "Zznightfall"), ("Zzprint", "Zzprint Story")] {
+        let sug = suggested(q).await;
+        assert_eq!(sug.first().map(|s| s.title.as_str()), Some(winner), "{q}");
+    }
+    tx.batch_execute(
+        "ROLLBACK TO SAVEPOINT sp_suggest_pop;
+         ROLLBACK TO SAVEPOINT sp_trigram_dup;
+         ROLLBACK TO SAVEPOINT sp_artist_tie;
+         ROLLBACK TO SAVEPOINT sp_printed_rank",
+    )
+    .await
+    .unwrap();
+
+    // Reuse sig-t (#Zzsignal) alone so no duplicate #Zzsignal matches and fewer refreshes run.
+    tx.batch_execute("SAVEPOINT sp_canon_playable")
+        .await
+        .unwrap();
+    let playable_of = |rec_id: &str, copies: &[(&str, (i16, i16), &str)]| {
+        let mut p = crate::catalogue::Playable::default();
+        for &(rel, pos, tid) in copies {
+            p.add(
+                rec_id.to_owned(),
+                crate::catalogue::Audio {
+                    release: Some(rel.to_owned()),
+                    track_id: Some(tid.to_owned()),
+                    position: Some(pos),
+                },
+            );
+        }
+        p
+    };
+    let check_playable = async |case: &str,
+                                q: &str,
+                                want_title: &str,
+                                want_rel: &str,
+                                want_pos: Option<(i16, i16)>,
+                                copies: &[(&str, (i16, i16), &str)],
+                                want_avail: bool,
+                                want_tid: Option<&str>| {
+        let mut found = search(&tx, q).await.tracks;
+        assert_eq!(found.len(), 1, "{case} [{q}] len");
+        let hit = &mut found[0];
+        assert_eq!(hit.title, want_title, "{case} [{q}] title");
+        assert_eq!(
+            hit.release_mbid.as_deref(),
+            Some(want_rel),
+            "{case} [{q}] rel"
+        );
+        assert_eq!(hit.position, want_pos, "{case} [{q}] pos");
+        let avail = playable_of(&hit.mbid, copies);
+        hit.set_playable(&avail);
+        assert_eq!(hit.available, want_avail, "{case} [{q}] available");
+        assert_eq!(hit.track_id.as_deref(), want_tid, "{case} [{q}] track_id");
+        let sug = suggested(q).await;
+        assert_eq!(sug.len(), 1, "{case} [{q}] sug len");
+        assert_eq!(sug[0].title, want_title, "{case} [{q}] sug title");
+        assert_eq!(
+            sug[0].release_mbid.as_deref(),
+            Some(want_rel),
+            "{case} [{q}] sug rel"
+        );
+        assert_eq!(sug[0].position, want_pos, "{case} [{q}] sug pos");
+        assert_eq!(
+            sug[0].is_playable(&avail),
+            want_avail,
+            "{case} [{q}] sug is_playable"
+        );
+        let composed = crate::catalogue_suggest::compose(sug, &avail);
+        assert_eq!(
+            composed[0].available,
+            Some(want_avail),
+            "{case} [{q}] sug compose available"
+        );
+    };
+    let set_sig_prints = async |canon: Option<&str>, alt: &str| {
+        tx.execute(
+            "UPDATE public.mb_track SET title = CASE release_mbid
+               WHEN $1::text::uuid THEN $3::text
+               WHEN $2::text::uuid THEN $4::text
+               ELSE 'Other Name' END
+             WHERE recording_mbid = md5('sig-t')::uuid",
+            &[&rel1, &rel2, &canon, &alt],
+        )
+        .await
+        .unwrap();
+    };
+    let set_sig_rec = async |rec: &str, alias: Option<&str>| {
+        tx.execute(
+            "DELETE FROM public.mb_recording_display_title WHERE recording_mbid = md5('sig-t')::uuid",
+            &[],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE public.mb_recording SET title = $1 WHERE mbid = md5('sig-t')::uuid",
+            &[&rec],
+        )
+        .await
+        .unwrap();
+        if let Some(a) = alias {
+            tx.execute(
+                "INSERT INTO public.mb_recording_display_title (recording_mbid, title)
+                   VALUES (md5('sig-t')::uuid, $1)",
+                &[&a],
+            )
+            .await
+            .unwrap();
+        }
+        tx.batch_execute("SELECT public.mb_refresh_search()")
+            .await
+            .unwrap();
+    };
+    let only_rel2 = [(rel2.as_str(), (1, 1), "other-copy")];
+    let wrong_pos_rel1 = [
+        (rel2.as_str(), (1, 1), "other-copy"),
+        (rel1.as_str(), (2, 1), "wrong-pos-copy"),
+    ];
+    let has_rel1 = [
+        (rel2.as_str(), (1, 1), "other-copy"),
+        (rel1.as_str(), (1, 1), "canon-copy"),
+    ];
+    let only_rel1 = [(rel1.as_str(), (1, 1), "canon-copy")];
+    let check_canon_matrix = async |case: &str, canon: &str, qs: &[&str]| {
+        set_sig_prints(Some(canon), "Other Name").await;
+        for &q in qs {
+            check_playable(case, q, canon, &rel1, Some((1, 1)), &only_rel2, false, None).await;
+            check_playable(
+                case,
+                q,
+                canon,
+                &rel1,
+                Some((1, 1)),
+                &wrong_pos_rel1,
+                false,
+                None,
+            )
+            .await;
+            check_playable(
+                case,
+                q,
+                canon,
+                &rel1,
+                Some((1, 1)),
+                &has_rel1,
+                true,
+                Some("canon-copy"),
+            )
+            .await;
+        }
+    };
+    // #Zzsignal is already indexed in mb_search_track (no refresh needed).
+    check_canon_matrix(
+        "canon radio",
+        "Zzsignal (Radio Edit)",
+        &["Zzsignal", "#Zzsignal"],
+    )
+    .await;
+    check_canon_matrix("canon exact", "Zzsignal", &["Zzsignal", "#Zzsignal"]).await;
+    check_canon_matrix(
+        "canon acoustic",
+        "#Zzsignal (Acoustic)",
+        &["#Zzsignal", "Zzsignal"],
+    )
+    .await;
+    set_sig_prints(None, "Other Name").await;
+    check_playable(
+        "null canon",
+        "#Zzsignal",
+        "#Zzsignal",
+        &rel1,
+        None,
+        &only_rel2,
+        true,
+        Some("other-copy"),
+    )
+    .await;
+    set_sig_prints(Some("Other Name"), "Zzsignal (Radio Edit)").await;
+    check_playable(
+        "noncanon radio",
+        "Zzsignal",
+        "Zzsignal (Radio Edit)",
+        &rel2,
+        Some((1, 1)),
+        &only_rel1,
+        false,
+        None,
+    )
+    .await;
+    check_playable(
+        "noncanon radio",
+        "Zzsignal",
+        "Zzsignal (Radio Edit)",
+        &rel2,
+        Some((1, 1)),
+        &only_rel2,
+        true,
+        Some("other-copy"),
+    )
+    .await;
+    set_sig_rec("!!*", Some("#Zzsignal")).await;
+    check_canon_matrix(
+        "alias radio",
+        "Zzsignal (Radio Edit)",
+        &["Zzsignal", "#Zzsignal"],
+    )
+    .await;
+    check_canon_matrix(
+        "alias acoustic",
+        "#Zzsignal (Acoustic)",
+        &["#Zzsignal", "Zzsignal"],
+    )
+    .await;
+    set_sig_rec("!!!", None).await;
+    check_canon_matrix("marks radio", "!!! (Radio Edit)", &["!!!"]).await;
+    set_sig_prints(None, "!!! (Radio Edit)").await;
+    check_playable(
+        "null marks canon",
+        "!!!",
+        "!!!",
+        &rel1,
+        None,
+        &only_rel2,
+        true,
+        Some("other-copy"),
+    )
+    .await;
+    set_sig_rec("???", Some("!!!")).await;
+    check_canon_matrix("marks alias radio", "!!! (Radio Edit)", &["!!!"]).await;
+    tx.batch_execute("ROLLBACK TO SAVEPOINT sp_canon_playable")
+        .await
+        .unwrap();
 }
 
 /// Request sends a song row's recording, release and position as search and lyrics return them.
@@ -1435,4 +3501,24 @@ async fn unicode_ties_use_sql_order_before_limit() {
     assert_eq!(found.artists[0].name, first);
     assert_eq!(found.albums[0].title, first);
     assert_eq!(found.tracks[0].title, first);
+}
+
+#[tokio::test]
+async fn unicode_opening_mark_matches_decomposed_titles() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let title = "#Cafe\u{301}zz";
+    seed(&tx, &[(title, 0)]).await;
+    for q in ["#Cafézz", "Cafézz"] {
+        let found = search(&tx, q).await;
+        assert_eq!(found.artists[0].name, title);
+        assert_eq!(found.albums[0].title, title);
+        assert_eq!(found.tracks[0].title, title);
+        let query = crate::catalogue_suggest::parse_suggest_query(&format!("q={q}")).unwrap();
+        let hits = crate::catalogue_suggest::suggest_mirror(&tx, &query)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().all(|hit| hit.title == title));
+    }
 }
