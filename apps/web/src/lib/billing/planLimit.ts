@@ -21,6 +21,7 @@ export interface PaywallModel {
 	retry?: () => void;
 	dimension?: string;
 	nonModal?: boolean;
+	playerOwned?: true;
 }
 
 export interface LimitResponseLike {
@@ -99,7 +100,6 @@ function atCapDetail(headers: Headers, now: Date = new Date()): string {
 }
 
 export const TRACK_REQUESTS_DIMENSION = 'track_requests_month';
-export const PIECE_LIMIT_DIMENSION = 'play_piece';
 
 export function nextUtcMonthStart(now: Date = new Date()): Date {
 	return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
@@ -264,7 +264,7 @@ export function paywallFromResponse(res: LimitResponseLike, retry?: () => void):
 	const model = toPaywallModel(res);
 	if (model !== null) {
 		if (res.piecePlaying) model.nonModal = true;
-		if (res.piecePlaying !== undefined) model.dimension = PIECE_LIMIT_DIMENSION;
+		if (res.piecePlaying !== undefined) model.playerOwned = true;
 		if (model.kind === 'retryable' && retry) model.retry = retry;
 		showPaywall(model);
 	}
