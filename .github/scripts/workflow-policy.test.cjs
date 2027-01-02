@@ -493,6 +493,30 @@ test("every job that checks out code does not keep the token unless it pushes", 
 });
 
 const REPO_ROOT = join(__dirname, "..", "..");
+
+// A conditional binding can skip database assertions or switch to an in-memory fixture.
+function conditionalPostgresUrls(source) {
+  const pattern = /\blet\s+(?:(?:Ok|Err|Some)\s*\([^)]*\)|None)\s*=\s*(?:(?:::)?std\s*::\s*)?(?:env\s*::\s*)?var(?:_os)?\s*\(\s*(?:r(#*)"NNTUNE_TEST_DATABASE_URL"\1|"NNTUNE_TEST_DATABASE_URL")\s*,?\s*\)/g;
+  return Array.from(source.matchAll(pattern), ({ index }) => source.slice(0, index).split("\n").length);
+}
+
+test("PostgreSQL URL policy rejects conditional bindings in Rust tests", () => {
+  const url = 'std::env::var("NNTUNE_TEST_DATABASE_URL")';
+  assert.deepEqual(conditionalPostgresUrls('fn test() {\n  let Ok(url) =\n  ' + url + ' else { return };\n}'), [2]);
+  assert.deepEqual(conditionalPostgresUrls('if let Some(url) = env::var_os(r#"NNTUNE_TEST_DATABASE_URL"#) {}'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('let url = ' + url + '.expect("disposable PostgreSQL URL");'), []);
+  assert.deepEqual(conditionalPostgresUrls('let Ok(url) = env::var("OTHER_TEST_URL") else { return };'), []);
+});
+
+test("Rust tests require NNTUNE_TEST_DATABASE_URL instead of conditionally binding it", () => {
+  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs"], { cwd: REPO_ROOT, encoding: "utf8" })
+    .split("\0").filter(Boolean);
+  const violations = files.flatMap((file) =>
+    conditionalPostgresUrls(readFileSync(join(REPO_ROOT, file), "utf8")).map((line) => file + ":" + line),
+  );
+  assert.deepEqual(violations, [], "Require the disposable PostgreSQL URL with expect or assert before running database tests.");
+});
+
 const PINNED_RUST = /^\d+\.\d+\.\d+(?:-[a-z0-9_]+-[a-z0-9_-]+)?$/;
 const RUST_TOOLCHAIN_ACTION =
   /^(?:dtolnay\/rust-toolchain|actions-rs\/toolchain|actions-rust-lang\/setup-rust-toolchain|moonrepo\/setup-rust)(?:@|$)/i;
