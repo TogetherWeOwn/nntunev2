@@ -140,6 +140,7 @@
 		return () => {
 			window.removeEventListener('storage', onStorage);
 			playlistDialogs.close();
+			dismissFailure();
 		};
 	});
 </script>

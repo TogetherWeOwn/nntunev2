@@ -512,11 +512,14 @@ test('returning to the library after a failed delete load does not replay it and
 	await expect(runRow).toBeVisible();
 	await page.waitForLoadState('networkidle');
 	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(failure(page)).toHaveCount(0, { timeout: 1_000 });
+	expect(writes(api)).toEqual([]);
 
 	const create = await chooseCreateFolder(page);
 	const dialog = page.getByRole('dialog', { name: 'Create folder' });
 	await expect(page.getByRole('dialog')).toHaveCount(1);
 	await expect(dialog).toHaveCount(1);
+	await expect(failure(page)).toHaveCount(0);
 	await dialog.getByLabel('Name').fill('Focus');
 	const created = page.waitForResponse((response) =>
 		response.request().method() === 'POST' && new URL(response.url()).pathname === '/v1/me/playlist-folders', { timeout: 5_000 });
