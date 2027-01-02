@@ -42,6 +42,8 @@ fn download_request_stays_on_the_source_origin_while_the_link_lives() {
     assert!(download_request(&port, &link("https://src.example/f"), NOW).is_ok());
     let expired = download_request(&api, &link("https://src.example/f"), NOW + 60);
     assert_eq!(code(expired), ("link_expired", true));
+    let overlong = download_request(&api, &link("https://src.example/f"), NOW - 901);
+    assert_eq!(code(overlong), ("link_unusable", false));
     for url in [
         "https://src.example.evil/f",
         "https://src.example@evil/f",

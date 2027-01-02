@@ -4,7 +4,12 @@
 \ir ../../../migrations/0030_mb_mirror_w6b.sql
 \ir ../../../migrations/0064_mb_cc0_refresh_state.sql
 \ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0077_mb_search_views.sql
+\ir ../../../migrations/0086_mb_recording_credit.sql
+\ir ../../../migrations/0088_mb_recording_display_title.sql
+\ir ../../../migrations/0091_mb_release_barcode.sql
 \ir ../../../migrations/0105_mb_track_title.sql
+\ir ../../../migrations/0114_mb_release_disambiguation.sql
 
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 
@@ -21,11 +26,11 @@ INSERT INTO public.mb_url (mbid, url) VALUES
     ('40000000-0000-0000-0000-000000000001', 'https://example.test/performer'),
     ('40000000-0000-0000-0000-000000000002', 'https://example.test/video'),
     ('40000000-0000-0000-0000-000000000003', 'https://example.test/audio');
-INSERT INTO public.mb_release (mbid, title) VALUES
-    ('00000000-0000-0000-0000-000000000001', 'Original'),
-    ('00000000-0000-0000-0000-000000000002', 'Reissue'),
-    ('00000000-0000-0000-0000-000000000003', 'No known tracks'),
-    ('80000000-0000-0000-0000-000000000001', 'Different UUID prefix');
+INSERT INTO public.mb_release (mbid, title, disambiguation) VALUES
+    ('00000000-0000-0000-0000-000000000001', 'Original', 'first pressing'),
+    ('00000000-0000-0000-0000-000000000002', 'Reissue', 'second pressing'),
+    ('00000000-0000-0000-0000-000000000003', 'No known tracks', NULL),
+    ('80000000-0000-0000-0000-000000000001', 'Different UUID prefix', NULL);
 UPDATE public.mb_release SET caa_url =
     'https://coverartarchive.org/release/00000000-0000-0000-0000-000000000001/front-250'
 WHERE mbid = '00000000-0000-0000-0000-000000000001';
@@ -44,7 +49,7 @@ INSERT INTO public.mb_recording (mbid, release_mbid, title, track_no, duration_m
 INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title) VALUES
     ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 2, 1, 'Track (radio edit)'),
     ('00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 0, NULL),
-    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 2, 'Track (album version)'),
+    ('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 1, 1, 'Track (album version)'),
     ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000004', 1, 1, 'Track (live in Paris)'),
     ('80000000-0000-0000-0000-000000000001', 'ffff0000-0000-0000-0000-000000000001', 1, 2, NULL),
     ('80000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 1, 3, NULL);
@@ -168,8 +173,21 @@ BEGIN
             RAISE EXCEPTION 'track membership or edition title changed in the % read', wanted;
         END IF;
     END LOOP;
-    IF (SELECT array_agg(medium_no ORDER BY medium_no, track_no)
-        FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[1, 2]::smallint[]
+    IF EXISTS (
+        WITH expected AS (
+            SELECT t.recording_mbid, t.release_mbid, t.medium_no, t.track_no, r.artist_mbid, r.year, r.release_group_mbid
+            FROM public.mb_track t JOIN public.mb_release r ON r.mbid = t.release_mbid
+        ), actual AS (
+            SELECT r.mbid, c.* FROM public.mb_recording r CROSS JOIN LATERAL mb_pruned.mb_credits_for_recording(r.mbid) c
+        )
+        (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+        UNION ALL
+        (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    ) THEN
+        RAISE EXCEPTION 'a release credit changed in the recording read';
+    END IF;
+    IF (SELECT array_agg(ARRAY[medium_no, track_no] ORDER BY medium_no, track_no)
+        FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[[1, 1], [2, 1]]::smallint[]
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000003'))
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000004'))
        OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000009'))
@@ -279,6 +297,85 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+CREATE ROLE compact_test_reader NOLOGIN;
+GRANT USAGE ON SCHEMA mb_pruned TO compact_test_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO compact_test_reader;
+REVOKE SELECT ON mb_pruned.mb_track FROM compact_test_reader;
+GRANT SELECT ON mb_pruned.mb_track TO PUBLIC;
+\ir ../compact-delta.sql
+
+INSERT INTO mb_pruned.delta_release (mbid, artist_mbid, title, release_type, year, caa_url,
+                                    release_group_mbid, disambiguation)
+SELECT mbid, artist_mbid, title, release_type, year, caa_url, release_group_mbid, disambiguation || ' (corrected)'
+FROM mb_pruned.mb_release
+WHERE mbid = '00000000-0000-0000-0000-000000000002';
+
+INSERT INTO mb_pruned.delta_track (release_mbid, medium_no, track_no, recording_mbid, title, deleted) VALUES
+    ('00000000-0000-0000-0000-000000000002', 1, 1, NULL, NULL, true),
+    ('00000000-0000-0000-0000-000000000002', 2, 1, '10000000-0000-0000-0000-000000000002', 'New edit', false),
+    ('00000000-0000-0000-0000-000000000002', 2, 2, '10000000-0000-0000-0000-000000000002', 'Encore', false);
+
+INSERT INTO mb_pruned.delta_recording (mbid, deleted)
+VALUES ('ffff0000-0000-0000-0000-000000000001', true);
+INSERT INTO mb_pruned.delta_artist (mbid, name, sort_name, type, country)
+SELECT mbid, 'Renamed', sort_name, type, country FROM mb_pruned.mb_artist
+WHERE mbid = '20000000-0000-0000-0000-000000000001';
+
+INSERT INTO mb_pruned.delta_recording_url (recording_mbid, url_mbid, link_name, is_video)
+SELECT recording_mbid, url_mbid, link_name, false FROM mb_pruned.mb_recording_url
+WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
+
+INSERT INTO mb_pruned.delta_recording_url (recording_mbid, url_mbid, link_name, is_video)
+VALUES ('10000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000001', 'streaming', true);
+
+SET ROLE compact_test_reader;
+DO $$ BEGIN
+    IF (SELECT array_agg(disambiguation ORDER BY mbid)
+        FROM mb_pruned.mb_release_lookup(ARRAY[
+            '00000000-0000-0000-0000-000000000001',
+            '00000000-0000-0000-0000-000000000002',
+            '00000000-0000-0000-0000-000000000003'
+        ]::uuid[])) IS DISTINCT FROM ARRAY['first pressing', 'second pressing (corrected)', NULL] THEN
+        RAISE EXCEPTION 'release lookup lost a packed, replaced or null disambiguation';
+    END IF;
+    IF (SELECT count(*) = 1 AND bool_and(is_video AND url_mbid = '40000000-0000-0000-0000-000000000001')
+        FROM mb_pruned.mb_recording_urls('10000000-0000-0000-0000-000000000001')) IS NOT TRUE THEN
+        RAISE EXCEPTION 'expected only the new video after reclassifying the old link as audio';
+    END IF;
+    IF (SELECT label FROM mb_pruned.mb_recording_search('Track', 1, 1)) IS DISTINCT FROM 'Track (Live)' THEN
+        RAISE EXCEPTION 'a key-only deletion shortened the next page';
+    END IF;
+    IF (SELECT name FROM mb_pruned.mb_artist_lookup(ARRAY['20000000-0000-0000-0000-000000000001']::uuid[]))
+        IS DISTINCT FROM 'Renamed' THEN
+        RAISE EXCEPTION 'a replacement without a deletion flag disappeared';
+    END IF;
+    IF (SELECT array_agg(title ORDER BY track_no) FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000002'))
+        IS DISTINCT FROM ARRAY['New edit', 'Encore']
+       OR has_table_privilege('mb_pruned.delta_track', 'INSERT') THEN
+        RAISE EXCEPTION 'PUBLIC reader did not get read-only access to the current track list';
+    END IF;
+    IF EXISTS (SELECT FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000001')
+               WHERE release_mbid = '00000000-0000-0000-0000-000000000002')
+       OR (SELECT array_agg(title ORDER BY track_no) FROM mb_pruned.mb_tracks_for_recording('10000000-0000-0000-0000-000000000002'))
+           IS DISTINCT FROM ARRAY['New edit', 'Encore'] THEN
+        RAISE EXCEPTION 'reverse track lookup missed a deletion, reassignment or addition';
+    END IF;
+END $$;
+RESET ROLE;
+REVOKE SELECT ON mb_pruned.mb_track, mb_pruned.delta_track FROM PUBLIC;
+INSERT INTO mb_pruned.delta_recording (mbid, title, base_title)
+VALUES ('10000000-0000-0000-0000-000000000002', 'Track', 'Unreleased');
+DO $$ BEGIN
+    IF (SELECT mbid FROM mb_pruned.mb_recording_search('Track', 1, 1))
+        IS DISTINCT FROM '10000000-0000-0000-0000-000000000002'::uuid
+       OR (SELECT label FROM mb_pruned.mb_recording_search('Track', 1, 2)) IS DISTINCT FROM 'Track (Live)' THEN
+        RAISE EXCEPTION 'a renamed recording or the following hit disappeared on a later page';
+    END IF;
+END $$;
+REVOKE SELECT ON ALL TABLES IN SCHEMA mb_pruned FROM compact_test_reader;
+REVOKE USAGE ON SCHEMA mb_pruned FROM compact_test_reader;
+DROP ROLE compact_test_reader;
+
 -- ICU folds a sigma by the letters around it, across the apostrophe below. pg_trgm folds each word alone.
 SELECT current_database() AS home \gset
 CREATE DATABASE "ts-nntunev2-folding-db" TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US';
@@ -289,6 +386,10 @@ CREATE DATABASE "ts-nntunev2-folding-db" TEMPLATE template0 LOCALE_PROVIDER icu 
 \ir ../../../migrations/0030_mb_mirror_w6b.sql
 \ir ../../../migrations/0064_mb_cc0_refresh_state.sql
 \ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0077_mb_search_views.sql
+\ir ../../../migrations/0086_mb_recording_credit.sql
+\ir ../../../migrations/0088_mb_recording_display_title.sql
+\ir ../../../migrations/0091_mb_release_barcode.sql
 \ir ../../../migrations/0105_mb_track_title.sql
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 INSERT INTO public.mb_cc0_refresh_state
@@ -304,7 +405,8 @@ INSERT INTO public.mb_release (mbid, title) VALUES
 -- limit on the matches before they are sorted shows only that artist.
 INSERT INTO public.mb_artist (mbid, name) VALUES
     ('20000000-0000-0000-0000-000000000003', '櫻庭椎と仲間'),
-    ('20000000-0000-0000-0000-000000000004', '櫻庭椎');
+    ('20000000-0000-0000-0000-000000000004', '櫻庭椎'),
+    ('20000000-0000-0000-0000-000000000005', 'Solo' || chr(1) || 'Act');
 INSERT INTO public.mb_release (mbid, artist_mbid, title, year)
 SELECT ('10000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, '20000000-0000-0000-0000-000000000003'::uuid, 'Live 100% ' || slot, 1999
 FROM generate_series(1, 1100) slot
@@ -313,7 +415,10 @@ SELECT ('f0000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, '2000000
 FROM generate_series(1, 25) slot;
 INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
     ('f0000000-0000-0000-0000-000000000099', '20000000-0000-0000-0000-000000000004', '櫻庭椎'),
-    ('f0000000-0000-0000-0001-000000000001', NULL, '');
+    ('f0000000-0000-0000-0001-000000000001', NULL, ''),
+    ('f0000000-0000-0000-0001-000000000002', NULL, 'Alpha' || chr(1) || 'Live'),
+    ('f0000000-0000-0000-0001-000000000003', '20000000-0000-0000-0000-000000000005', 'Quiet'),
+    ('f0000000-0000-0000-0001-000000000004', NULL, chr(1));
 \ir ../prune-mirror.sql
 DO $$
 DECLARE
@@ -333,7 +438,7 @@ AS $$
 DECLARE
     wanted text;
 BEGIN
-    FOREACH wanted IN ARRAY ARRAY['%櫻庭椎%', '%櫻庭%', '%仲間%', '%LIVE%', '%100\%%', '%100\% 1_1%', '%live%5%', 'live', '%μασ''αρ%', '%οδυσσε%', '%missing%', '%! ?%', '%', '', '%新星%'] LOOP
+    FOREACH wanted IN ARRAY ARRAY['%櫻庭椎%', '%櫻庭%', '%仲間%', '%LIVE%', '%100\%%', '%100\% 1_1%', '%live%5%', 'live', '%μασ''αρ%', '%οδυσσε%', '%missing%', '%! ?%', '%', '', '%' || chr(1) || '%', '%alpha_live%', '%alpha' || chr(1) || 'live%', '%solo' || chr(1) || 'act%', '%quiet%', '_', '%新星%'] LOOP
         IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
            IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
                SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
@@ -343,17 +448,40 @@ BEGIN
             RAISE EXCEPTION 'the first releases for % differ from a full ranking, %', wanted, state;
         END IF;
     END LOOP;
+    IF state = 'packed' AND NOT EXISTS (SELECT FROM mb_pruned.mb_release_rank_pages WHERE exact_titles IS NULL AND exact_artist_names IS NULL) THEN
+        RAISE EXCEPTION 'clean rank pages unexpectedly stored exact label arrays';
+    END IF;
 END
 $$;
 SELECT pg_temp.check_first_releases('packed');
 
--- The three migrations copy the readers of this view, and here it has none.
-CREATE TABLE public.mb_search_track ();
-\ir ../../../migrations/0086_mb_recording_credit.sql
-\ir ../../../migrations/0088_mb_recording_display_title.sql
-\ir ../../../migrations/0091_mb_release_barcode.sql
 \ir ../compact-delta.sql
 SELECT pg_temp.check_first_releases('with an empty overlay');
+
+BEGIN;
+-- Exercise the packed rank fallback with changed titles, membership and artist names.
+UPDATE public.mb_artist SET name = 'Live' WHERE mbid = '20000000-0000-0000-0000-000000000005';
+INSERT INTO mb_pruned.delta_artist (mbid, name)
+SELECT mbid, name FROM public.mb_artist WHERE name = 'Live';
+UPDATE public.mb_release SET title = 'Live!' WHERE mbid = 'f0000000-0000-0000-0001-000000000001';
+INSERT INTO public.mb_release (mbid, title) VALUES ('f0000000-0000-0000-0001-000000000005', 'Live');
+INSERT INTO mb_pruned.delta_release (mbid, title)
+SELECT mbid, title FROM public.mb_release WHERE mbid IN ('f0000000-0000-0000-0001-000000000001', 'f0000000-0000-0000-0001-000000000005');
+DELETE FROM public.mb_release WHERE mbid = 'f0000000-0000-0000-0000-000000000001';
+INSERT INTO mb_pruned.delta_release (mbid, deleted) VALUES ('f0000000-0000-0000-0000-000000000001', true);
+DO $$ BEGIN
+    IF mb_pruned.mb_few_matching_releases('%live%', 256) IS NOT NULL
+       OR (SELECT array_agg(r.mbid ORDER BY r.place) FROM mb_pruned.mb_release_first('%live%', 30)
+           WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+          IS DISTINCT FROM ARRAY(
+              SELECT r.mbid FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+              WHERE r.title ILIKE '%live%' OR a.name ILIKE '%live%'
+              ORDER BY length(r.title), r.title, r.mbid LIMIT 30
+          ) THEN
+        RAISE EXCEPTION 'broad search did not rank current releases and artists';
+    END IF;
+END $$;
+ROLLBACK;
 
 -- Write every difference between the rows and the packed answers to the overlay, as replay does.
 CREATE FUNCTION pg_temp.replay() RETURNS void
@@ -387,8 +515,8 @@ SELECT pg_temp.check_first_releases('after a renamed artist');
 -- On the first page of "live", one title grows, one release goes, one moves to an artist of its own and one arrives.
 UPDATE public.mb_release SET title = 'Live 100% again' WHERE mbid = 'f0000000-0000-0000-0000-000000000001';
 DELETE FROM public.mb_release WHERE mbid = 'f0000000-0000-0000-0000-000000000002';
-INSERT INTO public.mb_artist (mbid, name) VALUES ('20000000-0000-0000-0000-000000000005', '新星');
-UPDATE public.mb_release SET artist_mbid = '20000000-0000-0000-0000-000000000005' WHERE mbid = 'f0000000-0000-0000-0000-000000000003';
+INSERT INTO public.mb_artist (mbid, name) VALUES ('20000000-0000-0000-0000-000000000006', '新星');
+UPDATE public.mb_release SET artist_mbid = '20000000-0000-0000-0000-000000000006' WHERE mbid = 'f0000000-0000-0000-0000-000000000003';
 INSERT INTO public.mb_release (mbid, artist_mbid, title, year) VALUES
     ('00000000-0000-0000-0000-000000000003', '20000000-0000-0000-0000-000000000003', 'Live', 2026),
     ('00000000-0000-0000-0000-000000000004', '20000000-0000-0000-0000-000000000004', 'B', 2026);
@@ -398,8 +526,123 @@ SELECT pg_temp.check_first_releases('after changed releases');
 -- Pending releases change again: one moves to an artist only the packed copy holds, and one loses its artist.
 UPDATE public.mb_release SET artist_mbid = '20000000-0000-0000-0000-000000000004' WHERE mbid = '00000000-0000-0000-0000-000000000003';
 UPDATE public.mb_release SET artist_mbid = '20000000-0000-0000-0000-000000000002' WHERE mbid = '00000000-0000-0000-0000-000000000004';
-DELETE FROM public.mb_artist WHERE mbid = '20000000-0000-0000-0000-000000000005';
+DELETE FROM public.mb_artist WHERE mbid = '20000000-0000-0000-0000-000000000006';
 SELECT pg_temp.replay();
 SELECT pg_temp.check_first_releases('after pending releases changed again');
 \connect :"home"
 DROP DATABASE "ts-nntunev2-folding-db";
+
+CREATE DATABASE "ts-nntunev2-edge-db";
+\connect "ts-nntunev2-edge-db"
+\ir ../../../migrations/0001_mb_mirror.sql
+\ir ../../../migrations/0014_mb_import_resume_dlq.sql
+\ir ../../../migrations/0016_mb_track.sql
+\ir ../../../migrations/0030_mb_mirror_w6b.sql
+\ir ../../../migrations/0064_mb_cc0_refresh_state.sql
+\ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0105_mb_track_title.sql
+CREATE EXTENSION roaringbitmap WITH SCHEMA public;
+INSERT INTO public.mb_cc0_refresh_state
+    (singleton, sequence, schema_sequence, published_at, snapshot_sha256)
+VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64));
+
+-- Singleton page with an empty title.
+INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
+    ('f0000000-0000-0000-0001-000000000001', NULL, '');
+\ir ../prune-mirror.sql
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    IF (SELECT exact_titles = ARRAY[''] AND exact_artist_names = ARRAY['']
+        FROM mb_pruned.mb_release_rank_pages WHERE page = 0) IS NOT TRUE THEN
+        RAISE EXCEPTION 'singleton empty title page did not store exact label arrays';
+    END IF;
+    FOREACH wanted IN ARRAY ARRAY['', '%', '_', '%a%'] LOOP
+        IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+           IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
+               SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
+               FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+               WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
+           ) r) THEN
+            RAISE EXCEPTION 'singleton empty title mismatch for %', wanted;
+        END IF;
+    END LOOP;
+END $$;
+
+-- 257 releases where the 257th sits alone on page 1 with an empty artist name.
+DROP SCHEMA mb_pruned CASCADE;
+TRUNCATE public.mb_release, public.mb_artist CASCADE;
+INSERT INTO public.mb_artist (mbid, name) VALUES
+    ('20000000-0000-0000-0000-000000000099', '');
+INSERT INTO public.mb_release (mbid, title)
+SELECT ('10000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid, 'Pad ' || lpad(slot::text, 3, '0')
+FROM generate_series(1, 256) slot;
+INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
+    ('f0000000-0000-0000-0000-000000000257', '20000000-0000-0000-0000-000000000099', 'ZZZZ Singleton Empty Artist');
+\ir ../prune-mirror.sql
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    IF (SELECT exact_titles IS NULL AND exact_artist_names IS NULL
+        FROM mb_pruned.mb_release_rank_pages WHERE page = 0) IS NOT TRUE THEN
+        RAISE EXCEPTION 'clean page 0 unexpectedly stored exact label arrays';
+    END IF;
+    IF (SELECT exact_titles IS NULL AND exact_artist_names = ARRAY['']
+        FROM mb_pruned.mb_release_rank_pages WHERE page = 1) IS NOT TRUE THEN
+        RAISE EXCEPTION 'singleton empty artist page 1 did not store exact_artist_names';
+    END IF;
+    FOREACH wanted IN ARRAY ARRAY['', '%', '%zzzz%', '%pad%'] LOOP
+        IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+           IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
+               SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
+               FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+               WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
+           ) r) THEN
+            RAISE EXCEPTION '257-release empty artist mismatch for %', wanted;
+        END IF;
+    END LOOP;
+    BEGIN
+        UPDATE mb_pruned.mb_release_rank_pages SET exact_artist_names = NULL WHERE page = 1;
+        RAISE EXCEPTION 'clearing exact_artist_names on singleton empty page was allowed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE mb_pruned.mb_release_rank_pages SET exact_artist_names = ARRAY['wrong'] WHERE page = 1;
+        RAISE EXCEPTION 'mismatched exact_artist_names on singleton empty page was allowed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE mb_pruned.mb_release_rank_pages SET exact_artist_names = ARRAY[NULL::text] WHERE page = 1;
+        RAISE EXCEPTION 'NULL element in exact_artist_names was allowed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+END $$;
+
+-- Singleton page with a U+0001 title.
+DROP SCHEMA mb_pruned CASCADE;
+TRUNCATE public.mb_release, public.mb_artist CASCADE;
+INSERT INTO public.mb_release (mbid, artist_mbid, title) VALUES
+    ('f0000000-0000-0000-0001-000000000004', NULL, chr(1));
+\ir ../prune-mirror.sql
+DO $$
+DECLARE
+    wanted text;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['%' || chr(1) || '%', '_', '', '%'] LOOP
+        IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM mb_pruned.mb_release_first(wanted, 20) WITH ORDINALITY AS r(mbid, title, artist_name, year, place))
+           IS DISTINCT FROM (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.place) FROM (
+               SELECT r.mbid, r.title, a.name AS artist_name, r.year, row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) AS place
+               FROM public.mb_release r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+               WHERE r.title ILIKE wanted OR a.name ILIKE wanted ORDER BY place LIMIT 20
+           ) r) THEN
+            RAISE EXCEPTION 'singleton U+0001 title mismatch for %', wanted;
+        END IF;
+    END LOOP;
+END $$;
+\connect :"home"
+DROP DATABASE "ts-nntunev2-edge-db";

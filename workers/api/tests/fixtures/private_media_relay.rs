@@ -115,6 +115,7 @@ fn browser_issue_selects_only_armed_verified_sessions_and_projects_five_fields()
         let headers = [
             selector.map(|value| ("x-nntune-browser-playback".into(), value.into())),
             binding.map(|value| (SESSION_BINDING_HEADER.into(), value.into())),
+            Some((PAGE_HEADER.into(), "1".into())),
         ]
         .into_iter()
         .flatten()
@@ -384,6 +385,7 @@ fn browser_grants_and_media_refuse_a_removed_cohort_member() {
         let headers = HashMap::from([
             ("x-nntune-browser-playback".into(), "1".into()),
             (SESSION_BINDING_HEADER.into(), session_binding(&claims)),
+            (PAGE_HEADER.into(), "1".into()),
         ]);
         let req = Request {
             method: "POST".into(),
@@ -477,7 +479,7 @@ fn operator_source_stays_closed_without_a_bound_browser_receipt_and_reopens_clea
     let bind = session_binding(&block_on(ctx.authenticate(&media, false)).unwrap().0);
     let issue = |body: Value| {
         let req = Request { method: "POST".into(), path: "/v1/plays".into(), origin: Some(ORIGIN.into()), body: body.to_string().into_bytes(), ..media.clone() };
-        let hdrs = HashMap::from([("x-nntune-browser-playback".into(), "1".into()), (SESSION_BINDING_HEADER.into(), bind.clone())]);
+        let hdrs = HashMap::from([("x-nntune-browser-playback".into(), "1".into()), (SESSION_BINDING_HEADER.into(), bind.clone()), (PAGE_HEADER.into(), "1".into())]);
         block_on(handle_with_transport_headers(&ctx, req, &hdrs))
     };
     let relay_refused = || {
@@ -741,6 +743,7 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
         let headers = HashMap::from([
             ("x-nntune-browser-playback".into(), "1".into()),
             (SESSION_BINDING_HEADER.into(), bind.clone()),
+            (PAGE_HEADER.into(), "1".into()),
         ]);
         block_on(handle_with_transport_headers(&media_relay_context(h), req, &headers))
     };
@@ -764,10 +767,18 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
     }
     assert_eq!(h.store.browser_playback_opens.get(), 0);
 
+    for input in [
+        json!({"track_id":"track", "session_id":"tab-1", "protocol":3}),
+        json!({"track_id":"track", "session_id":"tab-1", "protocol":null, "client_pub":key}),
+    ] {
+        assert_eq!(issue(&h, input).status, 400);
+    }
+    assert_eq!(h.store.browser_playback_opens.get(), 0);
+
     // Stream refusing the open is the ordinary unavailable answer.
     assert_eq!(issue(&h, protected.clone()).status, 503);
     h.store.protected_open_reply.replace(Some(server.clone()));
-    let response = issue(&h, protected);
+    let response = issue(&h, protected.clone());
     assert_eq!(response.status, 200);
     let reply: Value = serde_json::from_str(&response.body).unwrap();
     assert_eq!(
@@ -792,17 +803,30 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
             "epoch": MEDIA_EPOCH,
             "track_id": "track",
             "client_pub": key,
+            "protocol": 2,
             "expires_at": 12,
         })
     );
     drop(opens);
+
+    for protocol in [1, 2, 3, 4] {
+        let mut input = protected.clone();
+        input["protocol"] = protocol.into();
+        let response = issue(&h, input);
+        if matches!(protocol, 2 | 3) {
+            assert_eq!(response.status, 200);
+            assert_eq!(serde_json::from_str::<Value>(&response.body).unwrap()["protocol"], protocol);
+        } else {
+            assert_eq!(response.status, 400);
+        }
+    }
 
     // Without a key the start is today's start, switch or no switch.
     let plain = issue(&h, json!({"track_id": "track", "session_id": "tab-1"}));
     assert_eq!(plain.status, 200);
     let plain: Value = serde_json::from_str(&plain.body).unwrap();
     assert!(plain.get("serverPub").is_none() && plain.get("protocol").is_none());
-    assert_eq!(h.store.protected_opens.borrow().len(), 2);
+    assert_eq!(h.store.protected_opens.borrow().len(), 4);
 }
 
 #[test]

@@ -100,6 +100,7 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 	let waitTimer: ReturnType<typeof setTimeout> | undefined;
 	let safetyTimer: ReturnType<typeof setTimeout> | undefined;
 	let request = 0;
+	let preparing: { trackId: string; done: Promise<void> } | undefined;
 	let held: { plan: Plan; grant: BrowserPlaybackSource } | undefined;
 	let outgoing: Outgoing | undefined;
 	let incoming: { audio: HTMLAudioElement; channel?: AudioChannel } | undefined;
@@ -118,6 +119,7 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 
 	function drop(): void {
 		request += 1;
+		preparing = undefined;
 		held = undefined;
 		if (phase === 'preparing' || phase === 'armed') phase = 'idle';
 	}
@@ -129,6 +131,8 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		if (!out || out.audio !== watched || disabled()) return drop();
 		const { audio } = out;
 		if (refusedFor === audio) return;
+		// A native end can fire timeupdate and pause before ended claims the grant.
+		if (phase === 'armed' && audio.ended && !audio.error) return;
 		const next = decide(phase, { remaining: remainingSeconds(audio), playing: playingNow(audio), buffered: fullyBuffered(audio) },
 			fadeFor(out), timing);
 		if (next.step === 'drop') drop();
@@ -143,24 +147,27 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		phase = 'preparing';
 		const mine = ++request;
 		const asked = now();
-		const still = () => phase === 'preparing' && request === mine && host.outgoing()?.audio === out.audio && playingNow(out.audio);
+		const still = () => phase === 'preparing' && request === mine && host.outgoing()?.audio === out.audio &&
+			!out.audio.error && (!out.audio.paused || out.audio.ended);
 		let refused = false;
 		const fail = () => {
 			if (request !== mine) return;
-			request += 1;
-			phase = 'idle';
+			drop();
 			refusedFor = out.audio;
 			mark('refused');
 		};
 		try {
-			host.grant(plan, still, () => { refused = true; }).then((grant) => {
-				if (!still()) return;
+			const done = host.grant(plan, still, () => { refused = true; }).then((grant) => {
+				if (request !== mine) return;
+				if (!still()) return drop();
 				if (!grant) return refused ? fail() : drop();
+				preparing = undefined;
 				timing = blendTiming(timing, { grantMs: now() - asked });
 				held = { plan, grant };
 				phase = 'armed';
 				evaluate();
 			}, fail);
+			preparing = { trackId: plan.trackId, done };
 		} catch {
 			fail();
 		}
@@ -289,6 +296,9 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		},
 		observe(type: string): void {
 			if (WATCHED_EVENTS.has(type)) evaluate();
+		},
+		pending(trackId: string) {
+			return preparing?.trackId === trackId ? preparing.done : undefined;
 		},
 		claim(trackId: string): BrowserPlaybackSource | undefined {
 			const entry = held;

@@ -6,6 +6,7 @@ mod api_error;
 pub mod art;
 use api_error::ApiError;
 
+mod compact;
 pub mod replication;
 
 const LOOKUP_CACHE_TTL_S: u32 = 86_400;
@@ -105,6 +106,15 @@ const RELEASE_EXISTS_SQL: &str = "SELECT 1 FROM mb_release WHERE mbid = $1::text
 
 const RELEASE_RECORDINGS_SQL: &str = include_str!("release_recordings.sql");
 
+const STATE_READABLE_SQL: &str = "SELECT coalesce(has_table_privilege(\
+     to_regclass('mb_cc0_refresh_state'), 'SELECT'), false)";
+
+/// The checkpoint and revision of a mirror whose state row (0121) vouches for its track titles.
+const PRINTED_TITLES_SQL: &str = "SELECT s.sequence, (j ->> 'revision')::bigint \
+     FROM mb_cc0_refresh_state s, to_jsonb(s) j \
+     WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text \
+       AND j ->> 'revision' IS NOT NULL";
+
 const GROUP_EXISTS_SQL: &str = "SELECT 1 FROM mb_release_group WHERE mbid = $1::text::uuid";
 
 const GROUP_LOOKUP_SQL: &str =
@@ -173,7 +183,10 @@ fn search_sql(kind: Kind, limit: u32, offset: u32) -> String {
 
 pub const SEARCH_SIMILARITY_TIERS: [&str; 4] = ["0.7", "0.5", "0.4", "0.3"];
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait SearchTier {
     async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError>;
 }
@@ -396,8 +409,14 @@ fn lookup_cache_key(kind: Kind, mbid: &str) -> String {
     format!("mb:lookup:{}:{}", kind.as_str(), mbid.to_lowercase())
 }
 
-fn release_recordings_cache_key(release_mbid: &str) -> String {
-    format!("mb:release-recordings:{}", release_mbid.to_lowercase())
+fn release_recordings_cache_key(release_mbid: &str, titles: TrackTitles) -> String {
+    let key = format!("mb:release-recordings:{}", release_mbid.to_lowercase());
+    match titles {
+        TrackTitles::Recorded => key,
+        TrackTitles::Printed { sequence, revision } => {
+            format!("{key}:printed:{sequence}.{revision}")
+        }
+    }
 }
 
 fn release_group_cache_key(mbid: &str) -> String {
@@ -516,6 +535,15 @@ pub struct Release {
     pub release_type: Option<String>,
     pub year: Option<i16>,
     pub caa_url: Option<String>,
+}
+
+/// Use printed track titles only when `titles_sequence` matches the checkpoint.
+/// Missing or unreadable state falls back to recording titles.
+/// Cache by checkpoint and revision so a rename invalidates the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackTitles {
+    Recorded,
+    Printed { sequence: i64, revision: i64 },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -719,7 +747,10 @@ pub fn db_failed_fields(stage: RepoStage, build_sha: &str) -> serde_json::Value 
     serde_json::json!({"stage": stage.as_str(), "build_sha": build_sha})
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait MbRepo {
     async fn lookup(&self, kind: Kind, mbid: &str) -> Result<Option<Entity>, RepoError>;
     async fn search(
@@ -729,9 +760,14 @@ pub trait MbRepo {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<SearchHit>, RepoError>;
+    /// Read before a release's track list, so its cache key names the titles it holds.
+    async fn track_titles(&self) -> TrackTitles {
+        TrackTitles::Recorded
+    }
     async fn release_recordings(
         &self,
         release_mbid: &str,
+        titles: TrackTitles,
     ) -> Result<Option<Vec<Recording>>, RepoError>;
     async fn release_group(&self, mbid: &str) -> Result<Option<ReleaseGroup>, RepoError> {
         let _ = mbid;
@@ -765,7 +801,10 @@ pub trait MbRepo {
     }
 }
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single-threaded Workers runtime needs no Send bound"
+)]
 pub trait SuccessCache {
     async fn get(&self, key: &str) -> Option<String>;
     async fn put(&self, key: &str, body: &str, ttl_s: u32);
@@ -1137,14 +1176,15 @@ pub async fn handle_release_recordings<R: MbRepo, C: SuccessCache>(
     if !is_valid_mbid(release_mbid) {
         return error_response(ApiError::invalid_request("invalid mbid (must be UUID)"));
     }
-    let key = release_recordings_cache_key(release_mbid);
+    let titles = repo.track_titles().await;
+    let key = release_recordings_cache_key(release_mbid, titles);
     if let Some(body) = cache.get(&key).await {
         if is_valid_cached_recordings(&body, release_mbid) {
             return success_response(body, LOOKUP_CACHE_TTL_S);
         }
     }
     let release_mbid = release_mbid.to_lowercase();
-    match repo.release_recordings(&release_mbid).await {
+    match repo.release_recordings(&release_mbid, titles).await {
         Ok(Some(mut recordings)) => {
             recordings.truncate(RELEASE_RECORDINGS_LIMIT);
             let body = serde_json::json!({
@@ -1576,7 +1616,7 @@ mod http_layer {
         }
     }
 
-    struct PgRepo {
+    pub(super) struct PgRepo {
         env: Env,
         trace_id: String,
     }
@@ -1595,7 +1635,7 @@ mod http_layer {
             );
         }
 
-        async fn connect(&self) -> Result<tokio_postgres::Client, RepoError> {
+        async fn connect(&self) -> Result<compact::Mirror, RepoError> {
             let hyperdrive = self
                 .env
                 .hyperdrive(MB_DB_BINDING)
@@ -1632,19 +1672,75 @@ mod http_layer {
                     ))
                     .await
                     .map_err(|_| RepoError::new(RepoStage::Connect))?;
-                Ok(client)
+                compact::Mirror::open(client)
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Connect))
             };
             with_db_deadline(Self::db_budget(), raw).await
+        }
+        pub(super) async fn track_titles(client: &compact::Mirror) -> TrackTitles {
+            let state = async {
+                if !client.checkpoint_readable().await.ok()? {
+                    return None;
+                }
+                let row = client
+                    .query_opt(compact::PRINTED_TITLES, &[])
+                    .await
+                    .ok()??;
+                Some(TrackTitles::Printed {
+                    sequence: row.try_get(0).ok()?,
+                    revision: row.try_get(1).ok()?,
+                })
+            };
+            let state = with_db_deadline(Self::db_budget(), async { Ok(state.await) }).await;
+            state.ok().flatten().unwrap_or(TrackTitles::Recorded)
+        }
+
+        pub(super) async fn release_recordings_mirror(
+            client: &compact::Mirror,
+            release_mbid: &str,
+            titles: TrackTitles,
+        ) -> Result<Option<Vec<Recording>>, RepoError> {
+            let printed = matches!(titles, TrackTitles::Printed { .. });
+            let exists = with_db_deadline(Self::db_budget(), async {
+                client
+                    .query_opt(compact::RELEASE_EXISTS, &[&release_mbid])
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Query))
+            })
+            .await?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            let rows = with_db_deadline(Self::db_budget(), async {
+                client
+                    .query(compact::RELEASE_RECORDINGS, &[&release_mbid, &printed])
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Query))
+            })
+            .await?;
+            let recordings = rows
+                .iter()
+                .map(recording_from_row)
+                .collect::<Result<_, _>>()?;
+            Ok(Some(recordings))
         }
     }
 
     impl MbRepo for PgRepo {
+        async fn track_titles(&self) -> TrackTitles {
+            match self.connect().await {
+                Ok(client) => Self::track_titles(&client).await,
+                Err(_) => TrackTitles::Recorded,
+            }
+        }
+
         async fn lookup(&self, kind: Kind, mbid: &str) -> Result<Option<Entity>, RepoError> {
             let outcome: Result<Option<Entity>, RepoError> = async {
                 let client = self.connect().await?;
                 let row = with_db_deadline(Self::db_budget(), async {
                     client
-                        .query_opt(lookup_sql(kind), &[&mbid])
+                        .query_opt(compact::lookup(kind), &[&mbid])
                         .await
                         .map_err(|_| RepoError::new(RepoStage::Query))
                 })
@@ -1665,54 +1761,10 @@ mod http_layer {
             limit: u32,
             offset: u32,
         ) -> Result<Vec<SearchHit>, RepoError> {
-            struct PgSearchTier<'a, 'c> {
-                tx: &'a tokio_postgres::Transaction<'c>,
-                statement: &'a tokio_postgres::Statement,
-                normalized_q: &'a str,
-            }
-
-            impl SearchTier for PgSearchTier<'_, '_> {
-                async fn page_at(
-                    &mut self,
-                    floor: &'static str,
-                ) -> Result<Vec<SearchHit>, RepoError> {
-                    self.tx
-                        .batch_execute(&search_floor_sql(floor))
-                        .await
-                        .map_err(query_failed)?;
-                    let rows = self
-                        .tx
-                        .query(self.statement, &[&self.normalized_q])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))?;
-                    rows.iter().map(hit_from_row).collect()
-                }
-            }
-
             let outcome: Result<Vec<SearchHit>, RepoError> = async {
                 let mut client = self.connect().await?;
-                let sql = search_sql(kind, limit, offset);
-                with_db_deadline(Self::db_budget(), async {
-                    let tx = client
-                        .build_transaction()
-                        .read_only(true)
-                        .start()
-                        .await
-                        .map_err(query_failed)?;
-                    tx.batch_execute(&search_tx_timeout_sql())
-                        .await
-                        .map_err(query_failed)?;
-                    let statement = tx.prepare(sql.as_str()).await.map_err(query_failed)?;
-                    let mut tier = PgSearchTier {
-                        tx: &tx,
-                        statement: &statement,
-                        normalized_q,
-                    };
-                    let hits = search_by_tiers(&mut tier, limit).await?;
-                    tx.commit().await.map_err(query_failed)?;
-                    Ok(hits)
-                })
-                .await
+                let search = search_mirror(&mut client, kind, normalized_q, limit, offset);
+                with_db_deadline(Self::db_budget(), search).await
             }
             .await;
             if let Err(err) = &outcome {
@@ -1724,33 +1776,12 @@ mod http_layer {
         async fn release_recordings(
             &self,
             release_mbid: &str,
+            titles: TrackTitles,
         ) -> Result<Option<Vec<Recording>>, RepoError> {
-            let outcome: Result<Option<Vec<Recording>>, RepoError> = async {
-                let client = self.connect().await?;
-                let exists = with_db_deadline(Self::db_budget(), async {
-                    client
-                        .query_opt(RELEASE_EXISTS_SQL, &[&release_mbid])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))
-                })
-                .await?;
-                if exists.is_none() {
-                    return Ok(None);
-                }
-                let rows = with_db_deadline(Self::db_budget(), async {
-                    client
-                        .query(RELEASE_RECORDINGS_SQL, &[&release_mbid])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))
-                })
-                .await?;
-                let recordings = rows
-                    .iter()
-                    .map(recording_from_row)
-                    .collect::<Result<_, _>>()?;
-                Ok(Some(recordings))
-            }
-            .await;
+            let outcome = match self.connect().await {
+                Ok(client) => Self::release_recordings_mirror(&client, release_mbid, titles).await,
+                Err(error) => Err(error),
+            };
             if let Err(err) = &outcome {
                 self.emit_db_failed(err.stage());
             }
@@ -1762,7 +1793,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let row = budgeted(async {
                     client
-                        .query_opt(GROUP_LOOKUP_SQL, &[&mbid])
+                        .query_opt(compact::GROUP_LOOKUP, &[&mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1785,7 +1816,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(GROUP_EXISTS_SQL, &[&group_mbid])
+                        .query_opt(compact::GROUP_EXISTS, &[&group_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1795,7 +1826,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(GROUP_RELEASES_SQL, &[&group_mbid])
+                        .query(compact::GROUP_RELEASES, &[&group_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1822,7 +1853,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let row = budgeted(async {
                     client
-                        .query_opt(RELEASE_GROUP_OF_SQL, &[&release_mbid])
+                        .query_opt(compact::RELEASE_GROUP_OF, &[&release_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1847,7 +1878,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(ARTIST_EXISTS_SQL, &[&artist_mbid])
+                        .query_opt(compact::ARTIST_EXISTS, &[&artist_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1857,7 +1888,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(ARTIST_URLS_SQL, &[&artist_mbid])
+                        .query(compact::ARTIST_URLS, &[&artist_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1884,7 +1915,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(RECORDING_EXISTS_SQL, &[&recording_mbid])
+                        .query_opt(compact::RECORDING_EXISTS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1894,7 +1925,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(RECORDING_VIDEOS_SQL, &[&recording_mbid])
+                        .query(compact::RECORDING_VIDEOS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1921,7 +1952,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(RECORDING_EXISTS_SQL, &[&recording_mbid])
+                        .query_opt(compact::RECORDING_EXISTS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1931,7 +1962,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(RECORDING_ISRCS_SQL, &[&recording_mbid])
+                        .query(compact::RECORDING_ISRCS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -2016,6 +2047,82 @@ mod http_layer {
                 .try_get("medium_no")
                 .map_err(|_| RepoError::new(RepoStage::Decode))?,
         })
+    }
+
+    pub(super) async fn search_mirror(
+        client: &mut compact::Mirror,
+        kind: Kind,
+        normalized_q: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<SearchHit>, RepoError> {
+        struct PgSearchTier<'a, 'c> {
+            tx: &'a tokio_postgres::Transaction<'c>,
+            statement: &'a tokio_postgres::Statement,
+            normalized_q: &'a str,
+            layout_error: bool,
+        }
+
+        impl SearchTier for PgSearchTier<'_, '_> {
+            async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError> {
+                self.tx
+                    .batch_execute(&search_floor_sql(floor))
+                    .await
+                    .map_err(query_failed)?;
+                let rows = self
+                    .tx
+                    .query(self.statement, &[&self.normalized_q])
+                    .await
+                    .map_err(|error| {
+                        self.layout_error = compact::Mirror::is_layout_error(&error);
+                        RepoError::new(RepoStage::Query)
+                    })?;
+                rows.iter().map(hit_from_row).collect()
+            }
+        }
+
+        let [row, packed] = compact::search(kind, limit, offset);
+        loop {
+            let is_packed = client.is_packed();
+            let sql = if is_packed { &packed } else { &row };
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(query_failed)?;
+            tx.batch_execute(&search_tx_timeout_sql())
+                .await
+                .map_err(query_failed)?;
+
+            let error = match tx.prepare(sql.as_str()).await {
+                Ok(statement) => {
+                    let mut tier = PgSearchTier {
+                        tx: &tx,
+                        statement: &statement,
+                        normalized_q,
+                        layout_error: false,
+                    };
+                    match search_by_tiers(&mut tier, limit).await {
+                        Ok(hits) => {
+                            tx.commit().await.map_err(query_failed)?;
+                            return Ok(hits);
+                        }
+                        Err(error) if is_packed && tier.layout_error => error,
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) if is_packed && compact::Mirror::is_layout_error(&error) => {
+                    query_failed(error)
+                }
+                Err(error) => return Err(query_failed(error)),
+            };
+            // The marker probe must run outside the failed search transaction.
+            tx.rollback().await.map_err(query_failed)?;
+            if !client.confirm_rollback().await {
+                return Err(error);
+            }
+        }
     }
 
     fn hit_from_row(row: &tokio_postgres::Row) -> Result<SearchHit, RepoError> {
@@ -2536,6 +2643,8 @@ async fn dispatch(
         .await
 }
 #[cfg(test)]
+mod compact_postgres_tests;
+#[cfg(test)]
 mod search_pagination_acceptance;
 #[cfg(test)]
 mod tests {
@@ -2610,6 +2719,7 @@ mod tests {
         async fn release_recordings(
             &self,
             release_mbid: &str,
+            _titles: TrackTitles,
         ) -> Result<Option<Vec<Recording>>, RepoError> {
             *self.recordings_calls.borrow_mut() += 1;
             *self.last_recordings_mbid.borrow_mut() = release_mbid.to_string();
@@ -2893,6 +3003,103 @@ mod tests {
         assert_eq!(resp.status, 404);
         assert_eq!(resp.cache_ttl, None);
         assert!(cache.puts.borrow().is_empty());
+    }
+
+    /// A mirror holding one recording that a release prints as `printed` while it vouches.
+    struct Printing {
+        titles: std::cell::Cell<TrackTitles>,
+        printed: RefCell<&'static str>,
+        reads: std::cell::Cell<u32>,
+    }
+
+    impl MbRepo for Printing {
+        async fn lookup(&self, _kind: Kind, _mbid: &str) -> Result<Option<Entity>, RepoError> {
+            Ok(None)
+        }
+        async fn search(
+            &self,
+            _kind: Kind,
+            _q: &str,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<Vec<SearchHit>, RepoError> {
+            Ok(Vec::new())
+        }
+        async fn track_titles(&self) -> TrackTitles {
+            self.titles.get()
+        }
+        async fn release_recordings(
+            &self,
+            release_mbid: &str,
+            titles: TrackTitles,
+        ) -> Result<Option<Vec<Recording>>, RepoError> {
+            self.reads.set(self.reads.get() + 1);
+            let title = match titles {
+                TrackTitles::Printed { .. } => *self.printed.borrow(),
+                TrackTitles::Recorded => "Song",
+            };
+            Ok(Some(vec![Recording {
+                mbid: "123e4567-e89b-12d3-a456-426614170001".into(),
+                release_mbid: Some(release_mbid.into()),
+                title: title.into(),
+                track_no: Some(1),
+                duration_ms: Some(123_000),
+                medium_no: Some(1),
+            }]))
+        }
+    }
+
+    #[test]
+    fn a_track_list_shows_vouched_titles_and_reads_a_rename_or_rollback_fresh() {
+        let mirror = Printing {
+            titles: std::cell::Cell::new(TrackTitles::Printed {
+                sequence: 7,
+                revision: 1,
+            }),
+            printed: RefCell::new("Song (Live)"),
+            reads: std::cell::Cell::new(0),
+        };
+        let cache = FakeCache::default();
+        let shown = || {
+            let resp = block_on(handle_release_recordings(&mirror, &cache, MBID));
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap_or_default();
+            let title = body["recordings"][0]["title"].as_str().unwrap_or_default();
+            format!("{title} after {} reads", mirror.reads.get())
+        };
+        assert_eq!(shown(), "Song (Live) after 1 reads");
+        assert_eq!(shown(), "Song (Live) after 1 reads", "a warm hit");
+        // A packet renames the track: the revision moves, so the cached list is not served.
+        *mirror.printed.borrow_mut() = "Song (Live at Leeds)";
+        mirror.titles.set(TrackTitles::Printed {
+            sequence: 8,
+            revision: 2,
+        });
+        assert_eq!(shown(), "Song (Live at Leeds) after 2 reads");
+        // A rolled-back writer: the titles lapse, and the recording's own title shows.
+        mirror.titles.set(TrackTitles::Recorded);
+        assert_eq!(shown(), "Song after 3 reads");
+        mirror.titles.set(TrackTitles::Printed {
+            sequence: 9,
+            revision: 4,
+        });
+        assert_eq!(shown(), "Song (Live at Leeds) after 4 reads");
+        let keys: Vec<String> = cache
+            .puts
+            .borrow()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        let at = |tail: &str| format!("mb:release-recordings:{MBID}{tail}");
+        assert_eq!(
+            keys,
+            [
+                at(":printed:7.1"),
+                at(":printed:8.2"),
+                at(""),
+                at(":printed:9.4")
+            ]
+        );
     }
 
     #[test]

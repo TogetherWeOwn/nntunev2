@@ -1,24 +1,26 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
 	import { readTracks, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import { shuffled } from '#lib/catalogue/play.js';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import { rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
-	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
+	import { addRowsToQueue, copyRowLink, playRowCollection, playRows } from '#lib/library/play-rows.js';
 	import { playlistFromLiked } from '#lib/library/playlist-menu.js';
 	import { recordingIds } from '#lib/library/playlist-rows.js';
+	import { deriveOwned, type ListenerOwner, type Owned } from '#lib/listener/index.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
-	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import { arrangeRows, songCount, sortChoices, type SortId, type TrackRow } from '#lib/ui/track-table.js';
+
+	const LIKED_CACHE = Symbol('nntune.liked.tracks');
+	const cacheOf = (owner: ListenerOwner) => owner.store(LIKED_CACHE, () => new Map<string, Owned<CatalogueTrack> | null>());
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
@@ -30,33 +32,37 @@
 	const likes = $derived(listing.likes);
 	const ready = $derived(!!likes?.likes && !listing.loading && !listing.loadError && !listing.unavailable);
 
-	const listed = $derived(new Map(rowsFromLibrary(listing.items).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : []))));
+	const listed = $derived(new Map(rowsFromLibrary(listing.ownedItems).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : []))));
 	const songs = $derived((likes?.likes ?? []).filter((like) => like.kind === 'track'));
-	const cache = new Map<string, CatalogueTrack | null>();
-	let found = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
+	let found = $state.raw<ReadonlyMap<string, Owned<CatalogueTrack> | null>>(new Map());
 	let lookupFailed = $state(false);
 	const unlisted = $derived(listing.loading ? [] : songs.filter((like) => !listed.has(like.targetId)).map((like) => like.targetId));
 	const resolving = $derived(!lookupFailed && unlisted.some((target) => !found.has(target)));
 
 	$effect(() => {
 		const wanted = unlisted;
-		const owner = listing.account?.owner;
+		const owner = listing.owner;
 		lookupFailed = false;
-		if (!owner || !wanted.length) return;
+		if (!owner) {
+			found = new Map();
+			return;
+		}
+		const cache = cacheOf(owner);
+		found = new Map(cache);
+		if (!wanted.length) return;
 		const controller = new AbortController();
-		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-		void readTracks(client, wanted, controller.signal, cache).then(
-			() => { if (!controller.signal.aborted) found = new Map(cache); },
-			() => { if (!controller.signal.aborted) { found = new Map(cache); lookupFailed = true; } }
+		void readTracks(owner, wanted, controller.signal, cache).then(
+			() => { if (!controller.signal.aborted && owner.isCurrent()) found = new Map(cache); },
+			() => { if (!controller.signal.aborted && owner.isCurrent()) { found = new Map(cache); lookupFailed = true; } }
 		);
 		return () => controller.abort();
 	});
 
-	const rows = $derived(songs.flatMap((like): TrackRow[] => {
+	const rows = $derived(songs.flatMap((like): Owned<TrackRow>[] => {
 		const track = found.get(like.targetId);
 		const row = listed.get(like.targetId) ?? (track ? rowFromCatalogue(like.targetId, track) : undefined);
 		if (!row || likes?.controlsForTarget(like.targetId)?.liked === false) return [];
-		return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
+		return [deriveOwned(row, { ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt })];
 	}));
 	let query = $state('');
 	let sort = $state<SortId>('custom');
@@ -102,11 +108,11 @@
 		{:else}
 			<ActionRow
 				canPlay={shown.some((row) => row.playable)} playLabel="Play Liked Songs" playing={playing && inList}
-				onplay={() => (inList ? void player.media.playCurrent() : void playRows(player, shown))} onpause={() => player.media.pauseCurrent()}
+				onplay={() => void playRowCollection(player, shown, inList)} onpause={() => player.media.pauseCurrent()}
 				onshuffle={() => void playRows(player, shuffled(shown))}
 				menu={[
-					{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },
-					{ label: 'Make this a playlist', run: () => void playlistFromLiked(recordingIds(shown)) }
+					{ label: 'Add all to queue', run: () => void addRowsToQueue(player, shown) },
+					{ label: 'Make this a playlist', run: () => void playlistFromLiked(recordingIds(shown), listing.owner) }
 				]}
 				bind:query bind:sort bind:view sorts={sortChoices(rows)} />
 			{#if shown.length === 0}
@@ -115,7 +121,7 @@
 				<TrackTable onradio={songRadio(player)}
 					rows={shown} label="Liked Songs" {view} {playingId} {playing}
 					onplay={(row) => void playRows(player, shown, row.id)}
-					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
+					onqueue={(row) => void addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
 					likes={(row) => (row.likeTargetId ? likes?.controlsForTarget(row.likeTargetId) : undefined)} />
 			{/if}
 		{/if}

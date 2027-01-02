@@ -1,6 +1,8 @@
 <script lang="ts">
+	import { resumeTrack } from '../catalogue/play.js';
 	import Icon from '../design/Icon.svelte';
 	import { browserStorage } from '../library/cache.js';
+	import { listener } from '../listener/index.svelte.js';
 	import { getAppPlayer } from './appPlayerContext.js';
 	import { shuffleUpcoming } from './queue.js';
 
@@ -35,7 +37,7 @@
 			if (playbackStatus === 'retrying') return;
 			if (playbackStatus === 'error') void media.retryCurrent();
 			else if (canPause) media.pauseCurrent();
-			else void media.playCurrent();
+			else void resumeTrack(player, player.sessionOwner ?? listener.current?.session);
 		}}>
 		{#if compact}<Icon name={canPause ? 'pause' : playbackStatus === 'error' ? 'refresh-cw' : 'play'} size={18} />{/if}
 		<span class:nt-visually-hidden={compact}>{playLabel}</span>
