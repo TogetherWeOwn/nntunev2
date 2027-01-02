@@ -495,11 +495,13 @@ async fn billing_store_refuses_unowned_history_and_replays_when_owned() {
     conflict.history[0].amount_cents += 1;
     conflict.history.insert(0, preceding);
     assert!(dispatch(USER, &conflict).await.is_err());
+    assert_no_billing_locks(&observer, &[USER]).await;
     assert_eq!(snapshot(&observer).await, committed);
 
     dispatch(USER, &stale)
         .await
         .expect("replay against owned target");
+    assert_no_billing_locks(&observer, &[USER]).await;
     assert_eq!(snapshot(&observer).await, committed);
 
     check_legacy_mixed_plan_history(&observer, seed).await;
@@ -508,6 +510,7 @@ async fn billing_store_refuses_unowned_history_and_replays_when_owned() {
         &observer, stale,
     )
     .await;
+    check_retained_billing_lock_diagnostic(&observer).await;
     drop(observer);
     driver.await.unwrap().unwrap();
 }
@@ -1300,26 +1303,104 @@ async fn entitlement_of(user: &str, at: i64) -> crate::billing::EffectivePlan {
 }
 
 async fn assert_no_billing_locks(observer: &Client, users: &[&str]) {
-    let sql = "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) AND pid <> pg_backend_pid() AND (relation IN ('public.subscriptions'::regclass, 'public.paid_invoice_history'::regclass, 'public.users'::regclass) OR locktype = 'advisory'))";
-    assert!(
-        observer
-            .query_one(sql, &[])
-            .await
-            .unwrap()
-            .get::<_, bool>(0),
-        "billing locks remained held"
-    );
+    check_no_billing_locks(observer, users)
+        .await
+        .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
+}
+
+async fn check_no_billing_locks(observer: &Client, users: &[&str]) -> Result<(), String> {
+    // Limit the report to lock and backend metadata. Query text, application names,
+    // and advisory lock keys can contain or be derived from customer data.
+    let sql = "SELECT pg_catalog.format(
+                   'locktype=%s mode=%s relation=%s granted=%s pid=%s backend_type=%s state=%s backend_start=%s',
+                   l.locktype, l.mode, COALESCE('public.' || c.relname, '<none>'), l.granted,
+                   l.pid, COALESCE(a.backend_type, '<unavailable>'),
+                   COALESCE(a.state, '<unavailable>'), COALESCE(a.backend_start::text, '<unavailable>'))
+               FROM pg_catalog.pg_locks l
+               LEFT JOIN pg_catalog.pg_class c ON c.oid = l.relation
+               LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+               WHERE l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                 AND l.pid <> pg_backend_pid()
+                 AND (l.relation IN ('public.subscriptions'::regclass,
+                     'public.paid_invoice_history'::regclass, 'public.users'::regclass)
+                     OR l.locktype = 'advisory')
+               ORDER BY l.pid, l.locktype, l.relation, l.mode, l.granted";
+    let locks = observer.query(sql, &[]).await.unwrap();
+    if !locks.is_empty() {
+        let details: Vec<&str> = locks.iter().map(|row| row.get(0)).collect();
+        return Err(format!(
+            "billing locks remained held:\n{}",
+            details.join("\n")
+        ));
+    }
     for user in users {
         let q = "SELECT pg_try_advisory_xact_lock(hashtext($1))";
+        if !observer
+            .query_one(q, &[user])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            return Err("billing user advisory lock remained held during probe".into());
+        }
+    }
+    Ok(())
+}
+
+async fn check_retained_billing_lock_diagnostic(observer: &Client) {
+    let (mut holder, connection) = tokio_postgres::connect(CONNECTION, NoTls).await.unwrap();
+    let driver = tokio::spawn(connection);
+    let tx = holder.transaction().await.unwrap();
+    let pid: i32 = tx
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1))", &[&USER])
+        .await
+        .unwrap();
+    tx.batch_execute(
+        "LOCK TABLE public.subscriptions IN SHARE ROW EXCLUSIVE MODE;
+         SET LOCAL application_name = 'private_fixture_application';
+         SELECT 'private_fixture_customer' /* private_fixture_query */",
+    )
+    .await
+    .unwrap();
+
+    let diagnostic = check_no_billing_locks(observer, &[USER])
+        .await
+        .expect_err("the lock guard must fail while another backend holds billing locks");
+    tx.rollback().await.unwrap();
+    assert_no_billing_locks(observer, &[USER]).await;
+
+    let owner = format!(
+        "granted=t pid={pid} backend_type=client backend state=idle in transaction backend_start="
+    );
+    for lock in [
+        "locktype=advisory mode=ExclusiveLock relation=<none>",
+        "locktype=relation mode=ShareRowExclusiveLock relation=public.subscriptions",
+    ] {
+        let prefix = format!("{lock} {owner}");
         assert!(
-            observer
-                .query_one(q, &[user])
-                .await
-                .unwrap()
-                .get::<_, bool>(0),
-            "advisory lock held for {user}"
+            diagnostic.lines().any(|line| line
+                .strip_prefix(&prefix)
+                .is_some_and(|start| !start.is_empty() && start != "<unavailable>")),
+            "{diagnostic}"
         );
     }
+    for private in [
+        USER,
+        "private_fixture_application",
+        "private_fixture_customer",
+        "private_fixture_query",
+    ] {
+        assert!(
+            !diagnostic.contains(private),
+            "lock diagnostic exposed fixture data"
+        );
+    }
+    drop(holder);
+    driver.await.unwrap().unwrap();
 }
 
 async fn poll_lock_pid(observer: &Client, sql: &str, blocker: Option<i32>) -> Result<i32, ()> {

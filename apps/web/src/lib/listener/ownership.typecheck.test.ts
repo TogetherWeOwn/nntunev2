@@ -1,3 +1,4 @@
+import type { PickedId } from '../catalogue/ids.js';
 import { describe, expect, it } from 'vitest';
 import { parseDaylist } from '../catalogue/daylist.js';
 import { parseAlbum, parseArtist, parseSearch, parseTrack, parseTrackChart } from '../catalogue/client.js';
@@ -51,7 +52,7 @@ function rejectUnownedCatalogueAndLibrary3362(player: AppPlayer, rawRow: TrackRo
 	const rawChart = parseTrackChart({ items: [] });
 	const rawSearch = parseSearch({ tracks: [] });
 	// @ts-expect-error unowned track cannot be played
-	void playTracks(player, [rawTrack], rawTrack);
+	void playTracks(player, [rawTrack], rawTrack, 'picked' as PickedId);
 	// @ts-expect-error unowned track cannot construct a radio seed
 	void trackSeed(rawTrack);
 	// @ts-expect-error unowned artist cannot construct a radio seed
@@ -83,7 +84,7 @@ function allowOwnedPageWithoutSessionPassing(player: AppPlayer) {
 	const ownedRow = catalogueRow(ownedTrack, 0);
 	void playCollection(player, [ownedTrack], false);
 	void playAll(player, [ownedTrack]);
-	void playTracks(player, [ownedTrack], ownedTrack);
+	void playTracks(player, [ownedTrack], ownedTrack, 'picked' as PickedId);
 	void enqueueTracks(player, [ownedTrack]);
 	void enqueueNext(player, [ownedTrack]);
 	void radioAction(player, 'Go to song radio', [trackSeed(ownedTrack)], ownedTrack.title);

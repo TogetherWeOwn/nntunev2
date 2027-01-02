@@ -1,15 +1,23 @@
+from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
-import tempfile
-from io import BytesIO
 from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import tomllib
+from typing import TypedDict
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
+from urllib.request import Request
 from urllib.response import addinfourl
 
 from apply_migration import ApplyError
 import deploy_test_site as site
+from json_boundary import decode_json, expect_object, require_int
 import site_catalogue
 from staging_api_schema_gate import load_expected
 
@@ -23,7 +31,11 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual(cfg['r2_buckets'][0]['bucket_name'], 'ts-nntunev2-pr8-audio')
         # Member pages open on this site's own origin only, and verify the session through its own API.
         self.assertEqual(cfg['vars']['TEST_SITE_ORIGIN'], 'https://ts-nntunev2-pr8-web.nntune.workers.dev')
-        self.assertEqual(cfg['services'], [{'binding': 'SESSION_API', 'service': cfg['name'], 'entrypoint': 'SiteApi'}])
+        # Its audio comes from its own stand-in, never from the Stream Worker.
+        self.assertEqual(cfg['services'], [{'binding': 'SESSION_API', 'service': cfg['name'], 'entrypoint': 'SiteApi'},
+                                           {'binding': 'STREAM', 'service': cfg['name'], 'entrypoint': 'SiteStream'}])
+        # A cohort would turn every minted member away from the catalogue, so the site's own API has none.
+        self.assertNotIn('PRIVATE_LISTENING_COHORT', cfg['vars'])
         for key, host in [('staging-main', 'nntune'), ('pr8', 'nntune.com'), ('../pr8', 'nntune')]:
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)
@@ -138,6 +150,188 @@ class Catalogue(unittest.TestCase):
                 self.assertGreater(site_catalogue.mbid('release', key), latest, key)
 
 
+def plan_change(probe: Request) -> tuple[int, int]:
+    assert isinstance(probe.data, bytes)
+    body = expect_object(decode_json(probe.data))
+    return require_int(body, 'max_concurrent_streams'), require_int(body, 'expected')
+
+
+class SmokeResponse(addinfourl):
+    msg = 'OK'
+
+    def __init__(self, probe: Request, body: bytes, status: int = 200):
+        headers = Message()
+        headers['Set-Cookie'] = 'session=s; Path=/'
+        super().__init__(BytesIO(body), headers, probe.full_url, status)
+
+
+class Playback(unittest.TestCase):
+    def test_one_admin_and_five_members_play_and_only_the_two_tones_do(self):
+        sql = site.seed_sql('ts-nntunev2-pr8-runtime')
+        self.assertEqual(sql.count("@example.test', 1, 'admin'"), 1)
+        self.assertEqual(sql.count("@example.test', 1, 'member'"), 5)
+        self.assertEqual(sql.count('INSERT INTO public.service_accounts'), 2)
+        self.assertEqual(sql.count('INSERT INTO public.catalogue_s3_sources'), 2)
+        for _, entry in site.playback.songs():
+            self.assertIn(entry['sha256'], sql)
+
+    def test_only_the_two_check_subscriptions_move_to_pro_on_reuse(self):
+        sql = site.seed_sql('ts-nntunev2-pr8-runtime')
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute("ATTACH ':memory:' AS public")
+        db.execute("CREATE TABLE public.subscriptions (user_id, stripe_subscription_id, stripe_price_id, plan_id)")
+        for user in ('preview-listener', 'preview-owner', 'preview-walk', 'preview-smoke'):
+            db.execute("INSERT INTO public.subscriptions VALUES (?, ?, 'preview', 'plus')", (user, user))
+            row = next(line for line in sql.splitlines() if line.startswith('INSERT INTO public.subscriptions ')
+                       and f"VALUES ('{user}'," in line)
+            plan = 'pro' if user in ('preview-walk', 'preview-smoke') else 'plus'
+            self.assertIn(f"'preview', '{plan}', 'active'", row)
+        upgrade = 'UPDATE public.subscriptions ' + sql.split('UPDATE public.subscriptions ')[1].split(';')[0]
+        self.assertEqual(db.execute(upgrade).rowcount, 2)
+        self.assertEqual(db.execute(upgrade).rowcount, 0)
+        self.assertEqual(dict(db.execute('SELECT user_id, plan_id FROM public.subscriptions')), {
+            'preview-listener': 'plus', 'preview-owner': 'plus', 'preview-walk': 'pro', 'preview-smoke': 'pro'})
+
+    def test_a_refused_request_is_named_without_ids_or_provider_text(self):
+        play = 'private_browser_eHG7ViLLDRE4MW-pXAs-qg'
+        for data, code in ((b'{"code":"internal_error","message":"secret"}', 'internal_error'), (b'error code: 1101', '1101'),
+                           (b'<html>secret</html>', 'no error code'), (b'{"code":"Not A Code"}', 'no error code')):
+            self.assertEqual(site.refusal('GET', f'/v1/plays/{play}/end', data), f' at GET /v1/plays/.../end, {code}')
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_owner_plus_edits_survive_an_interrupted_smoke(self, send):
+        writes: list[tuple[str, int, int]]
+        def reply(probe: Request):
+            if probe.get_method() == 'PUT':
+                plan = probe.full_url.rsplit('/', 1)[1]
+                value, expected = plan_change(probe)
+                writes.append((plan, expected, value))
+                if len(writes) == 1 and outcome in ('masked', 'timeout'):
+                    limits['plus'] = 2  # Owner saves after the GET.
+                if len(writes) == 1 and outcome == 'rejected':
+                    limits[plan] = 5
+                stale = limits[plan] != expected
+                if not stale:
+                    limits[plan] = value
+                if len(writes) == 1:
+                    if outcome == 'aba':
+                        limits['plus'] = 2
+                        limits['plus'] = 5
+                        limits['plus'] = 2
+                    if outcome == 'interrupt':
+                        raise KeyboardInterrupt
+                    if outcome == 'timeout':
+                        raise TimeoutError
+                    # A gateway can hide either a 409 or a committed 200.
+                    raise HTTPError(probe.full_url, 502, 'gateway', Message(), BytesIO())
+                if stale:
+                    raise HTTPError(probe.full_url, 409, 'conflict', Message(), BytesIO())
+            data = {'magic_token': 't', 'plans': [
+                {'plan_id': plan, 'max_concurrent_streams': value} for plan, value in limits.items()]}
+            return SmokeResponse(probe, json.dumps(data).encode())
+
+        send.side_effect = reply
+        for outcome in ('masked', 'timeout', 'aba', 'interrupt', 'rejected'):
+            with self.subTest(outcome=outcome):
+                limits, writes = {'plus': 4, 'pro': 4}, []
+                with self.assertRaises(KeyboardInterrupt if outcome == 'interrupt' else site.StageError) as caught:
+                    site.playback_smoke('https://example.invalid', 'private key')
+                if outcome == 'rejected':
+                    self.assertIn('HTTP 502', str(caught.exception))
+                    self.assertIn('HTTP 409', str(caught.exception))
+                self.assertEqual(limits['plus'], 4 if outcome in ('interrupt', 'rejected') else 2)
+                self.assertEqual(limits['pro'], 5 if outcome == 'rejected' else 4)
+                self.assertEqual(writes, [('pro', 4, 2), ('pro', 2, 4)])
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_a_failed_request_of_the_playback_smoke_says_which_one(self, send):
+        send.side_effect = HTTPError('https://example.invalid', 500, 'private reason', Message(), BytesIO(b'error code: 1101'))
+        with self.assertRaises(site.StageError) as caught:
+            site.playback_smoke('https://example.invalid', 'private key')
+        self.assertEqual(str(caught.exception), 'Owner smoke failed at POST /v1/auth/magic/start, 1101 (HTTP 500)')
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_owner_update_outcome_controls_restoration(self, send):
+        writes: list[tuple[int, int]]
+        def reply(probe: Request):
+            nonlocal limit
+            if probe.get_method() == 'PUT':
+                value, expected = plan_change(probe)
+                writes.append((value, expected))
+                if len(writes) == 1 and outcome == 'rejected':
+                    limit = 2  # A different owner won the race.
+                if expected != limit:
+                    raise HTTPError(probe.full_url, 409, 'private conflict', Message(), BytesIO(b'private reply'))
+                limit = value
+                if len(writes) == 1:
+                    if outcome == 'gateway':
+                        raise HTTPError(probe.full_url, 502, 'private gateway', Message(), BytesIO(b'private reply'))
+                    if outcome == 'concurrent':
+                        limit = 5
+                    raise TimeoutError('private timeout')
+            body = json.dumps({'magic_token': 't', 'plans': [{'plan_id': 'pro', 'max_concurrent_streams': limit}]})
+            return SmokeResponse(probe, body.encode())
+
+        send.side_effect = reply
+        for outcome, final in [('lost', 3), ('gateway', 3), ('rejected', 2), ('concurrent', 5)]:
+            with self.subTest(outcome=outcome):
+                limit, writes = 3, []
+                with self.assertRaises(site.StageError) as caught:
+                    site.playback_smoke('https://example.invalid', 'private key')
+                self.assertEqual(limit, final)
+                self.assertEqual(writes, [(2, 3)] if outcome == 'rejected' else [(2, 3), (3, 2)])
+                message = str(caught.exception)
+                self.assertNotIn('private', message)
+                if outcome in ('lost', 'concurrent'):
+                    self.assertIn('Owner smoke failed [TimeoutError]', message)
+                if outcome in ('concurrent', 'rejected'):
+                    self.assertIn('HTTP 409', message)
+                if outcome == 'gateway':
+                    self.assertIn('HTTP 502', message)
+
+    @patch.object(site.request.HTTPSHandler, 'https_open')
+    def test_the_smoke_refuses_audio_that_is_not_the_fixture(self, send):
+        changes: list[tuple[int, int]] = []
+        restore_conflict = False
+        listener_gateway_error = False
+
+        def reply(probe: Request):
+            path = probe.full_url.removeprefix('https://example.invalid')
+            if probe.has_header('Cookie') and probe.get_method() != 'GET':
+                self.assertEqual(probe.get_header('X-nntune-page'), '1')
+            if probe.get_method() == 'PUT':
+                self.assertEqual(path, '/v1/admin/plan-streams/pro')
+                changes.append(plan_change(probe))
+                if restore_conflict and changes[-1][0] == 1:
+                    raise HTTPError(probe.full_url, 409, 'private reason', Message(), BytesIO(b'private reply'))
+                if changes[-1][0] == 9:
+                    raise HTTPError(probe.full_url, 404, 'test', Message(), None)
+            if listener_gateway_error and path == '/v1/plays':
+                raise HTTPError(probe.full_url, 502, 'private reason', Message(), BytesIO(b'private reply'))
+            if path.startswith('/v1/plays/media/'):
+                status, body = 206, b'not the tone'
+            else:
+                status, body = 200, json.dumps({'magic_token': 't', 'session_binding': 'b', 'playId': 'p', 'plans': [
+                    {'plan_id': 'pro', 'max_concurrent_streams': 1}]}).encode()
+            return SmokeResponse(probe, body, status)
+        send.side_effect = reply
+        with patch('builtins.print') as report, self.assertRaises(site.StageError) as caught:
+            site.playback_smoke('https://example.invalid', 'private key')
+        self.assertEqual(str(caught.exception), 'Listener smoke failed (HTTP 206)')
+        self.assertEqual(report.call_count, 1)
+        self.assertEqual(changes, [(2, 1), (9, 2), (1, 2)])
+        restore_conflict = True
+        for listener_gateway_error, failure in (
+            (False, 'Listener smoke failed (HTTP 206)'),
+            (True, 'Listener smoke failed at POST /v1/plays, no error code (HTTP 502)'),
+        ):
+            with self.subTest(failure=failure), patch('builtins.print'), self.assertRaises(site.StageError) as caught:
+                site.playback_smoke('https://example.invalid', 'private key')
+            self.assertEqual(str(caught.exception), failure + '. Owner smoke failed at PUT /v1/admin/plan-streams/pro, no error code (HTTP 409)')
+        self.assertTrue(all(call.args[0].get_header('X-nntune-test-site-key') for call in send.call_args_list))
+
+
 class BlankCredential(unittest.TestCase):
     ENV = {'CLOUDFLARE_API_TOKEN': 'x', 'CLOUDFLARE_ACCOUNT_ID': 'y', 'TEST_SITE_KEY_SEED': 'A' * 43}
 
@@ -178,6 +372,23 @@ class BlankCredential(unittest.TestCase):
         self.assertIn('CLOUDFLARE_API_TOKEN is empty', message)
 
 
+class Migration(TypedDict):
+    file: str
+    sha256: str
+    target: str
+
+
+def migration_fixture() -> list[Migration]:
+    # Build the expected receipts independently of the preview loader.
+    with Path('migrations/manifest.toml').open('rb') as stream:
+        manifest: dict[str, list[Migration]] = tomllib.load(stream)
+    return manifest['migration']
+
+
+def receipts(entries: list[Migration], target: str) -> list[list[str]]:
+    return [[entry['file'], entry['sha256']] for entry in entries if entry['target'] == target]
+
+
 class PreviewRerun(unittest.TestCase):
     def setUp(self):
         self.artifact = self.enterContext(tempfile.TemporaryDirectory())
@@ -200,6 +411,7 @@ class PreviewRerun(unittest.TestCase):
         self.psql.return_value = json.dumps(self.app + self.mirror)
         self.publish = self.enterContext(patch.object(site, 'publish'))
         self.smoke = self.enterContext(patch.object(site, 'smoke'))
+        self.playback = self.enterContext(patch.object(site, 'playback_smoke'))
         self.cloud = self.enterContext(patch.object(site, 'NNTuneCloudflare')).return_value
         self.cloud.a = 'acct'
         self.drive = {'id': 'a' * 32, 'name': 'ts-nntunev2-pr8-hyperdrive', 'caching': {'disabled': True},
@@ -255,7 +467,9 @@ class PreviewRerun(unittest.TestCase):
         app, web = self.publish.call_args_list
         self.assertEqual({binding['id'] for binding in app.args[0]['hyperdrive']}, {self.drive['id']})
         self.assertFalse({'SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64'} & app.args[1].keys())
-        self.assertIn('TEST_SITE_KEY', web.args[1])
+        self.assertEqual(web.args[1]['TEST_PROOF_KEY'], '4efacfef15d98840332687e5391f57c7c03191d6314')
+        self.assertNotEqual(web.args[1]['TEST_SITE_KEY'], web.args[1]['TEST_PROOF_KEY'])
+        self.assertEqual(self.playback.call_args.args[1], web.args[1]['TEST_PROOF_KEY'])
         self.smoke.assert_called_once()
 
     def settings_answer(self, status):
@@ -361,6 +575,48 @@ class PreviewRerun(unittest.TestCase):
                 self.publish.assert_not_called()
                 self.smoke.assert_not_called()
 
+    def test_mirror_grants_include_the_edition_view_and_exclude_import_tables(self):
+        entries = migration_fixture()
+        app = receipts(entries, 'app')
+        self.psql.side_effect = [json.dumps(app), '', json.dumps(app + receipts(entries, 'mirror')), '']
+        self.deploy()
+        _read, apply, _verify, _seed = self.psql.call_args_list
+        if not isinstance(apply.args[1], str):
+            self.fail("expected the preview migration SQL")
+        sql = apply.args[1]
+        self.assertIn("relkind = 'v' AND relname = 'mb_search_edition'", sql)
+        self.assertIn("left(relname, 10) <> 'mb_import_'", sql)
+
+    def test_incompatible_receipts_never_reach_migration_or_reseed(self):
+        entries = migration_fixture()
+        app = receipts(entries, 'app')
+        mirror = receipts(entries, 'mirror')
+        self.assertEqual(app[82][0], '0104_recording_explicit.sql')
+        canonical = next(row for row in app if row[0] == '0110_track_request_release.sql')
+        former = ['0105_track_request_release.sql', canonical[1]]
+        replaced = [former if row == canonical else row for row in app]
+        for rows in (app[:83], app[:83] + mirror[:22], app + mirror[:22],
+                     replaced, replaced + mirror, [former, *app], [*app, former]):
+            with self.subTest(count=len(rows), first=rows[0][0]):
+                self.psql.reset_mock()
+                self.psql.return_value = json.dumps(rows)
+                with self.assertRaisesRegex(site.StageError, 'Preview migration ledger'):
+                    self.deploy()
+                self.psql.assert_called_once()
+                self.publish.assert_not_called()
+                self.smoke.assert_not_called()
+
+    def test_unrecognized_mirror_bootstrap_stops_before_writes(self):
+        entries = migration_fixture()
+        last = next(e for e in entries if e['file'] == '0122_mb_search_edition.sql')
+        self.psql.return_value = json.dumps(receipts(entries, 'app'))
+        with patch.dict(last, sha256='0' * 64), patch.object(site, 'load_entries', return_value=entries):
+            with self.assertRaisesRegex(site.StageError, 'Preview migrations'):
+                self.deploy()
+        self.psql.assert_called_once()
+        self.publish.assert_not_called()
+        self.smoke.assert_not_called()
+
     def test_incomplete_migration_readback_stops_publication(self):
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror[:-1])]
         with self.assertRaisesRegex(site.StageError, 'Preview migration readback'):
@@ -443,6 +699,11 @@ class PreviewRerun(unittest.TestCase):
         self.assertNotIn('QA_AUTH_TOKEN', app.args[0]['vars'])
         self.assertRegex(app.args[1]['QA_AUTH_TOKEN'], r'[A-Za-z0-9_-]{43}')
         self.assertNotIn('QA_AUTH_TOKEN', web.args[1])
+        self.assertNotIn('TEST_PLAYBACK', app.args[0]['vars'])
+        settings = json.loads(app.args[1]['TEST_PLAYBACK'])
+        self.assertNotEqual(settings['PLAY_GRANT_SECRET'], site.playback.playback_settings()['PLAY_GRANT_SECRET'])
+        self.assertLessEqual(len(settings['PRIVATE_LISTENING_COHORT']), 1024)  # the API refuses to start on more
+        self.assertNotIn('TEST_PLAYBACK', web.args[1])
 
     def test_new_database_gets_the_seed_after_its_migrations_and_before_create_is_revoked(self):
         self.db.locked.return_value = json.dumps({'database': False, 'runtime': False})
@@ -454,13 +715,13 @@ class PreviewRerun(unittest.TestCase):
         self.assertTrue(calls[-1].startswith('REVOKE CREATE'))
         self.assertIn('INSERT INTO mb_artist', calls[-2])
 
-    def test_reuse_after_upgrading_a_complete_app_ledger_seeds_once_with_the_fake_barcode(self):
+    def test_reuse_after_adding_the_mirror_seeds_once_with_the_fake_barcode(self):
         self.assertGreaterEqual(len(self.app), site.PREVIEW_BASELINES['app'])
         self.psql.side_effect = [json.dumps(self.app), '', json.dumps(self.app + self.mirror), '']
         self.deploy()
         *_, seed = self.psql.call_args_list
         self.assertEqual(self.seeds(), [seed])
-        self.assertEqual(seed.args[1].count('INSERT INTO mb_artist'), 2)
+        self.assertEqual(seed.args[1].count('INSERT INTO mb_artist'), 3)
         self.assertIn(site_catalogue.FAKE_BARCODE, seed.args[1])
         self.assertTrue(seed.kwargs['single_transaction'])
         self.assertEqual(self.psql.call_args_list.index(seed), 3)  # after the verified ledger
@@ -482,3 +743,212 @@ class PreviewRerun(unittest.TestCase):
         self.assertNotEqual(seen[0][1], seen[1][1])
         inserts = [line for line in seen[0][0].splitlines() if line.startswith('INSERT')]
         self.assertTrue(inserts and all(line.endswith('ON CONFLICT DO NOTHING;') for line in inserts))
+
+
+class RealHttpCloudflareTests(unittest.TestCase):
+    SITE = 'ts-nntunev2-pr8'
+    DRIVE_ID = 'a' * 32
+
+    def _start_fake_cf(
+        self,
+        responder: site.sweep.Callable[[str, str], tuple[int, bytes]],
+    ) -> tuple[str, list[tuple[str, str]]]:
+        seen: list[tuple[str, str]] = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args: object) -> None:
+                return None
+
+            def _handle(self) -> None:
+                length = int(self.headers.get('Content-Length') or 0)
+                if length:
+                    self.rfile.read(length)
+                path = self.path.split('?', 1)[0]
+                seen.append((self.command, path))
+                code, raw = responder(self.command, path)
+                self.send_response(code)
+                if raw:
+                    self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                if raw:
+                    self.wfile.write(raw)
+
+            do_GET = _handle
+            do_POST = _handle
+            do_PUT = _handle
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f'http://127.0.0.1:{server.server_port}', seen
+
+    def _prepare_deploy_env(
+        self,
+    ) -> tuple[
+        str,
+        dict[str, object],
+        list[tuple[dict[str, object], dict[str, str]]],
+        list[tuple[str, str, str]],
+        list[tuple[str, bool]],
+    ]:
+        artifact = self.enterContext(tempfile.TemporaryDirectory())
+        (Path(artifact) / 'bundle').mkdir()
+        (Path(artifact) / 'bundle/app.js').touch()
+        (Path(artifact) / 'assets').mkdir()
+        self.enterContext(patch.dict(os.environ, {**BlankCredential.ENV, 'TEST_SITE_DATABASE_ADMIN_URL': 'mock'}))
+        origin: dict[str, object] = {
+            'host': 'db.invalid', 'port': 5432, 'scheme': 'postgres',
+            'database': f'{self.SITE}-db', 'user': f'{self.SITE}-runtime.branch',
+        }
+        published: list[tuple[dict[str, object], dict[str, str]]] = []
+        smoked: list[tuple[str, str, str]] = []
+        prepared: list[tuple[str, bool]] = []
+
+        def fake_publish(config: dict[str, object], secrets_: dict[str, str]) -> None:
+            published.append((config, secrets_))
+
+        def fake_smoke(url: str, key: str, sha: str) -> None:
+            smoked.append((url, key, sha))
+
+        def fake_prepare(site_name: str, reuse: bool, *, seed_reused: object = None) -> None:
+            _ = seed_reused
+            prepared.append((site_name, reuse))
+
+        self.enterContext(patch.object(site, 'publish', side_effect=fake_publish))
+        self.enterContext(patch.object(site, 'smoke', side_effect=fake_smoke))
+        self.enterContext(patch.object(site, 'playback_smoke'))
+        self.enterContext(patch.object(site, 'prepare_preview_database', side_effect=fake_prepare))
+        return artifact, origin, published, smoked, prepared
+
+    def _hyperdrive_ids(self, config: dict[str, object]) -> set[str]:
+        bindings = site.expect_list(config.get('hyperdrive'), label='hyperdrive config')
+        return {
+            site.require_str(site.expect_object(entry, label='hyperdrive binding'), 'id', label='hyperdrive binding')
+            for entry in bindings
+        }
+
+    def test_new_preview_deploy_decodes_real_http_json_objects_and_preserves_204_and_empty_200(self) -> None:
+        artifact, origin, published, smoked, prepared = self._prepare_deploy_env()
+        drive: dict[str, object] = {
+            'id': self.DRIVE_ID, 'name': f'{self.SITE}-hyperdrive',
+            'caching': {'disabled': True}, 'origin': origin,
+        }
+
+        def respond(method: str, path: str) -> tuple[int, bytes]:
+            if method == 'GET' and path.endswith('/hyperdrive/configs'):
+                return 200, json.dumps({'success': True, 'result': []}).encode()
+            if method == 'POST' and path.endswith('/hyperdrive/configs'):
+                return 200, json.dumps({'success': True, 'result': {'id': self.DRIVE_ID}}).encode()
+            if method == 'GET' and path.endswith(f'/hyperdrive/configs/{self.DRIVE_ID}'):
+                return 200, json.dumps({'success': True, 'result': drive}).encode()
+            if method == 'POST' and path.endswith('/r2/buckets'):
+                return 200, json.dumps({'success': True, 'result': {}}).encode()
+            if method == 'PUT' and path.endswith('/objects/tone-a.flac'):
+                return 204, b''
+            if method == 'PUT' and path.endswith('/objects/tone-b.flac'):
+                return 200, b''
+            if method == 'POST' and path.endswith('/queues'):
+                return 201, json.dumps({'success': True, 'result': {}}).encode()
+            if method == 'POST' and path.endswith('/storage/kv/namespaces'):
+                return 200, json.dumps({'success': True}).encode()
+            return 404, json.dumps({'success': False}).encode()
+
+        base, seen = self._start_fake_cf(respond)
+        with patch.object(site.sweep, 'CF', base), \
+                patch.object(site, 'seed_database', return_value=(origin, 'pw')), \
+                patch.object(site, 'fixture_objects', return_value=[('tone-a.flac', b'a'), ('tone-b.flac', b'b')]):
+            site.deploy('pr8', 'b' * 40, 'nntune', artifact)
+
+        self.assertEqual(len(published), 2)
+        self.assertEqual(self._hyperdrive_ids(published[0][0]), {self.DRIVE_ID})
+        self.assertEqual(prepared, [(self.SITE, False)])
+        self.assertEqual(len(smoked), 1)
+        self.assertIn(('PUT', f'/accounts/y/r2/buckets/{self.SITE}-audio/objects/tone-a.flac'), seen)
+        self.assertIn(('PUT', f'/accounts/y/r2/buckets/{self.SITE}-audio/objects/tone-b.flac'), seen)
+
+    def test_existing_preview_deploy_decodes_real_http_and_get_all_json_objects(self) -> None:
+        artifact, origin, published, smoked, prepared = self._prepare_deploy_env()
+        drive: dict[str, object] = {
+            'id': self.DRIVE_ID, 'name': f'{self.SITE}-hyperdrive',
+            'caching': {'disabled': True}, 'origin': origin,
+        }
+        bindings = [
+            {'name': 'HYPERDRIVE', 'type': 'hyperdrive', 'id': self.DRIVE_ID},
+            {'name': 'TEST_AUDIO', 'type': 'r2_bucket', 'bucket_name': f'{self.SITE}-audio'},
+            {'name': 'SESSION_SECRET_BASE64', 'type': 'secret_text'},
+            {'name': 'VAULT_KEK_BASE64', 'type': 'secret_text'},
+        ]
+
+        def respond(method: str, path: str) -> tuple[int, bytes]:
+            if method != 'GET':
+                return 500, json.dumps({'success': False}).encode()
+            if path.endswith('/hyperdrive/configs'):
+                return 200, json.dumps({'success': True, 'result': [drive]}).encode()
+            if path.endswith(f'/workers/scripts/{self.SITE}-app/settings'):
+                return 200, json.dumps({'success': True, 'result': {'bindings': bindings}}).encode()
+            if path.endswith('/r2/buckets'):
+                return 200, json.dumps({'success': True, 'result': {'buckets': [{'name': f'{self.SITE}-audio'}]}}).encode()
+            if path.endswith('/queues'):
+                return 200, json.dumps({'success': True, 'result': [{'queue_name': f'{self.SITE}-jobs'}]}).encode()
+            if path.endswith('/storage/kv/namespaces'):
+                return 200, json.dumps({'success': True, 'result': [{'title': f'{self.SITE}-state'}]}).encode()
+            if path.endswith(f'/hyperdrive/configs/{self.DRIVE_ID}'):
+                return 200, json.dumps({'success': True, 'result': drive}).encode()
+            return 404, json.dumps({'success': False}).encode()
+
+        base, seen = self._start_fake_cf(respond)
+        with patch.object(site.sweep, 'CF', base), \
+                patch.object(site, 'seed_database', return_value=(origin, None)), \
+                patch.object(site, 'fixture_objects', return_value=[]):
+            site.deploy('pr8', 'b' * 40, 'nntune', artifact)
+
+        self.assertTrue(seen and all(method == 'GET' for method, _ in seen))
+        self.assertEqual(len(published), 2)
+        self.assertEqual(self._hyperdrive_ids(published[0][0]), {self.DRIVE_ID})
+        self.assertEqual(prepared, [(self.SITE, True)])
+        self.assertEqual(len(smoked), 1)
+
+    def test_real_http_rejects_malformed_cloudflare_responses_without_leaking_body(self) -> None:
+        cases: list[tuple[str, int, bytes]] = [
+            ('non-json 200', 200, b'<html>secret-edge-host</html>'),
+            ('array 200', 200, b'[]'),
+            ('null 200', 200, b'null'),
+            ('success false', 200, b'{"success": false, "errors": [{"message": "secret-edge-host"}]}'),
+            ('non-bool success', 200, b'{"success": "true", "result": []}'),
+            ('missing success', 200, b'{"result": []}'),
+            ('non-json 201', 201, b'secret-edge-host'),
+        ]
+        for label, status, payload in cases:
+            with self.subTest(case=label):
+                base, _ = self._start_fake_cf(lambda _m, _p, s=status, b=payload: (s, b))
+                with patch.object(site.sweep, 'CF', base):
+                    cloud = site.NNTuneCloudflare('tok', 'acct')
+                    with self.assertRaises(site.StageError) as caught:
+                        with site.Stage('Cloudflare preflight') as stage:
+                            stage.api(cloud, 'GET', 'hyperdrive/configs')
+                self.assertEqual(str(caught.exception), f'Cloudflare preflight failed (HTTP {status})')
+                self.assertNotIn('secret-edge-host', str(caught.exception))
+
+        # Preflight rejects empty 204 or non-list result; readback rejects wrong port type.
+        base_empty, _ = self._start_fake_cf(lambda _m, _p: (204, b''))
+        with patch.object(site.sweep, 'CF', base_empty):
+            cloud = site.NNTuneCloudflare('tok', 'acct')
+            with site.Stage('R2 fixture upload') as stage:
+                self.assertIsNone(stage.api(cloud, 'PUT', f'r2/buckets/{self.SITE}-audio/objects/tone-a.flac', b'a'))
+            with self.assertRaises(site.StageError) as caught:
+                with site.Stage('Cloudflare preflight') as stage:
+                    site.expect_list(stage.api(cloud, 'GET', 'hyperdrive/configs'), label='Cloudflare preflight result')
+            self.assertEqual(str(caught.exception), 'Cloudflare preflight failed (HTTP 204)')
+
+        bad_origin: dict[str, object] = {
+            'host': 'db.invalid', 'port': True, 'scheme': 'postgres',
+            'database': f'{self.SITE}-db', 'user': f'{self.SITE}-runtime.branch',
+        }
+        self.assertFalse(site._origin_matches(
+            site.expect_object(bad_origin),
+            {'host': 'db.invalid', 'port': 1, 'scheme': 'postgres',
+             'database': f'{self.SITE}-db', 'user': f'{self.SITE}-runtime.branch'},
+        ))

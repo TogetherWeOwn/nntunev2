@@ -14,7 +14,7 @@ use crate::{
     catalogue::{release_art_path, Playable},
     catalogue_detail::{param, Titles, ARTIST_SQL, ARTIST_TRACKS_SQL},
     catalogue_search::{album, artist, AlbumHit, ArtistHit, TrackHit},
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 const SHOW_ALL: usize = 100;
@@ -53,15 +53,13 @@ const PICK_SQL: &str = "SELECT l.track_id FROM public.stream_play_ledger AS l \
      GROUP BY l.track_id HAVING count(DISTINCT l.user_id) >= 2 \
      ORDER BY count(DISTINCT l.user_id) DESC, count(*) DESC, l.track_id ASC LIMIT 1";
 
-const LINK_LABELS: [(&str, &str); 8] = [
+const LINK_LABELS: [(&str, &str); 6] = [
     ("official homepage", "Official site"),
     ("social network", "Social"),
     ("bandcamp", "Bandcamp"),
     ("soundcloud", "SoundCloud"),
     ("wikipedia", "Wikipedia"),
     ("wikidata", "Wikidata"),
-    ("youtube", "YouTube"),
-    ("youtube music", "YouTube Music"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,13 +155,14 @@ impl PickCandidates {
             artists: Vec::new(),
             artist_credit: None,
             release_mbid: Some(recording.release_mbid.clone()),
-            release: Some(release.clone()),
+            release: release.clone(),
             year: recording.year,
             duration_ms: *duration_ms,
             art_url: release_art_path(&recording.release_mbid),
             available: true,
             track_id: Some(track_id),
             explicit: None,
+            position: None,
         })
     }
 }
@@ -192,20 +191,37 @@ impl SectionPage {
     }
 }
 
-fn web_url(url: &str) -> bool {
-    let host = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
-    host.is_some_and(|host| !host.is_empty())
-        && url.len() <= 2048
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+// A social or official-site relationship can also point to a video channel.
+pub(crate) fn artist_url(value: &str) -> bool {
+    if value.len() > 2048 || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.');
+    matches!(url.scheme(), "http" | "https")
+        && ![
+            "youtube.com",
+            "youtube-nocookie.com",
+            "youtu.be",
+            "youtube.music",
+            "yt.be",
+        ]
+        .iter()
+        .any(|domain| {
+            host == *domain || host.strip_suffix(*domain).is_some_and(|s| s.ends_with('.'))
+        })
 }
 
 fn links(rows: &[(String, String)]) -> Vec<Link> {
     LINK_LABELS
         .iter()
         .filter_map(|&(kind, label)| {
-            let (_, url) = rows.iter().find(|(k, u)| k == kind && web_url(u))?;
+            let (_, url) = rows.iter().find(|(k, u)| k == kind && artist_url(u))?;
             Some(Link {
                 label: label.to_owned(),
                 url: url.clone(),
@@ -217,7 +233,7 @@ fn links(rows: &[(String, String)]) -> Vec<Link> {
 async fn albums(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<AlbumHit>, Error> {
     let (limit, credits) = (i64::try_from(limit).unwrap_or(i64::MAX), CREDITS);
     let rows = db
-        .query_typed(
+        .query_with_overlays(
             APPEARS_ON_SQL,
             &[param(mbid), (&limit, Type::INT8), (&credits, Type::INT8)],
         )
@@ -228,7 +244,7 @@ async fn albums(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<Albu
 async fn fans(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<ArtistHit>, Error> {
     let (limit, credits) = (i64::try_from(limit).unwrap_or(i64::MAX), CREDITS);
     let rows = db
-        .query_typed(
+        .query_with_overlays(
             FANS_SQL,
             &[param(mbid), (&limit, Type::INT8), (&credits, Type::INT8)],
         )
@@ -393,7 +409,11 @@ mod tests {
         let row = |kind: &str, url: &str| (kind.to_owned(), url.to_owned());
         let rows = vec![
             row("youtube", "https://youtube.com/@a"),
-            row("youtube", "https://youtube.com/@b"),
+            row("youtube music", "https://example.test/music"),
+            row("social network", "https://music.YouTube.com./channel"),
+            row("official homepage", "https://youtu.be/watch"),
+            row("bandcamp", "https://www.youtube-nocookie.com/embed/a"),
+            row("social network", "https://notyoutube.com/"),
             row("wikidata", "http://www.wikidata.org/entity/Q1"),
             row("wikipedia", "https://en.wikipedia.org/wiki/A"),
             row("wikipedia", "https://en.wikipedia.org/wiki/B"),
@@ -414,9 +434,9 @@ mod tests {
             labels,
             [
                 ("Official site", "https://a.example/"),
+                ("Social", "https://notyoutube.com/"),
                 ("Wikipedia", "https://en.wikipedia.org/wiki/A"),
                 ("Wikidata", "http://www.wikidata.org/entity/Q1"),
-                ("YouTube", "https://youtube.com/@a"),
             ]
             .map(|(label, url)| (label.to_owned(), url.to_owned()))
         );

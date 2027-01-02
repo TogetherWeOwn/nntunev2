@@ -1,4 +1,5 @@
 use super::matching::fetch_state;
+use super::transitions::{NOT_ON_SOURCE, RECHECK_SECS};
 use super::{Chosen, FulfilmentDeps, FulfilmentStore, State, StoreError, TargetKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,11 +47,13 @@ pub async fn review<D: FulfilmentDeps>(
                 candidate,
                 release_mbid,
                 recording_mbid,
+                by_barcode: false,
             };
-            let Some(state) = fetch_state(deps.settings(), &job, chosen) else {
-                return Ok(ReviewOutcome::Conflict);
-            };
-            state
+            // A match the source cannot deliver as a confirmed album waits for
+            // one, from a later source check or the owner's upload.
+            fetch_state(chosen).unwrap_or(State::Failed {
+                reason: NOT_ON_SOURCE.to_owned(),
+            })
         }
         ReviewDecision::Requeue => State::Queued,
         ReviewDecision::Reject => State::Failed {
@@ -58,7 +61,10 @@ pub async fn review<D: FulfilmentDeps>(
         },
     };
     job.attempts = 0;
-    job.due_at = now;
+    job.due_at = match &job.state {
+        State::Failed { reason } if reason == NOT_ON_SOURCE => now + RECHECK_SECS,
+        _ => now,
+    };
     job.updated_at = now;
     job.last_error = None;
     Ok(if deps.store().save(&job, expected_version).await? {

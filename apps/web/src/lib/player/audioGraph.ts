@@ -24,14 +24,18 @@ const LEVEL_EASE_SECONDS = 0.8;
 const PREF_EASE_SECONDS = 0.02;
 const SNAP_EASE_SECONDS = 0.01;
 
-/** Web Audio on iOS WebKit can stop captured elements when the screen locks, so it stays native there. */
-function iosWebKit(): boolean {
+function needsNativePlayback(): boolean {
 	const nav = globalThis.navigator;
-	return !!nav && (/iP(hone|ad|od)/.test(nav.userAgent) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1));
+	if (!nav) return false;
+	// iOS can stop captured elements when the screen locks.
+	if (/iP(hone|ad|od)/.test(nav.userAgent) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1)) return true;
+	// On Linux WebKit a captured element can run a second ahead of the sound,
+	// reporting the wrong handoff position and continuing to sound after pause.
+	return /^Linux/.test(nav.platform) && /AppleWebKit\/.* Version\/[\d.]+ Safari\//.test(nav.userAgent);
 }
 
 function defaultContext(): AudioContext | undefined {
-	if (iosWebKit()) return;
+	if (needsNativePlayback()) return;
 	const Context = globalThis.AudioContext ?? (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
 	return Context ? new Context({ latencyHint: 'playback' }) : undefined;
 }

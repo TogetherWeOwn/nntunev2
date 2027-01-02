@@ -4,7 +4,7 @@ TEST_ARGS ?=
 
 export RUSTC_WRAPPER ?= $(shell command -v sccache 2>/dev/null)
 
-.PHONY: setup fmt fmt-check lint typecheck test deny build check check-changed staged
+.PHONY: setup fmt fmt-check lint typecheck test deny build check check-changed python-check staged
 
 setup:
 	cargo fetch --locked
@@ -36,12 +36,16 @@ check: fmt-check lint typecheck test deny
 check-changed:
 	bash scripts/check-changed.sh
 
-# Both checks read the index: unstaged edits neither hide a mistake nor cause a refusal.
+python-check:
+	bash scripts/lint-python.sh
+
+# Staged checks read the index: unstaged edits neither hide a mistake nor cause a refusal.
 # Git keeps the staged copy in this worktree's git folder and updates it on each commit.
 staged:
 	@set -euo pipefail; \
 	tree=$$(git write-tree); \
 	bash scripts/lint-workflows.sh --staged --tree "$$tree"; \
+	bash scripts/lint-python.sh --staged --tree "$$tree"; \
 	python3 .github/scripts/comment_block_lint.py --base HEAD --head "$$tree"; \
 	copy=$$(git rev-parse --absolute-git-dir)/staged-copy; \
 	mkdir -p "$$copy"; \

@@ -1,7 +1,7 @@
 # Catalogue artwork
 
-Verify Commons attribution in each client before merging; merging to `main`
-deploys production ([Production deploys](ops.md#production-deploys)). A
+Verify Commons attribution in each client before merging; the next deploy
+ships everything on `main` ([Production deploys](ops.md#production-deploys)). A
 flow that needs a live API first goes through a `preview:site`-labeled PR.
 
 ## How covers and artist images reach a page
