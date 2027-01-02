@@ -7,7 +7,14 @@ pub fn taste_list_statement() -> &'static str {
 }
 
 pub fn likes_list_statement() -> &'static str {
-    "SELECT created_at, kind, target_id FROM public.account_taste WHERE user_id = $1 AND signal = 'love' ORDER BY created_at DESC LIMIT 500"
+    "SELECT created_at, kind, target_id, release_mbid, medium_no, track_no FROM public.account_taste WHERE user_id = $1 AND signal = 'love' ORDER BY created_at DESC LIMIT 500"
+}
+
+/// Likes a track. `$4` is the published copy the member liked: its release and place become the
+/// like's edition, and a copy that is not of this recording writes nothing. With no copy the
+/// like keeps the edition it has, or none.
+pub fn like_track_statement() -> &'static str {
+    "WITH copy AS (SELECT t.release_id::text AS release_mbid, t.medium_no::smallint AS medium_no, t.track_no::smallint AS track_no FROM public.tracks t WHERE t.id = $4::text::uuid AND t.mbid::text = lower($2)) INSERT INTO public.account_taste AS taste (user_id, kind, target_id, signal, snooze_until, created_at, updated_at, release_mbid, medium_no, track_no) SELECT writer_fence.id, 'track', $2, 'love', NULL, $3, $3, copy.release_mbid, copy.medium_no, copy.track_no FROM (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence LEFT JOIN copy ON true WHERE $4::text IS NULL OR copy.release_mbid IS NOT NULL ON CONFLICT (user_id, kind, target_id) DO UPDATE SET signal = 'love', snooze_until = NULL, created_at = CASE WHEN taste.signal <> 'love' THEN EXCLUDED.created_at ELSE taste.created_at END, updated_at = EXCLUDED.updated_at, release_mbid = CASE WHEN $4::text IS NULL THEN taste.release_mbid ELSE EXCLUDED.release_mbid END, medium_no = CASE WHEN $4::text IS NULL THEN taste.medium_no ELSE EXCLUDED.medium_no END, track_no = CASE WHEN $4::text IS NULL THEN taste.track_no ELSE EXCLUDED.track_no END RETURNING created_at"
 }
 
 pub fn taste_upsert_statement() -> &'static str {
@@ -75,7 +82,7 @@ pub fn export_sign_in_methods_statement() -> &'static str {
 }
 
 pub fn export_likes_statement() -> &'static str {
-    "SELECT created_at, kind, target_id FROM public.account_taste WHERE user_id = $1 AND signal = 'love' ORDER BY created_at DESC, kind, target_id LIMIT 25001"
+    "SELECT created_at, kind, target_id, release_mbid, medium_no, track_no FROM public.account_taste WHERE user_id = $1 AND signal = 'love' ORDER BY created_at DESC, kind, target_id LIMIT 25001"
 }
 
 pub fn export_listens_statement() -> &'static str {
@@ -131,7 +138,7 @@ pub fn private_session_delete_statement() -> &'static str {
 }
 
 pub fn history_list_statement() -> &'static str {
-    "SELECT idempotency_key, track_id, recorded_at, stream_seconds::bigint AS stream_seconds FROM public.stream_play_ledger AS ledger WHERE user_id = $1 AND bytes_served > 0 AND user_id COLLATE \"C\" ~ '^[A-Za-z0-9_-]+$' AND track_id COLLATE \"C\" ~ '^[A-Za-z0-9_-]+$' AND octet_length(user_id) <= 128 AND octet_length(track_id) <= 512 AND split_part(idempotency_key, ':', 4) COLLATE \"C\" ~ '^[A-Za-z0-9_-]+$' AND octet_length(split_part(idempotency_key, ':', 4)) <= 512 AND idempotency_key = 'play:' || user_id || ':' || track_id || ':' || split_part(idempotency_key, ':', 4) AND NOT EXISTS (SELECT 1 FROM public.private_plays AS private WHERE private.user_id = ledger.user_id AND private.play_key = ledger.idempotency_key) ORDER BY recorded_at DESC, idempotency_key COLLATE \"C\" DESC LIMIT 50"
+    "SELECT idempotency_key, track_id, recorded_at, stream_seconds::bigint AS stream_seconds, CASE WHEN track_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (SELECT t.mbid::text FROM public.tracks AS t WHERE t.id = ledger.track_id::uuid) END AS recording_mbid FROM public.stream_play_ledger AS ledger WHERE user_id = $1 AND bytes_served > 0 AND user_id COLLATE \"C\" ~ '^[A-Za-z0-9_-]+$' AND track_id COLLATE \"C\" ~ '^[A-Za-z0-9_-]+$' AND octet_length(user_id) <= 128 AND octet_length(track_id) <= 512 AND split_part(idempotency_key, ':', 4) COLLATE \"C\" ~ '^[A-Za-z0-9_-]+$' AND octet_length(split_part(idempotency_key, ':', 4)) <= 512 AND idempotency_key = 'play:' || user_id || ':' || track_id || ':' || split_part(idempotency_key, ':', 4) AND NOT EXISTS (SELECT 1 FROM public.private_plays AS private WHERE private.user_id = ledger.user_id AND private.play_key = ledger.idempotency_key) ORDER BY recorded_at DESC, idempotency_key COLLATE \"C\" DESC LIMIT 50"
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,12 +156,18 @@ pub struct LikeRow {
     pub created_at: i64,
     pub kind: String,
     pub target_id: String,
+    /// The edition a song was liked on; none for a like that never named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_mbid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::member_playlists::Place>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryDbRow {
     pub play_id: String,
     pub track_id: String,
+    pub recording_mbid: Option<String>,
     pub played_at: i64,
     pub stream_seconds: i64,
 }

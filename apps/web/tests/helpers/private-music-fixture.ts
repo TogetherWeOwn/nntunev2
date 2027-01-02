@@ -34,10 +34,11 @@ export function flacRange(rangeHeader: string | undefined, body: Buffer) {
 	return { status: range ? 206 : 200, start, bytes: body.subarray(start, end + 1), headers };
 }
 
-export const test = base.extend<{ origin: string; privateMediaMiddleware?: Connect.NextHandleFunction }>({
+export const test = base.extend<{ origin: string; privateMediaMiddleware?: Connect.NextHandleFunction; privateMediaPort: number }>({
 	serviceWorkers: 'block',
 	privateMediaMiddleware: undefined,
-	origin: async ({ privateMediaMiddleware }, use) => {
+	privateMediaPort: [0, { option: true }],
+	origin: async ({ privateMediaMiddleware, privateMediaPort }, use) => {
 		const previous = process.env['PUBLIC_BROWSER_PLAYBACK'];
 		process.env['PUBLIC_BROWSER_PLAYBACK'] = '1';
 		const server = await preview({
@@ -46,7 +47,7 @@ export const test = base.extend<{ origin: string; privateMediaMiddleware?: Conne
 				name: 'private-media-fixture',
 				configurePreviewServer(server) { server.middlewares.use(privateMediaMiddleware); }
 			}] : [],
-			preview: { host: '127.0.0.1', port: 0 }
+			preview: { host: '127.0.0.1', port: privateMediaPort, strictPort: true }
 		}).finally(() => {
 			if (previous === undefined) delete process.env['PUBLIC_BROWSER_PLAYBACK'];
 			else process.env['PUBLIC_BROWSER_PLAYBACK'] = previous;

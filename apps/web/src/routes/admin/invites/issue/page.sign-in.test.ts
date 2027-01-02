@@ -41,7 +41,12 @@ async function signInThenOpen(adminRead: () => Response) {
 		constructor(options: ConstructorParameters<typeof RealApiClient>[0]) { super({ ...options, fetchFn: fetchFn as typeof fetch }); }
 	}
 	let mounted: (() => void) | undefined;
+	const listener = {
+		onSwitch: () => () => {},
+		acquire: async () => ({ session: await observeAccountSession(() => {}).capture(), api: new ApiClient({ baseUrl: '' }) })
+	};
 	const bindings = {
+		listener,
 		ADMIN_INVITE_BATCH_MAX, ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue, observeAccountSession,
 		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: '', tick: () => Promise.resolve(), beforeNavigate: () => {},
 		subscribeLocalAuthTransition: () => () => {}, onMount: (work: () => void) => { mounted = work; },

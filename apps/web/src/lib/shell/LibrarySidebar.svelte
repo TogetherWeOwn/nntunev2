@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { mount, onMount, unmount } from 'svelte';
+	import { mount, onMount, unmount, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
@@ -36,6 +37,7 @@
 	let prefs = $state<LibraryPrefs>(readLibraryPrefs(null));
 	let filter = $state<LibraryKind | null>(null);
 	let menu = $state<'create' | 'sort' | 'view' | null>(null);
+	let createMenuOwner: ListenerOwner | null = null;
 	let rowMenu = $state.raw<MenuRequest | null>(null);
 	let openFolders = $state.raw<readonly string[]>([]);
 	let query = $state('');
@@ -44,15 +46,26 @@
 	let input = $state<HTMLInputElement>();
 	const compact = $derived(prefs.view === 'compact');
 	const grid = $derived(prefs.view === 'grid');
-	const library = $derived<LibraryItem[]>([...saved.items, ...memberPlaylists.playlists.map(playlistItem)]);
-	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter, prefs.sort, opened, query));
+	const playlistState = $derived(memberPlaylists.state);
+	const loaded = $derived(playlistState.kind === 'loaded' ? playlistState : { playlists: [], folders: [] });
+	const library = $derived<LibraryItem[]>([...saved.items, ...loaded.playlists.map(playlistItem)]);
+	const groups = $derived(groupLibrary(loaded.folders, library, filter, prefs.sort, opened, query));
 	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
 
+	$effect(() => {
+		if (memberPlaylists.state.kind === 'idle') untrack(() => void memberPlaylists.load());
+	});
+
+	/** Not `latest()`, because importing that here puts `/login` over its first-load limit. */
+	let turn = 0;
 	function refresh(external = false) {
+		const mine = ++turn;
 		if (external) saved.reload();
 		else saved.sync();
 		opened = readOpened();
-		void memberPlaylists.load();
+		if (memberPlaylists.state.kind !== 'failed') {
+			void memberPlaylists.load().then(() => { if (mine === turn) opened = readOpened(); });
+		}
 	}
 
 	function noteVisit(pathname: string) {
@@ -63,7 +76,9 @@
 	}
 
 	function openRowMenu(invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) {
-		rowMenu = { ...menuAt(invoker, label, actions), ...point };
+		const owner = untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
+		rowMenu = { ...menuAt(invoker, label, actions), owner, ...point };
 	}
 
 	function itemActions(item: LibraryItem) {
@@ -81,37 +96,88 @@
 		writeLibraryPrefs(browserStorage('local'), next);
 	}
 
+	function closeMenu() {
+		menu = null;
+		createMenuOwner = null;
+	}
+
+	function toggleCreateMenu() {
+		if (menu === 'create') {
+			closeMenu();
+			return;
+		}
+		const current = untrack(() => listener.current);
+		if (current && !current.isCurrent()) {
+			current.ensureCurrent();
+			createMenuOwner = null;
+		} else {
+			createMenuOwner = current;
+		}
+		menu = 'create';
+	}
+
 	function pickSort(sort: LibrarySort) {
 		setPrefs({ ...prefs, sort });
-		menu = null;
+		closeMenu();
 	}
 
 	function pickView(view: LibraryView) {
 		setPrefs({ ...prefs, view });
-		menu = null;
+		closeMenu();
 	}
 
-	afterNavigate(({ to }) => {
+	$effect(() => listener.onSwitch((reason, told) => {
+		if (told?.isCurrent()) return;
+		if (reason !== 'expired') {
+			resetDialogs();
+			closeMenu();
+			rowMenu = null;
+			query = '';
+			searching = false;
+			openFolders = [];
+		}
+	}));
+
+	$effect(() => {
+		if (!listener.current) return;
+		untrack(() => refresh());
+	});
+
+	afterNavigate(({ from, to }) => {
+		if (from && from.url.pathname !== to?.url.pathname) resetDialogs();
 		refresh();
 		if (to) noteVisit(to.url.pathname);
 	});
 	// The rail is display:none below 800px and a modal inside it never shows, so the dialogs live on the body.
 	const asking = $derived(playlistDialogs.request !== null);
+	// Browser tests can observe a row action while the dialog module is still loading.
+	const fixtureDialogRequest = $derived.by(() => {
+		if (import.meta.env.MODE !== 'browser-fixtures') return undefined;
+		const request = playlistDialogs.request;
+		return request && 'id' in request ? `${request.kind}:${request.id}` : undefined;
+	});
 	let dismissFailure = () => {};
+	let dialogGeneration = 0;
+	function resetDialogs() {
+		dialogGeneration++;
+		playlistDialogs.close();
+		dismissFailure();
+	}
+
 	$effect(() => {
 		if (!asking) return;
 		dismissFailure();
+		const generation = dialogGeneration;
 		let host: ReturnType<typeof mount> | undefined;
-		let stale = false;
 		void import('../library/PlaylistDialogs.svelte').then(({ default: PlaylistDialogs }) => {
-			if (!stale) host = mount(PlaylistDialogs, { target: document.body });
+			if (generation === dialogGeneration) host = mount(PlaylistDialogs, { target: document.body });
 		}, () => {
-			if (stale) return;
+			if (generation !== dialogGeneration) return;
 			playlistDialogs.close();
 			dismissFailure = pushToast('We couldn’t open that. Try again, or reload the page.');
 		});
 		return () => {
-			stale = true;
+			dialogGeneration++;
 			if (host) void unmount(host);
 		};
 	});
@@ -122,34 +188,37 @@
 			if (event.key?.startsWith(LIBRARY_SAVED_KEY)) refresh(true);
 		};
 		window.addEventListener('storage', onStorage);
-		return () => window.removeEventListener('storage', onStorage);
+		return () => {
+			window.removeEventListener('storage', onStorage);
+			resetDialogs();
+		};
 	});
 </script>
 
 <svelte:window
-	onclick={(event) => { if (menu && !(event.target as Element).closest('.menu-root')) menu = null; }}
+	onclick={(event) => { if (menu && !(event.target as Element).closest('.menu-root')) closeMenu(); }}
 	onkeydown={(event) => {
 		if (event.key !== 'Escape' || !menu) return;
 		const trigger = document.querySelector<HTMLElement>('.menu-root button[aria-expanded="true"]');
-		menu = null;
+		closeMenu();
 		trigger?.focus();
 	}}
 />
 
-<div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
+<div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar" data-fixture-dialog-request={fixtureDialogRequest}>
 	<div class="head">
 		<a class="title" href="/library" aria-label="Your Library overview" aria-current={matchesBoundary(page.url.pathname, '/library') ? 'page' : undefined}>
 			<Icon name="library" size={22} /><span>Your Library</span>
 		</a>
 		<div class="menu-root">
 			<button type="button" class="round" aria-label="Create" aria-haspopup="menu" aria-expanded={menu === 'create'}
-				title="Create" onclick={() => (menu = menu === 'create' ? null : 'create')}>
+				title="Create" onclick={toggleCreateMenu}>
 				<Icon name="plus" size={18} />
 			</button>
 			{#if menu === 'create'}
 				<div class="menu" role="menu" aria-label="Create">
-					<button type="button" role="menuitem" onclick={() => { menu = null; void createPlaylistAndOpen(); }}><Icon name="list-music" size={16} /> Create a new playlist</button>
-					<button type="button" role="menuitem" onclick={() => { menu = null; createFolder(); }}><Icon name="folder" size={16} /> Create a playlist folder</button>
+					<button type="button" role="menuitem" onclick={() => { const origin = createMenuOwner; closeMenu(); void createPlaylistAndOpen(undefined, origin); }}><Icon name="list-music" size={16} /> Create a new playlist</button>
+					<button type="button" role="menuitem" onclick={() => { const origin = createMenuOwner; closeMenu(); void createFolder(origin); }}><Icon name="folder" size={16} /> Create a playlist folder</button>
 				</div>
 			{/if}
 		</div>
@@ -248,6 +317,7 @@
 					{#if item.artPath || item.kind !== 'playlist'}<Artwork src={item.artPath} alt="" />{:else}<Icon name="list-music" size={compact ? 16 : 22} />{/if}
 				</span>
 				<span class="text"><span class="name">{item.title}</span><span class="sub">{savedSubtitle(item)}</span></span>
+				{#if grid && item.kind === 'playlist' && item.pending}<span class="status" aria-hidden="true">{item.pending}</span>{/if}
 			</a>
 			{#if item.kind !== 'playlist'}
 				<button type="button" class="pin" class:on={item.pinnedAt} aria-pressed={!!item.pinnedAt} title={item.pinnedAt ? 'Unpin' : 'Pin to top'}
@@ -260,11 +330,23 @@
 
 	{#if memberPlaylists.paywall}
 		<p class="none">{memberPlaylists.paywall.headline}</p>
-	{:else if !library.length && !memberPlaylists.folders.length}
+	{:else if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
+		<p class="none" role="status">Loading playlists…</p>
+	{:else if playlistState.kind === 'failed'}
+		<div class="empty">
+			<h3>{playlistState.reason === 'auth' ? 'Sign in to see your playlists' : 'Playlists didn’t load'}</h3>
+			<p>{playlistState.reason === 'auth' ? 'Your session ended. Sign in again to load your library.' : 'Something went wrong while loading your playlists.'}</p>
+			{#if playlistState.reason === 'auth'}
+				<a class="pill" href="/login">Log in</a>
+			{:else}
+				<button type="button" class="pill" onclick={() => void memberPlaylists.load()}>Reload playlists</button>
+			{/if}
+		</div>
+	{:else if !library.length && !playlistState.folders.length}
 		<div class="empty">
 			<h3>Create your first playlist</h3>
 			<p>It’s easy, we’ll help you. Albums and artists you save show up here too.</p>
-			<button type="button" class="pill" onclick={() => void createPlaylistAndOpen()}>Create playlist</button>
+			<button type="button" class="pill" onclick={() => void createPlaylistAndOpen(undefined, null)}>Create playlist</button>
 		</div>
 	{:else if !groups.items.length && !groups.folders.length && !showLiked}
 		<p class="none">{query ? 'No matches in Your Library.' : 'Nothing saved here yet.'}</p>
@@ -331,6 +413,8 @@
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr)); gap: var(--nt-space-px-4); }
 	.grid .row { justify-content: center; min-block-size: 0; padding: var(--nt-space-px-4); }
 	.grid .text { display: none; }
+	.grid .row:has(.status) { flex-direction: column; gap: var(--nt-space-px-4); }
+	.status { color: var(--nt-fg-muted); font-size: var(--nt-text-xs); text-align: center; }
 	.grid .art { inline-size: 100%; block-size: auto; aspect-ratio: 1; }
 	.compact .row { min-block-size: 2.5rem; padding-block: var(--nt-space-px-4); }
 	.compact .art { inline-size: 2rem; block-size: 2rem; }

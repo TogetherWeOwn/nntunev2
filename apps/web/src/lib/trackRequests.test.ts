@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestChip, requestLibraryHref, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
+import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestChip, requestAlbumHref, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel, wantedLabel } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -100,19 +100,41 @@ describe('markRequested', () => {
 });
 
 describe('requestChip', () => {
-	const row = { status: 'open', title: 'Low Tide', kind: 'release' } as const;
+	const row = { status: 'open', title: 'Low Tide', kind: 'release', mbid: '30000000-0000-4000-8000-000000000006' } as const;
 	it('prefers the fulfilment state, then progress, then status', () => {
 		expect(requestChip({ ...row, fulfilment: { state: 'pulling', reason: null, retry_version: null }, progress: 'queued' })).toEqual({ label: 'Downloading', tone: 'progress' });
 		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'not_on_source', retry_version: 3 } })).toEqual({ label: 'Not available yet', tone: 'queued' });
 		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'source_start_failed', retry_version: null } })).toEqual({ label: 'Failed', tone: 'failed' });
 		expect(requestChip({ ...row, progress: 'not_found' })).toEqual({ label: 'Couldn’t find this one', tone: 'failed' });
+		expect(requestChip({ ...row, progress: 'incomplete', playable: true })).toEqual({ label: 'Some songs missing', tone: 'queued' });
+		expect(requestChip({ ...row, progress: 'incomplete', playable: false })).toEqual({ label: 'Not available yet', tone: 'queued' });
 		expect(requestChip(row)).toEqual({ label: 'Open', tone: 'queued' });
 		expect(requestChip({ status: 'declined' })).toEqual({ label: 'Declined', tone: 'declined' });
 	});
 
-	it('links only an available release to its library album', () => {
-		expect(requestLibraryHref({ ...row, status: 'fulfilled' })).toBe('/library?album=Low+Tide');
-		expect(requestLibraryHref(row)).toBeNull();
-		expect(requestLibraryHref({ ...row, kind: 'recording', status: 'fulfilled' })).toBeNull();
+	it('links only an available release, to its own album page', () => {
+		expect(requestAlbumHref({ ...row, status: 'fulfilled' })).toBe('/album/30000000-0000-4000-8000-000000000006');
+		expect(requestAlbumHref({ ...row, progress: 'incomplete', playable: true })).toBe('/album/30000000-0000-4000-8000-000000000006');
+		expect(requestAlbumHref({ ...row, status: 'fulfilled', progress: 'incomplete', playable: false })).toBeNull();
+		expect(requestAlbumHref(row)).toBeNull();
+		expect(requestAlbumHref({ ...row, kind: 'recording', status: 'fulfilled' })).toBeNull();
+	});
+});
+
+describe('wantedLabel', () => {
+	const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21', place = { medium_no: 2, track_no: 1 };
+	const edition = { title: 'Night Edition', disambiguation: 'deluxe', year: 2024 };
+	it.each([
+		[{ release_mbid: RELEASE, place, published: false, start_unconfirmed: false, edition }, 'Night Edition (deluxe), 2024 · disc 2 track 1'],
+		[{ release_mbid: RELEASE, place, published: false, start_unconfirmed: true, edition },
+			'Night Edition (deluxe), 2024 · disc 2 track 1 · its download couldn’t be confirmed and won’t be tried again, so upload this edition'],
+		[{ release_mbid: null, place: null, published: false, start_unconfirmed: true, edition: null },
+			'Any edition (none chosen) · its download couldn’t be confirmed and won’t be tried again, so upload any album with this song'],
+		[{ release_mbid: RELEASE, place, published: true, start_unconfirmed: true, edition: { title: 'Night Edition', disambiguation: null, year: null } },
+			'Night Edition · disc 2 track 1 · already published'],
+		[{ release_mbid: RELEASE, place: null, published: false, start_unconfirmed: false, edition: null }, `Edition ${RELEASE} (name unavailable) · any position (none recorded)`],
+		[{ release_mbid: null, place: null, published: false, start_unconfirmed: false, edition: null }, 'Any edition (none chosen)']
+	])('names what is known of a choice and nothing it can’t', (choice, label) => {
+		expect(wantedLabel(choice)).toBe(label);
 	});
 });

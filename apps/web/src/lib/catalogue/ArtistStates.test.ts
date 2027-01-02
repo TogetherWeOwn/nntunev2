@@ -4,15 +4,12 @@ import { ApiClient } from '../api/client.js';
 import contractRaw from '../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 import ArtistStates from './ArtistStates.svelte';
 import { refusedView } from './artist-view.svelte.js';
-import { readArtist } from './client.js';
 
 const { refusals } = JSON.parse(contractRaw) as { refusals: Record<string, { status: number; body: unknown }> };
 
 async function shown(status: number, body: unknown) {
 	const fetchFn: typeof fetch = async () => Response.json(body, { status });
-	const cause = await readArtist(
-		new ApiClient({ baseUrl: '', fetchFn }), '5b11f4ce-a62d-471e-81fc-a69a8278c7da', new AbortController().signal, false
-	).then(() => expect.unreachable('the read was refused'), (error: unknown) => error);
+	const cause = await new ApiClient({ baseUrl: '', fetchFn }).get('/v1/artists/5b11f4ce-a62d-471e-81fc-a69a8278c7da').then(() => expect.unreachable('the read was refused'), (error: unknown) => error);
 	const view = refusedView(cause);
 	return { kind: view.kind, html: render(ArtistStates, { props: { view, onretry: () => {} } }).body };
 }

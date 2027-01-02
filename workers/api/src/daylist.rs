@@ -83,38 +83,27 @@ where
     else {
         return unavailable();
     };
-    let playable: Vec<(String, String)> = ranked
+    let wanted: Vec<String> = ranked
         .into_iter()
-        .filter_map(|r| {
-            let track_id = available.track_id(&r.mbid, None)?;
-            Some((r.mbid, track_id))
-        })
+        .map(|r| r.mbid)
+        .filter(|mbid| available.track_id(mbid, None).is_some())
         .take(plan::CANDIDATES)
         .collect();
-    let wanted: Vec<String> = playable.iter().map(|(mbid, _)| mbid.clone()).collect();
     let Ok(rows) = ctx.store.mirror_tracks(&wanted).await else {
         return unavailable();
     };
-    let found: Vec<_> = playable
-        .into_iter()
-        .filter_map(|(mbid, track_id)| {
-            let row = rows.iter().find(|row| row.recording_mbid == mbid)?;
+    let mut found: Vec<_> = wanted
+        .iter()
+        .filter_map(|mbid| {
+            let row = rows.iter().find(|row| &row.recording_mbid == mbid)?;
             let mut track = crate::catalogue::track_response(row, true);
-            // The mirror's recording row may describe a different occurrence than
-            // the copy in the daylist. Share only the place of the selected audio.
-            let audio = available.audio(&mbid, None)?;
-            if let Some(release) = &audio.release {
-                if release != &track.release_mbid {
-                    track.release_mbid.clone_from(release);
-                    track.release.clear();
-                    track.art_url = crate::catalogue::release_art_path(release);
-                }
-                (track.medium_no, track.track_no) = audio.position.unzip();
-            }
-            track.track_id = Some(track_id);
+            track.show_playing(available.audio(mbid, None)?);
             Some(track)
         })
         .collect();
+    if name_releases(ctx.store, &mut found).await.is_err() {
+        return unavailable();
+    }
     let artists: Vec<String> = found
         .iter()
         .map(|t| {

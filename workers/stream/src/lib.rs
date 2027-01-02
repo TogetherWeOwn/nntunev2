@@ -32,3 +32,6 @@ pub mod yenc;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stampede;
+
+#[cfg(test)]
+mod bug_50777c46;

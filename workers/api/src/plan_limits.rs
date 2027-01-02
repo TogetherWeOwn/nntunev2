@@ -230,6 +230,27 @@ mod tests {
     };
 
     #[test]
+    fn caps_match_adr_0004_decision_table() {
+        let doc = include_str!("../../../docs/adr/0004-plan-matrix.md");
+        for (name, hours) in [
+            ("Free (reserved, non-selectable)", 0),
+            ("Plus", 100),
+            ("Pro", 300),
+            ("Max", 750),
+        ] {
+            let row = doc
+                .lines()
+                .find(|line| line.starts_with(&format!("| {name} |")))
+                .unwrap();
+            let columns: Vec<_> = row.split('|').map(str::trim).collect();
+            let caps = caps_from_plan_row(columns[3].parse().unwrap(), columns[4].parse().unwrap());
+            assert_eq!(caps.stream_seconds_month, hours * 3600);
+            assert_eq!(caps.max_concurrent_streams, 1);
+            assert!(caps.max_concurrent_streams >= FREE_CAPS.max_concurrent_streams);
+        }
+    }
+
+    #[test]
     fn free_caps_allow_no_streaming() {
         assert_eq!(FREE_CAPS.stream_seconds_month, 0);
         assert!(!check_stream_hours_with_caps(&FREE_CAPS, 0).is_allow());
@@ -237,7 +258,13 @@ mod tests {
 
     #[test]
     fn caps_matrix_under_at_over_per_dimension() {
-        for caps in [FREE_CAPS, PLUS, WIDE] {
+        for caps in [
+            FREE_CAPS,
+            PLUS,
+            caps_from_plan_row(300, 1),
+            caps_from_plan_row(750, 1),
+            WIDE,
+        ] {
             if caps.stream_seconds_month > 0 {
                 assert!(check_stream_hours_with_caps(&caps, 0).is_allow());
                 assert!(
@@ -245,6 +272,7 @@ mod tests {
                 );
             }
             assert!(!check_stream_hours_with_caps(&caps, caps.stream_seconds_month).is_allow());
+            assert!(!check_stream_hours_with_caps(&caps, caps.stream_seconds_month + 1).is_allow());
             assert!(!check_stream_hours_with_caps(&caps, u64::MAX).is_allow());
             assert!(check_concurrent_with_caps(&caps, 0).is_allow());
             if caps.max_concurrent_streams > 1 {
@@ -253,6 +281,7 @@ mod tests {
                 );
             }
             assert!(!check_concurrent_with_caps(&caps, caps.max_concurrent_streams).is_allow());
+            assert!(!check_concurrent_with_caps(&caps, caps.max_concurrent_streams + 1).is_allow());
             assert!(!check_concurrent_with_caps(&caps, u32::MAX).is_allow());
         }
         assert!(check_ingest_write(0).is_allow());
@@ -311,7 +340,13 @@ mod tests {
     fn refusal_headers_name_limit_and_reset_with_retry_after_on_429() {
         let d402 = check_ingest_write(DAILY_INGEST_LIMIT).denial().unwrap();
         assert_plan_headers(&d402, 402);
-        for caps in [FREE_CAPS, PLUS, WIDE] {
+        for caps in [
+            FREE_CAPS,
+            PLUS,
+            caps_from_plan_row(300, 1),
+            caps_from_plan_row(750, 1),
+            WIDE,
+        ] {
             let d429 = check_concurrent_with_caps(&caps, caps.max_concurrent_streams)
                 .denial()
                 .unwrap();

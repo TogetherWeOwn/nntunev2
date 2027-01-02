@@ -89,7 +89,8 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 				body: { code: 'plan_limit_exceeded' }
 			});
 			expect(model?.code).toBe('plan_limit_exceeded');
-			expect(model?.ctaHref).toBe('/pricing');
+			expect(model).toMatchObject({ ctaHref: '/account/billing', ctaLabel: 'Check your usage' });
+			expect(model?.detail).not.toMatch(/upgrade/i);
 			expect(model?.headline).toBe("You've used all your listening hours");
 			expect(model?.detail).toContain('reset 1 Dec, 00:00 UTC');
 			expect(model?.detail).toContain('track already playing finishes');

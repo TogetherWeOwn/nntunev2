@@ -79,14 +79,13 @@ export const load: PageLoad = async ({ fetch }) => {
 		(subscription.state === 'lapsed' ||
 			ownUnresolved ||
 			(subscription.status !== null && LAPSED.has(subscription.status)));
-	let usageStatus: LimitStatus | null =
-		!planUnknown && usage && isBuiltInPlan(plan.id) ? evaluateUsage(plan, usage) : null;
 	const canUpgrade = !manageBillingOnly && subscription?.canChangePlan !== false;
+	const usageStatus: LimitStatus | null =
+		!planUnknown && usage && isBuiltInPlan(plan.id) ? evaluateUsage(plan, usage, canUpgrade) : null;
 	const canResubscribe =
 		subscription?.state === 'lapsed' &&
 		((subscription.status === null && subscription.planId === null) || (assigned && !ownUnresolved));
 	const canManageBilling = assigned ? ownStatus !== undefined : subscription?.state !== 'no_subscription';
-	if (!canUpgrade && usageStatus) usageStatus = { ...usageStatus, upgradeTo: null };
 
 	const notices: string[] = [];
 	if (signedOut) {

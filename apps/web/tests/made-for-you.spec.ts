@@ -65,8 +65,9 @@ test('Home, the hub and a mix page share one read, and saving a mix keeps one pl
 
 	const save = page.getByRole('button', { name: 'Save to Your Library' });
 	await expect(save).toHaveAttribute('aria-pressed', 'false');
-	await save.click();
+	const [create] = await Promise.all([page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/v1/me/playlists'), save.click()]);
 	await expect(save).toHaveAttribute('aria-pressed', 'true');
+	expect(create.postDataJSON().tracks).toEqual(body.mixes[0]!.tracks.map(({ mbid, release_mbid, medium_no, track_no }) => ({ track_mbid: mbid, release_mbid, place: { medium_no, track_no } })));
 	expect([...playlists.playlists.values()]).toMatchObject([{ name: 'Daily Mix 1 · 9 Dec', track_mbids: body.mixes[0]!.tracks.map((track) => track.mbid) }]);
 
 	await page.goBack();

@@ -1,14 +1,18 @@
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Page, Route } from '@playwright/test';
 import { tracks } from './catalogue-mocks.js';
 
 export interface FakePlaylist {
 	id: string; name: string; description: string; is_public: boolean; folder_id: string | null;
-	track_mbids: string[]; cover: boolean; version: number; updated_at: number;
+	track_mbids: string[]; cover: boolean; version: number; updated_at: number; daylist?: string;
 }
 export interface FakeFolder { id: string; name: string }
 
 const cover = fileURLToPath(new URL('./approved-design/fern.webp', import.meta.url));
+/** The recordings a create or add names: `tracks` carries each song's edition, `track_mbids` none. */
+const recordings = (body: Record<string, unknown>): string[] =>
+	(body.tracks as { track_mbid: string }[] | undefined)?.map((song) => song.track_mbid) ?? (body.track_mbids as string[] | undefined) ?? [];
 
 /** An in-memory stand-in for the member playlist routes: the same paths, bodies and refusals as the contract. */
 export class PlaylistApi {
@@ -19,6 +23,9 @@ export class PlaylistApi {
 	/** `METHOD /path` for every request, in order. */
 	calls: string[] = [];
 	imported: unknown[] = [];
+	loseNextEnhanceReply = false;
+	private enhanceBatches = new Set<string>();
+	private enhanceTrackKeys = new Map<string, Map<string, string>>();
 	private next = 1;
 	private clock = 1_700_000_000;
 
@@ -34,7 +41,7 @@ export class PlaylistApi {
 
 	summary(row: FakePlaylist) {
 		const { track_mbids, cover: has, version, ...rest } = row;
-		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null };
+		return { ...rest, track_count: track_mbids.length, cover_url: has ? `/v1/playlist-covers/${row.id}/${version}` : null, cover_version: version };
 	}
 
 	detail = (row: FakePlaylist) => ({ ...this.summary(row), track_mbids: row.track_mbids });
@@ -73,7 +80,10 @@ export class PlaylistApi {
 		}
 		if (segs.length === 3) {
 			if (method === 'GET') return json({ folders: [...this.folders.values()], playlists: [...this.playlists.values()].reverse().map((row) => this.summary(row)) });
-			const row = this.fill({ id: `p${this.next++}`, name: String(body.name ?? 'My playlist'), description: body.description ?? '', folder_id: body.folder_id ?? null, track_mbids: [...new Set<string>(body.track_mbids ?? [])] });
+			const daylist = searchParams.get('daylist') ?? undefined;
+			const kept = daylist && [...this.playlists.values()].find((row) => row.daylist === daylist);
+			if (kept) return json(this.summary(kept), 201);
+			const row = this.fill({ id: `p${this.next++}`, name: String(body.name ?? 'My playlist'), description: body.description ?? '', folder_id: body.folder_id ?? null, track_mbids: [...new Set<string>(recordings(body))], daylist });
 			this.playlists.set(row.id, row);
 			return json(this.summary(row), 201);
 		}
@@ -99,22 +109,57 @@ export class PlaylistApi {
 			return json(this.summary(row));
 		}
 		if (rest[0] === 'duplicate') {
-			const copy = this.fill({ ...row, id: `p${this.next++}`, name: `${row.name} (copy)`, is_public: false, track_mbids: [...row.track_mbids] });
+			const copy = this.fill({ ...row, id: `p${this.next++}`, name: `${row.name} (copy)`, is_public: false, track_mbids: [...row.track_mbids], daylist: undefined });
 			this.playlists.set(copy.id, copy);
 			return json(this.summary(copy), 201);
 		}
 		if (rest[0] === 'tracks' && rest[1] === 'order') {
 			const order = body.track_mbids as string[];
 			if (order.length !== row.track_mbids.length || !order.every((mbid) => row.track_mbids.includes(mbid))) return json({ code: 'conflict', message: 'Not the same tracks', retryable: false }, 409);
+			const from = searchParams.get('from');
+			if (from && from !== createHash('sha256').update(row.track_mbids.join()).digest('hex')) return json({ code: 'conflict', message: 'the list has changed', retryable: false }, 409);
 			row.track_mbids = order;
 			return none();
 		}
 		if (rest[0] === 'tracks' && method === 'POST') {
-			row.track_mbids.push(...(body.track_mbids as string[]).filter((mbid) => !row.track_mbids.includes(mbid)));
+			const incoming = [...new Set<string>(recordings(body))];
+			if (typeof body.request_key === 'string') {
+				const key = body.request_key.toLowerCase();
+				const batchId = `${row.id}:${key}`;
+				if (this.enhanceBatches.has(batchId)) {
+					const keys = this.enhanceTrackKeys.get(row.id);
+					return json({ ...this.detail(row), added_mbids: row.track_mbids.filter((mbid) => keys?.get(mbid) === key) });
+				}
+				const added = incoming.filter((mbid) => !row.track_mbids.includes(mbid));
+				row.track_mbids.push(...added);
+				this.enhanceBatches.add(batchId);
+				let keys = this.enhanceTrackKeys.get(row.id);
+				if (!keys) {
+					keys = new Map();
+					this.enhanceTrackKeys.set(row.id, keys);
+				}
+				for (const mbid of added) keys.set(mbid, key);
+				if (this.loseNextEnhanceReply) {
+					this.loseNextEnhanceReply = false;
+					return route.abort('timedout');
+				}
+				return json({ ...this.detail(row), added_mbids: added });
+			}
+			row.track_mbids.push(...incoming.filter((mbid) => !row.track_mbids.includes(mbid)));
+			return json(this.summary(row));
+		}
+		if (rest[0] === 'tracks' && method === 'DELETE' && !rest[1] && typeof body.request_key === 'string') {
+			const key = body.request_key.toLowerCase();
+			const keys = this.enhanceTrackKeys.get(row.id);
+			if (keys) {
+				row.track_mbids = row.track_mbids.filter((mbid) => keys.get(mbid) !== key);
+				for (const [mbid, k] of keys) if (k === key) keys.delete(mbid);
+			}
 			return json(this.detail(row));
 		}
 		if (rest[0] === 'tracks') {
 			row.track_mbids = row.track_mbids.filter((mbid) => mbid !== rest[1]);
+			if (rest[1]) this.enhanceTrackKeys.get(row.id)?.delete(rest[1]);
 			return none();
 		}
 		if (rest[0] === 'cover') {

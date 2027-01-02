@@ -1,8 +1,8 @@
 import type { PaywallModel } from './planLimit.js';
-import type { AccountSession } from '../auth-fence.js';
+import { PAGE, type AccountSession } from '../auth-fence.js';
 import { isJsonBodyTooLarge, readCappedJson } from '../api/cappedJson.js';
-import { parseErrorBody } from '../api/errors.js';
-import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import { parseErrorBody, responseReference } from '../api/errors.js';
+import { showRequestReference } from '#lib/shell/toasts.js';
 import { isValidPlanRow, parseBillingDate, type PlanDTO } from './plans';
 import { isNonNegativeFiniteNumber, isUsagePeriod, type UsageSnapshot } from './usage';
 
@@ -127,13 +127,15 @@ function isValidPlansPayload(data: unknown): data is { plans: PlanDTO[] } {
 }
 
 const BILLING_REQUEST_TIMEOUT_MS = 30_000;
+type Feedback = 'interactive' | 'silent';
 
 async function requestJson<T>(
 	path: string,
 	label: string,
 	fetchFn: typeof fetch,
 	init: RequestInit = {},
-	owner?: AccountSession
+	owner?: AccountSession,
+	feedback: Feedback = 'interactive'
 ): Promise<{ data: T; status: number }> {
 	const controller = new AbortController();
 	let timedOut = false;
@@ -168,6 +170,7 @@ async function requestJson<T>(
 		assertCurrent();
 		const headers = fetchFn(path, {
 			...init,
+			headers: { ...init.headers as Record<string, string> | undefined, ...PAGE },
 			...(owner && { cache: 'no-store', redirect: 'error' } as const),
 			credentials: 'include',
 			signal: controller.signal
@@ -182,7 +185,7 @@ async function requestJson<T>(
 		assertCurrent();
 		requestId = responseReference(res.headers);
 		if (!res.ok) {
-			const limits = res.status === 402 || res.status === 429
+			const limits = feedback === 'interactive' && (res.status === 402 || res.status === 429)
 				? import('./planLimit.js').catch(() => null) : null;
 			let body: unknown = null;
 			try {
@@ -225,7 +228,7 @@ async function requestJson<T>(
 	} catch (error) {
 		if (error instanceof BillingApiError) {
 			error.requestId = requestId;
-			if (error.status >= 500) showRequestReference(requestId);
+			if (feedback === 'interactive' && error.status >= 500) showRequestReference(requestId);
 		}
 		throw error;
 	} finally {
@@ -249,8 +252,12 @@ export async function fetchUsage(
 	return data;
 }
 
-export async function fetchSubscription(fetchFn: typeof fetch = fetch, owner?: AccountSession): Promise<SubscriptionDTO> {
-	const { data } = await requestJson<unknown>('/v1/me/subscription', 'Load subscription', fetchFn, {}, owner);
+export async function fetchSubscription(
+	fetchFn: typeof fetch = fetch,
+	owner?: AccountSession,
+	feedback?: Feedback
+): Promise<SubscriptionDTO> {
+	const { data } = await requestJson<unknown>('/v1/me/subscription', 'Load subscription', fetchFn, {}, owner, feedback);
 	if (!isValidSubscriptionPayload(data)) throw new Error('Invalid subscription payload');
 	return data;
 }
@@ -316,4 +323,11 @@ export async function openPortal(fetchFn: typeof fetch = fetch, owner?: AccountS
 		body: '{}'
 	}, owner);
 	return redirectUrlOrThrow(data, status, 'Open billing portal', ': Invalid portal URL', 'https://billing.stripe.com');
+}
+
+/** Call right before a redirect to payment, which locks the page. False: a playlist edit is unsent and the member stays, or someone else signed in while they were asked. */
+export async function mayLeave(): Promise<boolean> {
+	const detail: WindowEventMap['nntune:leave']['detail'] = {};
+	window.dispatchEvent(new CustomEvent('nntune:leave', { detail }));
+	return await detail.may ?? true;
 }

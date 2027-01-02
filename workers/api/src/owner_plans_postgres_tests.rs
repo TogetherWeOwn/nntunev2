@@ -405,7 +405,8 @@ async fn missing_payment_closes_browsing_with_or_without_a_term() {
     // member, payment (status, paid through, grace until), term ends, browsing refused, play refused
     type Payment = Option<(&'static str, i64, Option<i64>)>;
     let past_grace: Payment = Some(("past_due", old, Some(old + DAY)));
-    let cases: [(&str, Payment, Option<Option<i64>>, bool, bool); 12] = [
+    type Case = (&'static str, Payment, Option<Option<i64>>, bool, bool);
+    let cases: [Case; 12] = [
         ("opi-never", None, None, false, true),
         (
             "opi-canceled",

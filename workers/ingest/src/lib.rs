@@ -511,12 +511,26 @@ pub fn meter_failure_fields(err: &MeterWriteError, build_sha: String) -> serde_j
     serde_json::json!({"build_sha": build_sha, "reason": err.reason_code()})
 }
 
-pub(crate) fn try_meter(
+enum MeterStage {
+    Entry,
+    Match,
+    Transcode,
+    Write(checkpoint::WriteEvent),
+}
+
+fn try_meter(
     env: &Env,
     msg: &QueueMsg,
-    stage: &str,
+    stage: MeterStage,
     outcome: MeterOutcome,
 ) -> Result<(), MeterWriteError> {
+    let stage = match stage {
+        MeterStage::Entry => meter_entry_stage(msg.source),
+        MeterStage::Match => "match",
+        MeterStage::Transcode => "transcode",
+        MeterStage::Write(event) if event.for_job(&msg.job_id) => "write",
+        MeterStage::Write(_) => return Err(MeterWriteError::InvalidEvent),
+    };
     let mut sink = EdgeMeterSink { env };
     match emit_meter(&mut sink, msg, stage, outcome) {
         Ok(()) => Ok(()),
@@ -861,7 +875,7 @@ where
 }
 
 async fn ensure_admission_checkpoint(env: &Env, msg: &QueueMsg) {
-    let existing = match checkpoint::get(env, &msg.job_id).await {
+    let (revision, existing) = match checkpoint::read(env, &msg.job_id).await {
         Ok(existing) => existing,
         Err(_) => {
             emit(
@@ -875,14 +889,18 @@ async fn ensure_admission_checkpoint(env: &Env, msg: &QueueMsg) {
     };
     let plan = checkpoint::admission_plan(existing.as_ref(), msg);
     if let Some(cp) = &plan.write {
-        if checkpoint::put(env, cp).await.is_err() {
-            emit(
-                Level::Error,
-                &nntune_logging::resolve_trace_id(msg.trace_id.as_deref()),
-                "ingest.admission_checkpoint.write_failed",
-                serde_json::json!({"build_sha": build_sha_from_env(env)}),
-            );
-            return;
+        match checkpoint::put(env, &revision, cp).await {
+            Ok(checkpoint::Commit::Saved) => {}
+            Ok(checkpoint::Commit::Superseded) => return,
+            Err(_) => {
+                emit(
+                    Level::Error,
+                    &nntune_logging::resolve_trace_id(msg.trace_id.as_deref()),
+                    "ingest.admission_checkpoint.write_failed",
+                    serde_json::json!({"build_sha": build_sha_from_env(env)}),
+                );
+                return;
+            }
         }
     }
     if plan.reenqueue_after_write && !try_enqueue(env, msg).await {
@@ -908,7 +926,7 @@ async fn admit_metered_job(
         msg,
         stage,
         || try_enqueue(env, msg),
-        |outcome| async move { try_meter(env, msg, stage, outcome) },
+        |outcome| async move { try_meter(env, msg, MeterStage::Entry, outcome) },
     )
     .await
     {

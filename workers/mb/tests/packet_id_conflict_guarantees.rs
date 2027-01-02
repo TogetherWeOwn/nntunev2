@@ -36,6 +36,31 @@ fn repeated_conflicting_writes_yield_exactly_one_breach() {
     );
     assert_eq!(report.breach_count, 1);
     assert_eq!(conflicts[0].sequence, Some(5));
+
+    ledger.record_published(6, 3_000);
+    for (packet_id, expected_kind, pending_after_retry) in [
+        ("id-A", "packet_id_conflict", 1),
+        ("id-B", "invalid_packet_record", 0),
+    ] {
+        let mut replay = ledger.clone();
+        for (applied_at, expected_pending) in [(2_999, 1), (3_600, pending_after_retry)] {
+            record(&mut replay, packet_id, 6, 3_000, applied_at);
+            let report = ReplicationSloProbe::default().evaluate(&replay, 6, 4_000);
+            let mut breaches: Vec<_> = report
+                .breaches
+                .iter()
+                .map(|b| (b.sequence, b.kind))
+                .collect();
+            breaches.sort_unstable();
+            assert_eq!(
+                breaches,
+                [(Some(5), "packet_id_conflict"), (Some(6), expected_kind)],
+                "{packet_id} applied at {applied_at}"
+            );
+            assert_eq!(report.breach_count, 2);
+            assert_eq!(report.pending_count, expected_pending);
+        }
+    }
 }
 
 #[test]

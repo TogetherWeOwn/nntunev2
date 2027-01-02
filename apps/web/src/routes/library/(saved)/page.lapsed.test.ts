@@ -3,11 +3,11 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { toPaywallModel } from '#lib/billing/planLimit.js';
 import contractRaw from '../../../../../../workers/api/tests/fixtures/api-web-contract.json?raw';
 
-const store = vi.hoisted(() => ({ playlists: [], folders: [], paywall: null as unknown, get: () => undefined, load: async () => {} }));
+const store = vi.hoisted(() => ({ state: { kind: 'loaded', playlists: [], folders: [] }, playlists: [], folders: [], paywall: null as unknown, get: () => undefined, load: async () => {} }));
 vi.mock('#lib/library/member-playlists.svelte.js', () => ({ memberPlaylists: store }));
 vi.mock('#lib/library/playlist-menu.js', () => ({ createFolder() {}, createPlaylistAndOpen() {}, folderActions: () => [], playlistActions: () => [] }));
 
-const page = async () => render((await import('./+page.svelte')).default).body;
+const page = async () => render((await import('./+page.svelte')).default, { props: { data: { shellSidebar: null, shellSearch: null, shellPlayer: null, unresolvedAlbum: false }, params: {} } }).body;
 beforeEach(() => { store.paywall = null; });
 
 test('a member whose plan has ended reads that the library is paused, not that nothing was saved', async () => {
