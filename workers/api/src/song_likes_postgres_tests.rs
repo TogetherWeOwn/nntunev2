@@ -679,4 +679,118 @@ mod song_likes {
             assert_eq!((status, &song["release"], &song["track_id"]), (200, &json!(title), &copy));
         }
     }
+
+    /// MusicBrainz can renumber a release after it was published here, before or after a member
+    /// saves a song from it. The number only tells apart the listings of a song listed twice.
+    #[tokio::test]
+    async fn a_saved_song_still_plays_after_musicbrainz_renumbers_its_release() {
+        let db = connect().await.unwrap();
+        seed(&db).await;
+        seed_unknown_release(&db).await;
+
+        let mut h = harness();
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{OWNER}","invite_ids":{INVITES:?},"expires_at":4000000000}}"#
+        ));
+        let store = crate::worker_entry::search_store_for_postgres_test(
+            connect,
+            (scope(1), scope(2), scope(3), BUCKET, scope(4)),
+        );
+        let ctx = Ctx {
+            cfg: &h.config,
+            store: &store,
+            mailer: &h.mailer,
+            dialer: &h.dialer,
+            dns: &h.dns,
+            stripe: &h.stripe,
+            now: 1000,
+            source_ip: h.ctx().source_ip,
+        };
+        let member = cookie_of(&ctx.start_session(MEMBER).await.unwrap());
+        let send = async |method: &str, target: &str, binding: Option<&str>, body: Value| -> (u16, Value) {
+            let mut path = target.to_owned();
+            if method == "GET" {
+                let url = format!("https://example.test{target}");
+                let bare = target.split('?').next().unwrap().to_owned();
+                path = crate::worker_entry::route_path(worker::Method::Get, bare, || url::Url::parse(&url).ok());
+            }
+            let request = Request {
+                method: method.into(),
+                path,
+                cookie: Some(member.clone()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: if body.is_null() { Vec::new() } else { body.to_string().into_bytes() },
+            };
+            let response = handle_with_session_binding(&ctx, &request, binding).await;
+            (response.status, serde_json::from_str(&response.body).unwrap_or_default())
+        };
+        let get = async |target: String| send("GET", &target, None, Value::Null).await;
+        let read = async |n: u32, release: &str, at: &Value| {
+            let edition = format!("release={release}&disc={}&track={}", at["medium_no"], at["track_no"]);
+            let (status, song) = get(format!("/v1/tracks/{}?{edition}", uid(RECORDING, n))).await;
+            let shown = ["title", "available", "track_id", "release_mbid", "track_no"];
+            (status, json!(shown.map(|key| song[key].clone())))
+        };
+        let at = |track: u32| json!({ "medium_no": 1, "track_no": track });
+        let renumber = async |release: u32, song: u32, from: u32, to: u32| {
+            let sql = format!(
+                "UPDATE mb_track SET track_no = {to} WHERE release_mbid = '{}' AND recording_mbid = '{}' AND track_no = {from}",
+                uid(RELEASE, release),
+                uid(RECORDING, song)
+            );
+            assert_eq!(db.execute(sql.as_str(), &[]).await.unwrap(), 1);
+        };
+        // Saves SONG in a new playlist and in Liked Songs, as the page plays it, and reads both saves.
+        let save = async || -> [Value; 2] {
+            let (recording, copy) = (uid(RECORDING, SONG), uid(TRACK, SONG));
+            let song = json!({ "track_mbid": recording, "track_id": copy });
+            let (status, made) = send("POST", "/v1/me/playlists", None, json!({ "tracks": [song] })).await;
+            assert_eq!(status, 201, "{made}");
+            let (_, opened) = get(format!("/v1/me/playlists/{}", made["id"].as_str().unwrap())).await;
+            let (_, likes) = get("/v1/me/likes".into()).await;
+            let like = format!("/v1/me/likes/track/{recording}");
+            let liked = send("PUT", &like, likes["session_binding"].as_str(), json!({ "track_id": copy })).await;
+            assert_eq!(liked.0, 200, "{}", liked.1);
+            let (_, likes) = get("/v1/me/likes".into()).await;
+            [opened["entries"][0].clone(), likes["items"][0].clone()]
+        };
+
+        // Both saves name the number that the copy was published at.
+        let album = uid(RELEASE, 1);
+        let before = save().await;
+        renumber(1, SONG, SONG, 9).await;
+        let after = save().await;
+        let plays = json!(["Zl Song 1", true, uid(TRACK, SONG), album, 9]);
+        for (saved, when) in before.iter().map(|s| (s, "before")).chain(after.iter().map(|s| (s, "after"))) {
+            assert_eq!((&saved["release_mbid"], &saved["place"]), (&json!(album), &at(SONG)), "{when}");
+            let opened = read(SONG, &album, &saved["place"]).await;
+            assert_eq!(opened, (200, plays.clone()), "saved {when} the renumbering: {saved}");
+        }
+
+        // A missing song keeps its title, and says where the release lists it now.
+        renumber(1, MISSING, MISSING, 8).await;
+        let missing = json!(["Zl Song 5", false, null, album, 8]);
+        assert_eq!(read(MISSING, &album, &at(MISSING)).await, (200, missing));
+
+        // Where the release lists the song twice, the number says which one was saved.
+        let later = uid(RELEASE, LATER);
+        renumber(LATER, SONG, 3, 7).await;
+        assert_eq!(read(SONG, &later, &at(3)).await.0, 404);
+        let first = json!(["Zl Song 1", true, uid(TRACK, LATER_FIRST), later, 1]);
+        assert_eq!(read(SONG, &later, &at(1)).await, (200, first));
+        let unpublished = json!(["Zl Song 1", false, null, later, 7]);
+        assert_eq!(read(SONG, &later, &at(7)).await, (200, unpublished));
+
+        // A release that the catalogue does not know plays only the exact copy, and a known one
+        // without a copy never borrows another release's.
+        let (unknown, explicit) = (uid(RELEASE, UNKNOWN), uid(RELEASE, EXPLICIT));
+        let lost = json!(["Zl Song 20", true, uid(TRACK, LOST), null, null]);
+        assert_eq!(read(LOST, &unknown, &at(7)).await, (200, lost));
+        assert_eq!(read(LOST, &unknown, &at(8)).await.0, 404);
+        renumber(EXPLICIT, CLEANED, CLEANED, 9).await;
+        let unplayable = json!(["Zl Song 23", false, null, explicit, 9]);
+        assert_eq!(read(CLEANED, &explicit, &at(CLEANED)).await, (200, unplayable));
+    }
 }

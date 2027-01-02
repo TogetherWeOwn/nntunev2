@@ -1,13 +1,19 @@
-import type { NewSong, Place } from '../api/playlist-client.js';
+import type { NewSong, Place, PlaylistDetail } from '../api/playlist-client.js';
 import { isMbid, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import type { PlayId, RecordingId } from '../catalogue/ids.js';
 import { creditFields, playId } from '../catalogue/play.js';
+import { preserveOwner, type ListenerOwner, type Owned } from '../listener/ownership.js';
 import type { TrackRow } from '../ui/track-table.js';
 
-export const unavailable = (mbid: RecordingId, title = 'Unavailable track'): CatalogueTrack => ({
-	mbid, title, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
-	duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
-});
+export function unavailable(mbid: RecordingId, owner: ListenerOwner, title?: string): Owned<CatalogueTrack>;
+export function unavailable(mbid: RecordingId): CatalogueTrack;
+export function unavailable(mbid: RecordingId, owner?: ListenerOwner, title = 'Unavailable track'): CatalogueTrack {
+	const track: CatalogueTrack = {
+		mbid, title, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
+		duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
+	};
+	return owner ? owner.own(track) : track;
+}
 
 type Shown = { mbid?: RecordingId; recordingMbid?: RecordingId; id?: PlayId; track_id?: PlayId; releaseMbid?: string; release_mbid?: string | null; place?: Place; medium_no?: number | null; track_no?: number | null };
 /** Each song once, as the page has it: the copy it plays and the edition it shows, so a save keeps that edition. */
@@ -43,13 +49,22 @@ export function rowSelection(track: CatalogueTrack, saved?: SavedSong) {
 	};
 }
 
+/** Where to ask for a missing song saved at a place: where its release lists it now, since MusicBrainz can renumber it after the save. */
+export function requestedPlace(saved: SavedSong, track: CatalogueTrack): Place | undefined {
+	const { medium_no, track_no } = track;
+	return saved.place && medium_no != null && track_no != null ? { medium_no, track_no } : undefined;
+}
+
+export function trackRow(track: Owned<CatalogueTrack>, saved?: SavedSong): Owned<TrackRow>;
+export function trackRow(track: CatalogueTrack, saved?: SavedSong): TrackRow;
 export function trackRow(track: CatalogueTrack, saved?: SavedSong): TrackRow {
 	const selection = rowSelection(track, saved);
-	return {
+	const row: TrackRow = {
 		key: selection.mbid, ...selection, title: track.title, ...creditFields(track), album: track.release,
 		...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }), artUrl: track.art_url,
 		durationMs: track.duration_ms, playable: track.available
 	};
+	return preserveOwner(track, row);
 }
 
 export function moved<T>(list: readonly T[], from: number, to: number): T[] {
@@ -57,4 +72,15 @@ export function moved<T>(list: readonly T[], from: number, to: number): T[] {
 	const next = [...list];
 	next.splice(to, 0, ...next.splice(from, 1));
 	return next;
+}
+
+/** An edition belongs to a continuous membership, even when the song moves. */
+export function retainedSongs(playlist: PlaylistDetail, known: readonly string[]): PlaylistDetail {
+	const present = new Set(known);
+	if (playlist.track_mbids.every((id) => present.has(id))) return playlist;
+	return {
+		...playlist,
+		track_mbids: playlist.track_mbids.filter((id) => present.has(id)),
+		entries: playlist.entries?.filter(({ track_mbid }) => present.has(track_mbid))
+	};
 }

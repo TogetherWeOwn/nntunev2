@@ -425,9 +425,12 @@ export async function checkFeatureApi(api, env, armed) {
     requireMatch(!byName.has('REQUEST_FULFILMENT_SOURCE_AUDIO') && !byName.has(FULFILMENT_DB),
       'Production catalogue writer is still armed');
   }
+  // Cloudflare never returns a binding's props, so the launch config's test covers them.
+  const ready = byName.get('READY_CHECK');
   requireMatch(queue ? text(byName, { REQUEST_FULFILMENT_ENABLED: '1' }) && secrets(byName, SOURCE_SECRETS) &&
+    ready?.type === 'service' && ready.service === API && !ready.entrypoint &&
     byName.get('MB_DB')?.type === 'hyperdrive' &&
-    byName.get('MB_DB')?.id === env.PRODUCTION_MB_HYPERDRIVE_ID : !byName.has('REQUEST_FULFILMENT_ENABLED'),
+    byName.get('MB_DB')?.id === env.PRODUCTION_MB_HYPERDRIVE_ID : !ready && !byName.has('REQUEST_FULFILMENT_ENABLED'),
   'Production fulfilment arm differs');
   requireMatch(await fulfilmentCron(api, live.path + '/schedules') === queue, 'Production fulfilment cron differs');
   const { result: settings } = await api(live.path + '/settings');

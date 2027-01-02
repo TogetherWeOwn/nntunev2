@@ -49,6 +49,36 @@ test('typing in the top bar updates the URL and the whole results page live, in 
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 });
 
+test('a single emoji or decomposed letter shows the typing hint without searching', async ({ page }) => {
+	await installSearchMocks(page);
+	const searches: { path: string; query: string | null }[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (url.pathname === '/v1/search' || url.pathname.startsWith('/v1/search/')) {
+			searches.push({ path: url.pathname, query: url.searchParams.get('q') });
+		}
+	});
+	await page.goto('/search');
+	const main = page.getByRole('main');
+	const hint = 'Keep typing: search needs at least 2 characters.';
+	for (const q of ['🎵', 'e\u0301', '\u1100\u1161', '\u0958']) {
+		await box(page).fill(q);
+		await expect(page).toHaveURL(`/search?${new URLSearchParams({ q })}`);
+		await expect(main.getByRole('status')).toHaveText(hint);
+		await expect(main.getByRole('paragraph').filter({ hasText: hint })).toBeVisible();
+	}
+	expect(searches).toEqual([]);
+
+	const q = 'e\u0301x';
+	await box(page).fill(q);
+	await expect(main.getByRole('status')).toHaveText(`0 results for “${q}”.`);
+	expect(searches).toEqual(expect.arrayContaining([
+		{ path: '/v1/search', query: q },
+		{ path: '/v1/search/playlists', query: q }
+	]));
+	expect(searches).toHaveLength(2);
+});
+
 test('a stale search is cancelled and its late answer never replaces the newer results', async ({ page }) => {
 	await installSearchMocks(page);
 	const cancelled: string[] = [];
@@ -133,6 +163,51 @@ test('an empty library gets a plain empty state', async ({ page }) => {
 	await expect(page.getByRole('link', { name: 'Request music' })).toHaveAttribute('href', '/requests');
 });
 
+test('Playlists links and requests preserve both spellings of Café', async ({ page }) => {
+	await installSearchMocks(page);
+	const long = 'a'.repeat(96) + 'Cafe\u0301';
+	const titles = ['Café', 'Cafe\u0301', 'Café Noir', long];
+	await page.route('**/v1/search/playlists?*', (route) => {
+		const q = new URL(route.request().url()).searchParams.get('q')?.normalize('NFC');
+		const items = titles.filter(name => q && name.normalize('NFC').includes(q))
+			.map((name, i) => ({ ...publicPlaylists[0], id: 'p'.repeat(21) + i, name }));
+		return route.fulfill({ json: { items } });
+	});
+	const main = page.getByRole('main');
+	for (const q of ['Café', 'Cafe\u0301', long]) {
+		const expected = q === long ? [long] : titles;
+		await page.goto('/search?' + new URLSearchParams({ q }));
+		const link = main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: 'Playlists' });
+		await expect(link).toHaveAttribute('href', '/search?' + new URLSearchParams({ q, type: 'playlists' }));
+		await expect(main.getByRole('status')).toHaveText(`${expected.length} ${expected.length === 1 ? 'result' : 'results'} for “${q}”.`);
+		const request = page.waitForRequest((req) => new URL(req.url()).pathname === '/v1/search/playlists');
+		await link.click();
+		expect(new URL((await request).url()).searchParams.get('q')).toBe(q);
+		for (const title of expected) await expect(main.getByText(title, { exact: true })).toBeVisible();
+	}
+});
+
+test('search checks the maximum after NFC expansion and composition', async ({ page }) => {
+	await installSearchMocks(page);
+	const searches: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (url.pathname === '/v1/search') searches.push(url.searchParams.get('q') ?? '');
+	});
+	await page.goto('/search');
+	const main = page.getByRole('main');
+	await box(page).fill('क़' + 'a'.repeat(99));
+	await expect(main.getByRole('paragraph').filter({ hasText: /^Shorten your search/ })).toBeVisible();
+	await expect(main.getByRole('alert')).toHaveCount(0);
+	expect(searches).toHaveLength(0);
+
+	for (const q of ['क़' + 'a'.repeat(98), 'e\u0301'.repeat(100)]) {
+		await box(page).fill(q);
+		await expect(main.getByRole('status')).toHaveText(`0 results for “${q}”.`);
+		expect(searches.at(-1)).toBe(q);
+	}
+});
+
 test('a failed search shows its error reference and can be retried', async ({ page }) => {
 	await installSearchMocks(page);
 	let failing = true;
@@ -204,6 +279,18 @@ test('a failed lyrics search never hides the normal results', async ({ page }) =
 	const main = page.getByRole('main');
 	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
 	await expect(main.getByRole('heading', { name: 'Lyrics match' })).toHaveCount(0);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a lyrics or playlist lookup that never answers does not hold back the normal results', async ({ page }) => {
+	await installSearchMocks(page);
+	await page.route('**/v1/search/lyrics*', () => {});
+	await page.route('**/v1/search/playlists*', () => {});
+	await page.route('**/v1/search?*', (route) => route.fulfill({ json: { query: 'fjord ensemble live', artists: [{ mbid: artists[2].mbid, name: artists[2].name, type: 'Group', country: 'NO' }], albums: [], tracks: [] } }));
+	await page.goto('/search?q=fjord+ensemble+live');
+	const main = page.getByRole('main');
+	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
+	await expect(main.getByRole('status')).toHaveText('1 result for “fjord ensemble live”.');
 	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
@@ -298,4 +385,72 @@ test('a tab that is already open picks up Allow explicit content from another ta
 	await expect(main).toContainText(plain.title);
 	await allow.click();
 	await expect(main).toContainText(marked.title);
+});
+
+/** Search rows as the API sends them: only a row found by an edition's own title says where it sits there. */
+const hit = (n: number, title: string, release: (typeof albums)[number] | null, position?: [number, number]) => ({
+	mbid: tracks[n]!.mbid, title, artist: albums[0]!.artist, artist_mbid: albums[0]!.artist_mbid, artists: [], artist_credit: null,
+	release_mbid: release?.release_mbid ?? null, release: release?.title ?? null, year: 2024, duration_ms: 200_000, art_url: null, available: false, ...(position && { position })
+});
+
+test('Request sends the song, edition and position of its search row, once, from All, Songs and Lyrics', async ({ page }) => {
+	await installSearchMocks(page);
+	const [studio, live] = [albums[0]!, albums[2]!];
+	const placed = hit(0, 'Harbour Lights', studio, [2, 3]), whole = hit(1, 'Harbour Wall', studio), loose = hit(2, 'Harbour Song', null), sung = hit(3, 'Harbour Bell', live);
+	await page.route('**/v1/search?*', (route) => {
+		const query = new URL(route.request().url()).searchParams.get('q');
+		return route.fulfill({ json: { query, artists: [], albums: [], tracks: query === 'harbour live' ? [hit(0, 'Harbour Lights (Live)', live, [1, 4])] : [placed, whole, loose] } });
+	});
+	await page.route('**/v1/search/lyrics?*', (route) => route.fulfill({ json: { items: [{ ...sung, snippet: 'lights across the harbour' }] } }));
+	const sent: unknown[] = [];
+	page.on('request', (request) => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/v1/track-requests') sent.push(request.postDataJSON()); });
+	const main = page.getByRole('main');
+	const row = (title: string) => main.getByRole('listitem').filter({ hasText: title });
+	const ask = async (title: string) => {
+		await main.getByRole('button', { name: `Request ${title}`, exact: true }).click();
+		await expect(row(title).getByText('Requested', { exact: true })).toBeVisible();
+	};
+	const choose = (type: string) => main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: type }).click();
+
+	await page.goto('/search?q=lights+across+the+harbour');
+	await ask('Harbour Lights');
+	await ask('Harbour Bell');
+	await choose('Songs');
+	await expect(row('Harbour Lights').getByText('Requested', { exact: true })).toBeVisible();
+	await ask('Harbour Wall');
+	await ask('Harbour Song');
+	await choose('Lyrics');
+	await expect(row('Harbour Bell').getByText('Requested', { exact: true })).toBeVisible();
+	await box(page).fill('harbour live');
+	await expect(page).toHaveURL('/search?q=harbour+live&type=lyrics');
+	await choose('Songs');
+	await ask('Harbour Lights (Live)');
+	const recording = (body: { mbid: string; release_mbid: string | null }, place?: [number, number]) => ({
+		kind: 'recording', mbid: body.mbid, ...(body.release_mbid && { release_mbid: body.release_mbid }), ...(place && { place: { medium_no: place[0], track_no: place[1] } })
+	});
+	expect(sent).toEqual([
+		recording(placed, [2, 3]), recording(sung), recording(whole), recording(loose),
+		{ kind: 'recording', mbid: placed.mbid, release_mbid: live.release_mbid, place: { medium_no: 1, track_no: 4 } }
+	]);
+});
+
+test('an open request for the same song on another edition never reads as this one', async ({ page }) => {
+	await installSearchMocks(page);
+	const wanted = hit(0, 'Harbour Lights', albums[0]!, [2, 3]);
+	await page.route('**/v1/search?*', (route) => route.fulfill({ json: { query: 'harbour', artists: [], albums: [], tracks: [wanted] } }));
+	await page.route('**/v1/me/track-requests', (route) => route.fulfill({ json: {
+		session_binding: `${'a'.repeat(42)}A`, eligible: true, quota: { limit: 1, used: 1, remaining: 0, resets_at: 1893456000 },
+		requests: [{ id: 'earlier', kind: 'recording', mbid: wanted.mbid, artist_name: null, title: 'Harbour Lights', status: 'open', created_at: 1700000000, resolved_at: null, supporters: 1 }]
+	} }));
+	const sent: unknown[] = [];
+	await page.route('**/v1/track-requests', (route) => {
+		sent.push(route.request().postDataJSON());
+		return route.fulfill({ status: 409, json: { code: 'conflict', message: 'an earlier shared request is still open' } });
+	});
+	await page.goto('/search?q=harbour&type=songs');
+	const songs = page.getByRole('main').getByRole('list', { name: 'Songs' });
+	await songs.getByRole('button', { name: 'Request Harbour Lights' }).click();
+	await expect(songs.getByRole('alert')).toBeVisible();
+	await expect(songs.getByText('Requested', { exact: true })).toHaveCount(0);
+	expect(sent).toEqual([{ kind: 'recording', mbid: wanted.mbid, release_mbid: wanted.release_mbid, place: { medium_no: 2, track_no: 3 } }]);
 });

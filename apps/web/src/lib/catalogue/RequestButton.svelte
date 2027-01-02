@@ -1,64 +1,73 @@
 <script module lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
-	/** What this account asked for, by edition and position. It outlives the button, whose row a page can draw again. */
-	const requested = new SvelteSet<string>();
+	import { defineListenerStore } from '../listener/index.svelte.js';
+
+	const requestedStore = defineListenerStore(() => new SvelteSet<string>(), () => new SvelteSet<string>());
 </script>
 
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import Icon from '../design/Icon.svelte';
-	import { ApiClient, ApiError, type TrackRequestKind } from '../api/client.js';
-	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
+	import { ApiError, type TrackRequestKind } from '../api/client.js';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { quotaSpent, spentMessage } from '../trackRequests.js';
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
 
-	let { kind, mbid, release, place, title, round = false, label = 'Request', compactOnMobile = true }: { kind: TrackRequestKind; mbid: string; release?: string; place?: { medium_no: number; track_no: number }; title: string; round?: boolean; label?: string; compactOnMobile?: boolean } = $props();
+	let { kind, mbid, release, place, title, round = false, label = 'Request', compactOnMobile = true }: {
+		kind: TrackRequestKind; mbid: string; release?: string; place?: { medium_no: number; track_no: number };
+		title: string; round?: boolean; label?: string; compactOnMobile?: boolean;
+	} = $props();
 	const key = $derived([kind, mbid, release, place?.medium_no, place?.track_no].join(':').toLowerCase());
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
-	let failure = $state.raw<{ key: string; message: string; reference?: string }>();
+	let failure = $state<{ key: string; message: string; reference?: string }>();
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => {
+	let activeOwner: ListenerOwner | undefined;
+	const requested = $derived(requestedStore.current);
+	$effect(() => listener.onSwitch((reason, retired) => {
+		if (reason === 'expired' && (!retired || retired !== activeOwner)) return;
 		abort?.abort();
+		activeOwner = undefined;
+		busy = false;
 		failure = undefined;
-	});
-	onDestroy(() => { abort?.abort(); account.dispose(); });
-
-	function confirm(owner: AccountSession, asked: string) {
-		if (!owner.isCurrent()) return;
-		requested.add(asked);
-		owner.signal.addEventListener('abort', () => requested.clear(), { once: true });
-	}
+	}));
+	onDestroy(() => { abort?.abort(); });
 
 	async function ask() {
 		if (busy) return;
-		const target = { key, kind, mbid, release, place };
+		const asked = { key, kind, mbid, release, place };
 		busy = true;
 		failure = undefined;
-		const { signal } = (abort = new AbortController());
+		activeOwner = undefined;
+		const controller = (abort = new AbortController());
+		const { signal } = controller;
 		try {
-			const owner = await account.capture();
-			if (signal.aborted) return;
-			if (!owner) return void (failure = { key: target.key, message: unavailable });
-			const options = { baseUrl: PUBLIC_API_BASE_URL };
-			const binding = await new ApiClient({ ...options, session: { owner } }).readSessionBinding(signal);
-			const client = new ApiClient({ ...options, session: { owner, binding } });
+			const owner = await listener.forPress(signal);
+			if (signal.aborted || owner === null) return;
+			if (!owner) return void (failure = { key: asked.key, message: unavailable });
+			activeOwner = owner;
+			const binding = await owner.api.readSessionBinding(signal);
+			const client = owner.boundApi(binding);
 			const summary = await client.readTrackRequests(signal);
 			if (signal.aborted || !owner.isCurrent()) return;
-			if (!summary.eligible) return void (failure = { key: target.key, message: unavailable });
-			// The summary omits release and position. Only the write can confirm an exact
-			// duplicate, which the server still accepts when the monthly quota is spent.
-			const open = summary.requests.some((row) => row.status === 'open' && row.kind === target.kind && row.mbid === target.mbid.toLowerCase());
-			if (open && !target.release) return void confirm(owner, target.key);
-			if (!open && quotaSpent(summary.quota)) return void (failure = { key: target.key, message: spentMessage(summary.quota, nextUtcMonthStart()) });
-			await client.createTrackRequest(target.kind, target.mbid, signal, target.release, target.place);
-			confirm(owner, target.key);
+			if (!summary.eligible) return void (failure = { key: asked.key, message: unavailable });
+			const ownedSet = requestedStore.forOwner(owner);
+			// The summary names no edition or place, so only the request itself can tell this song from its
+			// other editions. The server accepts an exact repeat even when the quota is spent.
+			const open = summary.requests.some((row) => row.status === 'open' && row.kind === asked.kind && row.mbid === asked.mbid.toLowerCase());
+			if (open && !asked.release) return void ownedSet.add(asked.key);
+			if (!open && quotaSpent(summary.quota)) return void (failure = { key: asked.key, message: spentMessage(summary.quota, nextUtcMonthStart()) });
+			await client.createTrackRequest(asked.kind, asked.mbid, signal, asked.release, asked.place);
+			if (!signal.aborted && owner.isCurrent()) ownedSet.add(asked.key);
 		} catch (cause) {
-			if (!signal.aborted) failure = { key: target.key, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			if (!signal.aborted) failure = { key: asked.key, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
-			busy = false;
+			if (abort === controller) {
+				abort = undefined;
+				activeOwner = undefined;
+				busy = false;
+			}
 		}
 	}
 </script>
@@ -74,7 +83,7 @@
 		</button>
 	{/if}
 	{#if failure?.key === key}
-		<span class="failure" role="alert">{failure.message}{#if failure.reference} <ErrorReference reference={failure.reference} />{/if}</span>
+		<span class="failure" role="alert">{failure.message} {#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</span>
 	{/if}
 </span>
 

@@ -11,6 +11,7 @@ import re
 import sys
 import time
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 DOMAIN = "nntune.com"
@@ -106,7 +107,7 @@ def owner_bootstrap_secrets(env):
     return {"OWNER_BOOTSTRAP_EMAIL": owner}
 
 
-def api_config(env, *, verified_hyperdrive_ids):
+def api_config(env: Mapping[str, str], *, verified_hyperdrive_ids):
     app_db = checked(env, "PRODUCTION_API_HYPERDRIVE_ID", HYPERDRIVE_ID)
     mirror_db = env.get("PRODUCTION_MB_HYPERDRIVE_ID", "")
     bindings = {"HYPERDRIVE": app_db}
@@ -127,12 +128,16 @@ def api_config(env, *, verified_hyperdrive_ids):
     # The placement coordinator on the mirror's writable primary. Unset, the API publishes nothing from the source.
     if fulfilment_arm and env.get("PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID"):
         bindings["MB_PLACEMENT_DB"] = checked(env, "PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID", HYPERDRIVE_ID)
+    # The record of source starts. With it the cron runs also while fulfilment is off, because only a run closes starts.
+    source_record = bool(env.get("PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID"))
+    if source_record:
+        bindings["SOURCE_RECORD"] = checked(env, "PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID", HYPERDRIVE_ID)
     if len(set(bindings.values())) != len(bindings) or set(bindings.values()) != set(verified_hyperdrive_ids):
         raise ValueError("Each production Hyperdrive binding needs its own verified target")
     variables = {
         "RP_ID": DOMAIN,
         "RP_ORIGIN": f"https://{DOMAIN}",
-        "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}"),
+        **release(env),
         "SESSION_TTL_SECS": "86400",
         "VAULT_KEK_VERSION": "1",
         "HYPERDRIVE_CACHING_DISABLED": "1",
@@ -177,8 +182,9 @@ def api_config(env, *, verified_hyperdrive_ids):
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
+        services.append({"binding": "READY_CHECK", "service": API, "props": {"ready_check": True}})
         variables["REQUEST_FULFILMENT_ENABLED"] = "1"
-        # The source key allows 8 jobs, and the source queues its own upstream transfers.
+        # Must equal `max_jobs_in_flight` of the source key. The API starts nothing while they differ.
         variables["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"] = "4"
         if env.get("SERVICE_ACCOUNT_MONTHLY_REQUESTS"):
             variables["SERVICE_ACCOUNT_MONTHLY_REQUESTS"] = checked(
@@ -210,10 +216,16 @@ def api_config(env, *, verified_hyperdrive_ids):
         },
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
-        "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
+        "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm or source_record else []},
         **({"limits": {"cpu_ms": FULFILMENT_CPU_MS}} if fulfilment_arm else {}),
         **({"services": services} if services else {}),
     }
+
+
+def release(env):
+    """The commit, for people as BUILD_SHA and for the check of the next deploy as RELEASE_SHA."""
+    sha = checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}")
+    return {"BUILD_SHA": sha, "RELEASE_SHA": sha}
 
 
 def stream_config(env):
@@ -222,7 +234,7 @@ def stream_config(env):
     for key in ("env", "build", "routes"):
         config.pop(key, None)
     config.update(workers_dev=False, preview_urls=False, compatibility_flags=["enable_request_signal"])
-    variables = {"ENVIRONMENT": "production", "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}"),
+    variables = {"ENVIRONMENT": "production", **release(env),
                  **private_playback(env)}
     variables.pop("PRIVATE_PLAYBACK_ENVIRONMENT", None)
     variables.pop("PRIVATE_PLAYBACK_LIBRARY", None)
@@ -242,7 +254,7 @@ def mb_config(env, *, verified_hyperdrive_ids):
         inventory = tomllib.load(source)
     worker = next(entry for entry in inventory["worker"] if entry["name"] == "mb")
     bindings = {binding["binding"]: binding for binding in worker["binding"]}
-    variables = {"ENVIRONMENT": "production", "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}")}
+    variables = {"ENVIRONMENT": "production", **release(env)}
     config = {
         "name": MB,
         "main": "build/worker/shim.mjs",

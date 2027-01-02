@@ -1,16 +1,21 @@
+<script module lang="ts">
+	// Starting on a client-only page, the router replaces the history entry and drops the share claim on it.
+	const arrivedShareOwner: string | undefined = typeof history === 'undefined' ? undefined : history.state?.libraryShareOwner;
+</script>
+
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { afterNavigate, goto, snapshot } from '$app/navigation';
+	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onPaywall } from '#lib/billing/paywall-bus.js';
+	import { canReplacePaywall, matchesPaywallScope, onPaywall } from '#lib/billing/paywall-bus.js';
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from '#lib/library/storage-keys.js';
 	import { clearToasts, onToasts, type Toast } from '#lib/shell/toasts.js';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
-	import Icon from '#lib/design/Icon.svelte';
+	import ShellIcon from '#lib/design/ShellIcon.svelte';
 	import { isPublicPath, matchesBoundary } from '#lib/shell/public-routes.js';
 	import '../app.css';
 	import '#lib/shell/public.css';
@@ -21,23 +26,7 @@
 	const focusedPlayer = $derived(page.route.id === '/now-playing');
 	setShellAppearance(() => appearanceControl);
 
-	// SvelteKit captures this with the outgoing history entry, including on reload.
-	let shareEntryOwner: string | undefined;
-	if (typeof window !== 'undefined') {
-		snapshot({
-			id: 'library-share-owner',
-			capture: () => shareEntryOwner,
-			restore: (owner) => { shareEntryOwner = owner; },
-			reset: () => { shareEntryOwner = undefined; }
-		});
-	}
-
-	function claimShareEntry(libraryShareOwner: string, restoredQueue: boolean): boolean {
-		const previous = shareEntryOwner ?? page.state.libraryShareOwner;
-		if (previous === libraryShareOwner) return false;
-		shareEntryOwner = libraryShareOwner;
-		return !previous || !restoredQueue;
-	}
+	if (arrivedShareOwner) history.replaceState({ ...history.state, libraryShareOwner: arrivedShareOwner }, '');
 
 	type Appearance = 'system' | 'light' | 'dark';
 
@@ -47,25 +36,10 @@
 	let appearance = $state<Appearance>('dark');
 	let systemDark = $state(true);
 
-	function readStoredAppearance(): Appearance {
-		try {
-			const raw = window.localStorage.getItem(APPEARANCE_KEY);
-			return raw === 'light' || raw === 'system' ? raw : 'dark';
-		} catch {
-			return 'dark';
-		}
-	}
-
 	function applyAppearance(value: Appearance): void {
-		if (value === 'system') {
-			document.documentElement.removeAttribute(APPEARANCE_ATTRIBUTE);
-		} else {
-			document.documentElement.setAttribute(APPEARANCE_ATTRIBUTE, value);
-		}
-	}
-
-	function onAppearanceChange(event: Event): void {
-		chooseAppearance((event.currentTarget as HTMLSelectElement).value as Appearance);
+		const root = document.documentElement;
+		if (value === 'system') root.removeAttribute(APPEARANCE_ATTRIBUTE);
+		else root.setAttribute(APPEARANCE_ATTRIBUTE, value);
 	}
 
 	function chooseAppearance(value: Appearance): void {
@@ -77,7 +51,9 @@
 	}
 
 	$effect(() => {
-		const initial = readStoredAppearance();
+		let raw: string | null = null;
+		try { raw = window.localStorage.getItem(APPEARANCE_KEY); } catch {}
+		const initial: Appearance = raw === 'light' || raw === 'system' ? raw : 'dark';
 		appearance = initial;
 		applyAppearance(initial);
 		const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -101,6 +77,7 @@
 		canGoBack = back;
 		canGoForward = forward;
 	}));
+	$effect(() => member?.onAuthBoundary(clearShellAtAuthBoundary));
 
 	// $effect skips SSR and runs only after every handler attaches, so browser tests wait
 	// for this before clicking a server-rendered form, which would otherwise submit as a native GET.
@@ -126,6 +103,7 @@
 		document.addEventListener('focusin', rememberFocus);
 		const lifetime = new AbortController();
 		const unsubscribe = onPaywall((model) => {
+			if (!canReplacePaywall(model, pendingPaywall ?? untrack(() => paywall))) return;
 			pendingPaywall = model;
 			void Promise.all([import('#lib/billing/PaywallModal.svelte'), import('#lib/auth-fence.js')]).then(([modal, fence]) => {
 				if (lifetime.signal.aborted || pendingPaywall !== model) return;
@@ -134,17 +112,18 @@
 					fenceSubscribed = true;
 					fence.subscribeAuthFenceInvalidation(closePaywall, lifetime.signal);
 				}
-				if (!untrack(() => paywall)) {
+				const open = untrack(() => paywall);
+				if (!open || (open.nonModal && !model.nonModal)) {
 					const active = document.activeElement;
 					opener = active instanceof HTMLElement && active !== document.body
 						? active : lastFocused;
 				}
 				PaywallModal = modal.default;
 				paywall = model;
-			}, () => { pendingPaywall = null; });
-		}, (dimension) => {
-			if (!dimension || pendingPaywall?.dimension === dimension) pendingPaywall = null;
-			if (!dimension || untrack(() => paywall)?.dimension === dimension) closePaywall();
+			}, () => { if (pendingPaywall === model) pendingPaywall = null; });
+		}, (scope) => {
+			if (matchesPaywallScope(pendingPaywall, scope)) pendingPaywall = null;
+			if (matchesPaywallScope(untrack(() => paywall), scope)) closePaywall();
 		});
 		return () => {
 			document.removeEventListener('focusin', rememberFocus);
@@ -153,17 +132,28 @@
 		};
 	});
 
+	function measureToasts(stack: HTMLElement) {
+		const style = document.documentElement.style;
+		const observer = new ResizeObserver(() => style.setProperty('--nt-toasts-h', `${stack.clientHeight}px`));
+		observer.observe(stack);
+		return () => {
+			observer.disconnect();
+			style.removeProperty('--nt-toasts-h');
+		};
+	}
+
+	function focusNode(target: HTMLElement | null): void {
+		if (!target) return;
+		if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+		target.focus();
+	}
+
 	function restoreFocus() {
 		if (opener?.isConnected && !opener.matches(':disabled, [inert]') && opener.getClientRects().length) {
 			opener.focus();
 			if (document.activeElement === opener) return;
 		}
-		const fallback = document.querySelector<HTMLElement>('main')
-			?? document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)');
-		if (fallback) {
-			if (!fallback.hasAttribute('tabindex')) fallback.setAttribute('tabindex', '-1');
-			fallback.focus();
-		}
+		if (!focusMain()) document.querySelector<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)')?.focus();
 	}
 
 	async function dismissPaywall(retry?: () => void, navigating = false) {
@@ -176,7 +166,9 @@
 	}
 
 	function closePaywall(): void {
-		if (untrack(() => paywall) !== null) void dismissPaywall();
+		const open = untrack(() => paywall);
+		if (open?.nonModal) paywall = null;
+		else if (open) void dismissPaywall();
 	}
 
 	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
@@ -187,40 +179,26 @@
 		else if (data?.shellPlayer) retainedPlayer = data.shellPlayer;
 	});
 
-	type PrimaryDestination = 'home' | 'search' | 'library';
-
-	const primaryDestination = $derived.by((): PrimaryDestination | null => {
-		const pathname = page.url.pathname;
-		if (matchesBoundary(pathname, '/home')) return 'home';
-		if (matchesBoundary(pathname, '/search')) return 'search';
-		if (matchesBoundary(pathname, '/library')) return 'library';
-		return null;
-	});
-
-	const accountEntryCurrent = $derived.by((): boolean =>
-		matchesBoundary(page.url.pathname, '/account')
-	);
-	const settingsEntryCurrent = $derived.by((): boolean =>
-		matchesBoundary(page.url.pathname, '/settings')
+	const primaryDestination = $derived(
+		(['home', 'search', 'library'] as const).find((dest) => matchesBoundary(page.url.pathname, `/${dest}`)) ?? null
 	);
 
-	let openMenu = $state<'account' | null>(null);
+	let accountOpen = $state(false);
 	let menuOpener = $state<HTMLElement | null>(null);
 
-	async function toggleMenu(kind: 'account', event: MouseEvent): Promise<void> {
-		const trigger = event.currentTarget as HTMLElement;
-		if (openMenu === kind) {
+	async function toggleMenu(event: MouseEvent): Promise<void> {
+		if (accountOpen) {
 			closeMenus();
 		} else {
-			openMenu = kind;
-			menuOpener = trigger;
+			accountOpen = true;
+			menuOpener = event.currentTarget as HTMLElement;
 			await tick();
 			member?.focusFirstMenuItem('nt-account-menu');
 		}
 	}
 
 	function closeMenus(refocusOpener = false): void {
-		openMenu = null;
+		accountOpen = false;
 		if (refocusOpener && menuOpener?.isConnected) menuOpener.focus();
 		menuOpener = null;
 	}
@@ -237,24 +215,24 @@
 	}
 
 	function onDocumentClick(event: MouseEvent): void {
-		if (!openMenu) return;
-		if (!(event.target as HTMLElement).closest('[data-menu-root]')) closeMenus();
+		if (accountOpen && !(event.target as HTMLElement).closest('[data-menu-root]')) closeMenus();
 	}
 
-	let playerOpener: string | undefined;
+	let playerOpener = '';
 	let expandedFromOpener = false;
 
-	function ordinaryLinkClick(event: MouseEvent): boolean {
-		return !event.defaultPrevented && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+	function focusPlayerOpener(): boolean {
+		for (const id of [playerOpener, 'nt-player-expand', 'nt-player-track']) {
+			const opener = document.getElementById(id);
+			if (!opener?.getClientRects().length) continue;
+			opener.focus({ preventScroll: true });
+			return document.activeElement === opener;
+		}
+		return false;
 	}
 
-	function openNowPlaying(event: MouseEvent): void {
-		if (!ordinaryLinkClick(event)) return;
-		event.preventDefault();
-		const link = event.currentTarget as HTMLElement;
-		playerOpener = link.id || undefined;
-		const lyrics = link.dataset.lyrics === undefined ? {} : { showLyrics: true as const };
-		void goto('/now-playing', { state: { nowPlayingFromMini: true, ...lyrics } });
+	function rememberPlayerOpener(id: string): void {
+		playerOpener = id;
 	}
 
 	afterNavigate((navigation) => {
@@ -264,21 +242,35 @@
 		if (restoreAfterNavigation) {
 			restoreAfterNavigation = false;
 			restoreFocus();
-		} else if (returnToOpener) {
-			const opener = [
-				playerOpener ? document.getElementById(playerOpener) : null,
-				document.getElementById('nt-player-expand'),
-				document.getElementById('nt-player-track')
-			].find((link) => link?.getClientRects().length);
-			opener?.focus({ preventScroll: true });
-			if (document.activeElement !== opener) focusMain();
+		} else if (returnToOpener && !focusPlayerOpener()) {
+			focusMain();
 		}
 	});
 
-	let toasts = $state<Toast[]>([]);
+	let toasts = $state.raw<readonly Toast[]>([]);
+	let ToastHost = $state.raw<typeof import('#lib/shell/ToastHost.svelte').default | null>(null);
+	let fallbackUpTo = $state(0);
+	let loadingToast = false;
+	const fallback = $derived(fallbackUpTo ? toasts.filter((toast) => toast.id <= fallbackUpTo).at(-1) : undefined);
 	let rightSnippet: Snippet | null = $state(null);
 
+	$effect(() => {
+		const last = toasts.at(-1);
+		if (!last || ToastHost || loadingToast || last.id <= fallbackUpTo) return;
+		loadingToast = true;
+		void import('#lib/shell/ToastHost.svelte')
+			.then((loaded) => {
+				loadingToast = false;
+				ToastHost = loaded.default;
+			})
+			.catch(() => {
+				loadingToast = false;
+				fallbackUpTo = untrack(() => toasts.at(-1)?.id ?? fallbackUpTo);
+			});
+	});
+
 	function clearShellAtAuthBoundary(): void {
+		closeMenus();
 		clearToasts();
 		closePaywall();
 	}
@@ -292,7 +284,7 @@
 
 	$effect(() => {
 		const offToasts = onToasts((list) => {
-			toasts = [...list];
+			toasts = list;
 		});
 		const offPanel = onRightPanel((panel) => {
 			rightSnippet = panel;
@@ -310,12 +302,12 @@
 		};
 	});
 
-	function focusMain(event?: MouseEvent): void {
-		const main = document.querySelector('main');
-		if (!main) return;
+	function focusMain(event?: MouseEvent): boolean {
+		const main = document.querySelector<HTMLElement>('main');
+		if (!main) return false;
 		event?.preventDefault();
-		if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
-		main.focus();
+		focusNode(main);
+		return true;
 	}
 </script>
 
@@ -341,11 +333,7 @@
 			</nav>
 			<div class="nt-appearance nt-public-appearance">
 				<label for="nt-appearance-select">Appearance</label>
-				<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
-					<option value="system">System</option>
-					<option value="light">Light</option>
-					<option value="dark">Dark</option>
-				</select>
+				{@render appearanceSelect()}
 			</div>
 		</div>
 	</header>
@@ -359,17 +347,17 @@
 			{@render brand('/home')}
 			<button type="button" class="nt-round nt-history" aria-label="Go back" title="Go back"
 				disabled={!canGoBack} onclick={() => history.back()}>
-				<Icon name="chevron-left" size={20} />
+				<ShellIcon name="chevron-left" size={20} />
 			</button>
 			<button type="button" class="nt-round nt-history" aria-label="Go forward" title="Go forward"
 				disabled={!canGoForward} onclick={() => history.forward()}>
-				<Icon name="chevron-right" size={20} />
+				<ShellIcon name="chevron-right" size={20} />
 			</button>
 		</div>
 		<div class="nt-topbar-center">
 			<nav aria-label="Primary" class="nt-topbar-nav">
 				<a class="nt-round nt-home" href="/home" aria-label="Home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-					<Icon name={primaryDestination === 'home' ? 'house-filled' : 'house'} size={24} />
+					<ShellIcon name={primaryDestination === 'home' ? 'house-filled' : 'house'} size={24} />
 				</a>
 			</nav>
 			{#if data?.shellSearch}<data.shellSearch browseCurrent={primaryDestination === 'search'} />{/if}
@@ -382,18 +370,19 @@
 				class="nt-round"
 				aria-label="Account menu"
 				aria-haspopup="menu"
-				aria-expanded={openMenu === 'account'}
+				aria-expanded={accountOpen}
 				aria-controls="nt-account-menu"
-				onclick={(event) => toggleMenu('account', event)}
+				onclick={toggleMenu}
 				onkeydown={onMenuKeydown}
 			>
-				<Icon name="user" size={18} />
+				<ShellIcon name="user" size={18} />
 			</button>
-			{#if openMenu === 'account'}
+			{#if accountOpen}
 				<div class="nt-menu" role="menu" tabindex="-1" id="nt-account-menu" onkeydown={onMenuKeydown}>
 					{#if member}
-						<member.AccountMenuItems appearance={appearance} choose={chooseAppearance}
-							accountCurrent={accountEntryCurrent} settingsCurrent={settingsEntryCurrent} close={closeMenus} />
+						<member.AccountMenuItems {appearance} choose={chooseAppearance}
+							accountCurrent={matchesBoundary(page.url.pathname, '/account')}
+							settingsCurrent={matchesBoundary(page.url.pathname, '/settings')} close={closeMenus} />
 					{/if}
 				</div>
 			{/if}
@@ -408,7 +397,7 @@
 		<div class="nt-rail" data-testid="shell-rail">
 			<a class="nt-rail-library" href="/library" aria-label="Your Library" title="Your Library"
 				aria-current={primaryDestination === 'library' ? 'page' : undefined}>
-				<Icon name="library" size={22} />
+				<ShellIcon name="library" size={22} />
 			</a>
 			{#if data?.shellSidebar}<data.shellSidebar />{/if}
 		</div>
@@ -424,43 +413,52 @@
 	{#if page.route.id === null || !AppPlayer}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
+		<AppPlayer {rememberPlayerOpener} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
 	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">
 		<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-			<Icon name="house" size={18} /><span>Home</span>
+			<ShellIcon name="house" size={18} /><span>Home</span>
 		</a>
 		<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
-			<Icon name="search" size={18} /><span>Search</span>
+			<ShellIcon name="search" size={18} /><span>Search</span>
 		</a>
 		<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
-			<Icon name="library" size={18} /><span>Your Library</span>
+			<ShellIcon name="library" size={18} /><span>Your Library</span>
 		</a>
 	</nav>{/if}
 {/if}
 
+{#snippet appearanceSelect()}
+	<select id="nt-appearance-select" value={appearance} onchange={(event) => chooseAppearance(event.currentTarget.value as Appearance)}>
+		<option value="system">System</option>
+		<option value="light">Light</option>
+		<option value="dark">Dark</option>
+	</select>
+{/snippet}
+
 {#snippet appearanceControl()}
 	<div class="nt-appearance nt-appearance-control">
-		<Icon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={18} />
+		<ShellIcon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={18} />
 		<label for="nt-appearance-select">Appearance</label>
-		<span class="nt-appearance-chevron"><Icon name="chevron-down" size={14} /></span>
-		<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
-			<option value="system">System</option>
-			<option value="light">Light</option>
-			<option value="dark">Dark</option>
-		</select>
+		<span class="nt-appearance-chevron"><ShellIcon name="chevron-down" size={14} /></span>
+		{@render appearanceSelect()}
 	</div>
 {/snippet}
 
 {#snippet brand(href: string)}
-	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
+	<a class="nt-brand" {href}><span class="nt-mark"><ShellIcon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
 {/snippet}
 
-{#if toasts.length > 0}
-	{#await import('#lib/shell/ToastHost.svelte').catch(() => null) then loaded}
-		{#if loaded}<loaded.default {toasts} />{/if}
-	{/await}
+{#if toasts.length && (ToastHost || fallback)}
+	<div {@attach measureToasts} class="nt-toasts" role="status" aria-live="polite">
+		{#if fallback}
+			<div class="nt-toast" data-testid="toast">{[fallback.message, fallback.requestId].filter(Boolean).join(' ')}</div>
+		{/if}
+		{#if ToastHost}
+			<ToastHost toasts={fallbackUpTo ? toasts.filter((toast) => toast.id > fallbackUpTo) : toasts} bare />
+		{/if}
+	</div>
 {/if}
 
 {#if paywall && PaywallModal}

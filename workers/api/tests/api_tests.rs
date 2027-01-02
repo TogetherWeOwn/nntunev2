@@ -198,8 +198,18 @@ fn test_kek() -> [u8; 32] {
 fn vault_user_binding_rejects_swapped_rows() {
     let kek = test_kek();
     let blob = vault::encrypt_vault(&kek, 1, "user-1", b"secret").expect("encrypt");
-    assert!(vault::decrypt_vault(&kek, "user-2", &blob).is_err());
-    assert!(vault::decrypt_vault(&[0x22u8; 32], "user-1", &blob).is_err());
+    assert_eq!(
+        vault::decrypt_vault(&kek, "user-1", &blob).expect("decrypt"),
+        b"secret"
+    );
+    assert_eq!(
+        vault::decrypt_vault(&kek, "user-2", &blob),
+        Err(vault::VaultError::Crypto)
+    );
+    assert_eq!(
+        vault::decrypt_vault(&[0x22u8; 32], "user-1", &blob),
+        Err(vault::VaultError::Crypto)
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@ use nntune_music_source::transport::{HttpRequest, Method};
 use nntune_music_source::{MusicSourceConfig, SignedLink};
 use sha2::{Digest, Sha256};
 
-use super::HandoffError;
+use super::{regrant_error, HandoffError};
 
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const DIGEST_RESERVED: &str = "fulfilment_digest_reserved";
@@ -32,9 +32,7 @@ pub fn download_request(
     link: &SignedLink,
     now_unix: u64,
 ) -> Result<HttpRequest, HandoffError> {
-    if !link.is_usable(now_unix) {
-        return Err(retry("link_expired"));
-    }
+    link.check(now_unix).map_err(|e| regrant_error(&e))?;
     let url = &link.url;
     let plain = url.len() <= 4096 && url.bytes().all(|b| b.is_ascii_graphic());
     let same_origin = match (url::Url::parse(config.base_url()), url::Url::parse(url)) {
