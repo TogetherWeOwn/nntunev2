@@ -949,10 +949,15 @@ for (const item of [HIDE, SONG_RADIO]) test(`${item} does nothing for the next l
 	await openMenu(page);
 	await expect(menuItem(page, item)).toBeVisible();
 	await page.waitForTimeout(500);
-	await cachesFail(page, 0);
+	// Keep cache listing broken in this tab while B signs in. Otherwise a background
+	// read can see B's cache marker and correctly close A's menu before the press.
 	await switchUnheard(context, page, origin, 'refused by storage');
-	await cachesFail(page, 2);
-	await menuItem(page, item).click();
+	const action = menuItem(page, item);
+	await action.evaluate((button) => {
+		// Fail both listing attempts at the press, then let the page recover.
+		button.addEventListener('click', () => { Reflect.set(window, 'cachesFail', 2); }, { capture: true, once: true });
+	});
+	await action.click();
 	await page.waitForTimeout(1_500);
 	expect(sent).toEqual([]);
 	expect(plays).toEqual([]);
