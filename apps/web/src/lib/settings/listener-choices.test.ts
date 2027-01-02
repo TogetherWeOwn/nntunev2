@@ -572,6 +572,23 @@ it('a direct session check identifies a Hide when the pending list fails', async
 	expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
 });
 
+it('uses a completed likes check for Hide while settings are still loading', async () => {
+	const { store, press, kept } = await choices['a hidden song']();
+	await askLikes();
+	const answer = Promise.withResolvers<void>();
+	read = (path) => path === 'settings' ? answer.promise : undefined;
+	const loading = (await choices['an account setting']()).store.load();
+	try {
+		await vi.waitFor(() => expect(reads()).toBe(1));
+		await store.load();
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+	} finally {
+		answer.resolve();
+		await loading;
+	}
+});
+
 describe('Hide across a cookie-only switch', () => {
 	it.each([false, true])('refuses a menu left open through failed reads (second listener: %s)', async (second) => {
 		const { store, press } = await choices['a hidden song']();

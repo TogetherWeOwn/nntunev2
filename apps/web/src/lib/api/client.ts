@@ -1638,7 +1638,7 @@ async function missedSignIn(session: AccountSession) {
 // Keep the first check, including a failure. A later one could name a different listener.
 const likes = new WeakMap<AccountSession, Promise<string | undefined>>();
 // A faster reply from another store cannot identify the listener while the first read is pending.
-const firstPending = new WeakMap<AccountSession, ObservedAccount>();
+const firstPending = new WeakMap<AccountSession, { account: ObservedAccount; earlier?: Promise<string | undefined> }>();
 const conflicts = new WeakSet<AccountSession>();
 class ChoiceConflict extends Error {}
 
@@ -1678,7 +1678,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 				? api.readSessionBinding(session.signal, 'fallback').then((value) => checkedBinding(session, value), () => undefined) : undefined;
 			if (session) {
 				if (!signInOf(session) && !firstPending.has(session)) {
-					firstPending.set(session, account);
+					firstPending.set(session, { account, earlier: likes.get(session) });
 					const settled = () => firstPending.delete(session);
 					void answer.then(settled, settled);
 				}
@@ -1726,8 +1726,10 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 						const confirmed = await check;
 						if (confirmed && (confirmed === known || confirmed === await question?.fallback)) name = confirmed;
 					}
+					// Only a check already underway before the other store started can identify this press.
+					const prior = pending?.earlier && pending.earlier === question?.earlier && await pending.earlier === name;
 					await presser.send(async (api, owner) => {
-						const signIn = pending && pending !== account ? undefined : question?.session === owner ? name
+						const signIn = pending && pending.account !== account && !prior ? undefined : question?.session === owner ? name
 							: !session && generation === owner.generation && binding !== over && validSessionBinding(binding) ? binding : undefined;
 						// Another answer may have identified the page while this change was queued.
 						checkedBinding(owner, signIn);
