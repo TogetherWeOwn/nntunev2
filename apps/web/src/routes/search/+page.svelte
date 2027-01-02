@@ -33,7 +33,7 @@
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { browserStorage, invalidateLibraryCache } from '#lib/library/cache.js';
-	import { loadCollections, type Collection } from '#lib/library/collections.js';
+	import { albumHref, loadCollections, type Collection } from '#lib/library/collections.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { loadRecentFinds, recordRecentFind, saveRecentFinds } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
@@ -346,7 +346,7 @@
 				<Shelf title="Albums in your library" href="/library">
 					{#each browse.albums.slice(0, 12) as album (album.id)}
 						<MediaCard title={album.title} lines={[album.creator]} art={artAt(album.artPath, 250)} color={album.color}
-							href={`/library?${new URLSearchParams({ album: album.title })}`} />
+							href={albumHref(album)} />
 					{/each}
 				</Shelf>
 			{/if}

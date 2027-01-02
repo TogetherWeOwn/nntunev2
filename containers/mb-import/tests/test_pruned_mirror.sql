@@ -4,6 +4,9 @@
 \ir ../../../migrations/0030_mb_mirror_w6b.sql
 \ir ../../../migrations/0064_mb_cc0_refresh_state.sql
 \ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0077_mb_search_views.sql
+\ir ../../../migrations/0086_mb_recording_credit.sql
+\ir ../../../migrations/0088_mb_recording_display_title.sql
 \ir ../../../migrations/0105_mb_track_title.sql
 \ir ../../../migrations/0114_mb_release_disambiguation.sql
 
@@ -369,6 +372,9 @@ CREATE DATABASE "ts-nntunev2-folding-db" TEMPLATE template0 LOCALE_PROVIDER icu 
 \ir ../../../migrations/0030_mb_mirror_w6b.sql
 \ir ../../../migrations/0064_mb_cc0_refresh_state.sql
 \ir ../../../migrations/0065_mb_mirror_slim.sql
+\ir ../../../migrations/0077_mb_search_views.sql
+\ir ../../../migrations/0086_mb_recording_credit.sql
+\ir ../../../migrations/0088_mb_recording_display_title.sql
 \ir ../../../migrations/0105_mb_track_title.sql
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 INSERT INTO public.mb_cc0_refresh_state

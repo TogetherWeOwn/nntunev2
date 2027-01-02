@@ -244,7 +244,8 @@ class LoginCheck(unittest.TestCase):
                 unread.append(table)
             self.doCleanups()
         # The Worker reads the checkpoint of the row layout, and no lookup reads this copy of it.
-        self.assertEqual(unread, ["mb_cc0_refresh_state"])
+        # The two loader overlays are read through views, outside the lookup functions.
+        self.assertEqual(unread, ["delta_recording_credit", "delta_recording_display_title", "mb_cc0_refresh_state"])
 
 
 if __name__ == "__main__":

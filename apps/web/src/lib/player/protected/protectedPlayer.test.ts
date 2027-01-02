@@ -447,11 +447,12 @@ test('the protected host answers to the player test id and carries no audio elem
 });
 
 /** The real engine client, with a first Play that waits for the browser to let its audio context run. */
-async function pickDuringResume(serverAnswer?: (start: number) => Response | undefined | Promise<Response | undefined>, upgrade = false) {
+async function pickDuringResume(serverAnswer?: (start: number) => Response | undefined | Promise<Response | undefined>, upgrade = false, settled = false) {
 	const waiting = Promise.withResolvers<void>(), running = Promise.withResolvers<void>();
 	const answers = new Map<number, Promise<{ code: number }>>();
-	const context = { state: 'suspended', currentTime: 0, destination: {}, resume: () => { waiting.resolve(); return running.promise; }, suspend: async () => {},
-		close: async () => running.reject(new DOMException('The context was closed.', 'InvalidStateError')) };
+	const context = { state: settled ? 'running' : 'suspended', currentTime: 0, destination: {},
+		resume: () => { waiting.resolve(); return settled ? Promise.resolve() : running.promise; }, suspend: async () => {},
+		close: async () => { if (!settled) running.reject(new DOMException('The context was closed.', 'InvalidStateError')); } };
 	function client(first: boolean, own: object, successor?: unknown): object {
 		const link = {
 			handlers: null as WorkletLink['handlers'],
@@ -459,7 +460,7 @@ async function pickDuringResume(serverAnswer?: (start: number) => Response | und
 			post(message: Scoped) {
 				if (message.type !== 'piece' && message.type !== 'play') return;
 				const playing = message.type === 'play' && message.playing;
-				if (first && message.type === 'play' && message.session === 1) return;
+				if (!settled && first && message.type === 'play' && message.session === 1) return;
 				queueMicrotask(() => link.handlers?.onStatus({ state: playing ? 'playing' : 'paused', fault: 0, hasInfo: true, positionMs: 0,
 					decodedUntilMs: 1000, starved: false, queued: 1, seekReady: false, seekSeq: 0, lateMs: -1, at: 0 }));
 			}
@@ -472,9 +473,12 @@ async function pickDuringResume(serverAnswer?: (start: number) => Response | und
 	let starts = 0;
 	const page = await setup(true, () => serverAnswer?.(++starts));
 	const { media, player } = page;
-	void media.playCurrent();
-	await waiting.promise;
-	await new Promise((done) => setTimeout(done));
+	const playing = media.playCurrent();
+	if (settled) await playing;
+	else {
+		await waiting.promise;
+		await new Promise((done) => setTimeout(done));
+	}
 	const [first] = page.hosts;
 	expect(first!.paused).toBe(false);
 	const pick = (index: number, ready = true) => {
@@ -569,4 +573,30 @@ test.each(['engine', 'receipt'])('the first Play ends paused, after the failure 
 	await vi.waitFor(() => expect([first.paused, player.transportStatus]).toEqual([true, 'paused']));
 	expect(player.selection.track!.id).toBe('first');
 	destroy();
+});
+
+
+test.each(['engine refusal', 'invalid receipt', 'accepted'])('a choice after settled playback handles %s', async (outcome) => {
+	const { player, media, first, pick, answers, destroy } = await pickDuringResume((start) => outcome === 'invalid receipt' && start === 2
+		? Response.json({ ...receipt('another-tab', 'second', 'play-2'), serverPub: SERVER_PUB, protocol: ENGINE_PROTOCOL }) : undefined, false, true);
+	try {
+		expect(player.transportStatus).toBe('playing');
+		const activity: string[] = [];
+		first.addEventListener('pause', () => {
+			if (player.selection.track?.id === 'first') activity.push('pause');
+		});
+		if (outcome === 'engine refusal') answers.set(2, Promise.resolve({ code: 1 }));
+		await pick(1);
+		if (outcome === 'accepted') {
+			expect([player.selection.track!.id, player.transportStatus, activity]).toEqual(['second', 'playing', []]);
+			return;
+		}
+		expect(player.queueAnnouncement.text).toBe('Could not start playback.');
+		await vi.waitFor(() => expect([first.paused, player.transportStatus, activity]).toEqual([true, 'paused', ['pause']]));
+		expect(player.selection.track!.id).toBe('first');
+		await media.playCurrent();
+		expect([player.selection.track!.id, player.transportStatus]).toEqual(['first', 'playing']);
+	} finally {
+		destroy();
+	}
 });

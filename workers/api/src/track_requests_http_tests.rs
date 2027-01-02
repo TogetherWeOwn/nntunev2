@@ -1742,6 +1742,19 @@ fn exact_position_admission_resolves_a_unique_release_only_pick() {
     assert_eq!(song().status, 409);
 }
 
+#[test]
+fn release_only_request_accepts_either_repeat_on_the_chosen_edition() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_A])]);
+    h.store.track_on_release.borrow_mut().insert((SONG_A.into(), RELEASE.into()));
+    let song = || send(&h, "POST", "/v1/track-requests", Some(json!({
+        "kind": "recording", "mbid": SONG_A, "release_mbid": RELEASE,
+    })), &admin);
+    publish(&h, SONG_A, "sibling");
+    assert_eq!(song().status, 201);
+    publish_at(&h, (1, 2));
+    assert_eq!(song().status, 409);
+}
+
 fn follow_up(h: &Harness, mbid: &str, stage: Option<&str>) {
     h.store.follow_up_stages.borrow_mut().insert(mbid.into(), stage.map(Into::into));
 }

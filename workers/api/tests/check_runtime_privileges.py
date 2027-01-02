@@ -24,6 +24,7 @@ from staging_replay_deploy import READERS  # noqa: E402
 
 SRC = ROOT / "workers/api/src"
 PRUNE = ROOT / "containers/mb-import/prune-mirror.sql"
+DELTA = ROOT / "containers/mb-import/compact-delta.sql"
 CATALOGUE = ROOT / "workers/api/tests/fixtures/packed_mirror_catalogue.sql"
 ADMIN = os.environ["DATABASE_URL"]
 # The migrations grant to the role only in a database with this name.
@@ -425,7 +426,7 @@ def databases():
         migrate(mirror, "mirror", FIRST_COPIED_GRANT, f"GRANT SELECT ON {', '.join(MIRROR_INFERRED)} TO {MIRROR_ROLE}")
         # Every release of the mirror runs this, which lets its readers see the checkpoint row.
         psql(mirror, "-v", f"replay_role={ROLE}", script=READERS)
-        psql(mirror, "-f", str(CATALOGUE), "-f", str(PRUNE), "-c", ";".join(PACKED_GRANTS))
+        psql(mirror, "-f", str(CATALOGUE), "-f", str(PRUNE), "-f", str(DELTA), "-c", ";".join(PACKED_GRANTS))
         yield app, mirror
     finally:
         psql(ADMIN, "-c", f"DROP DATABASE {DATABASE}", "-c", f"DROP DATABASE {MIRROR}",

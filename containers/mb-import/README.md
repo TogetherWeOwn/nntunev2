@@ -166,6 +166,23 @@ history before renewing the start time. If the route can silently switch,
 the primary can be restored in place, or that proof is unavailable,
 keep admission closed. Never generate a new pin from the suspect target.
 
+### The API's coordinator login
+
+The API is the coordinator's publisher half. Its `MB_PLACEMENT_DB` login gets its
+rights on the mirror primary from
+[placement_coordinator_grants.sql](placement_coordinator_grants.sql) and loses them
+through [placement_coordinator_revert.sql](placement_coordinator_revert.sql). Keep
+it apart from the replay login. It can count claims, bind and retire them, hold the
+gate for a reference write and read the columns a publication rereads. It cannot
+install or open the gate, delete a row or change the catalogue. The file pins the
+primary the way `MB_PLACEMENT_AUTHORITY` pins `mirror`, so a standby, a copy or
+another start gets no grant. The pins are checked only when the file runs, and they
+do not say where the API's binding leads. After a restart or restore the gate's own
+rules decide whether it may open.
+`bash containers/mb-import/tests/test_placement_coordinator.sh` checks all of this
+on a disposable primary and standby. The [runbook](../../docs/ops.md#placement-coordinator-binding)
+has the order of steps and the check of the binding's own route.
+
 ### SQL coordinator fixtures
 
 Without the direct authority file the coordinator must supply both
@@ -1028,6 +1045,29 @@ Run `load` as the table owner (the migrator role, not the replay role) with `nnt
 To refresh, rerun both steps with a newer dump. Rollback is to stop running the
 loader and ship a forward migration dropping the table.
 
+The dormant compact layout reads this table and the next through the views
+`mb_pruned.mb_recording_credit` and `mb_pruned.mb_recording_display_title`. Each
+shows the row table under an overlay that `load` writes, so a recording that only
+the compact layout holds gets its rows too. While that layout is live, `load`
+writes the row tables too until replay applies the first packet there, so an undo
+before that loses nothing. From then on it leaves them alone. After an undo they
+take the overlay when replay brings them to its checkpoint, so keep `mb_pruned`
+until then. Compact API reads use the overlays. `compact-retire` refuses with
+`compact_retire_requires_dependent_migrations` while the row layout remains.
+Keep it for undo until the search views, remaining row readers and foreign
+keys have been migrated.
+`mb_search_track` stops changing at the switch, so while the compact layout is
+live add what was replayed since to the keep list:
+
+```
+psql -Atc 'SELECT mbid FROM mb_search_track UNION SELECT mbid FROM mb_pruned.delta_recording WHERE NOT deleted ORDER BY mbid' > keep.txt
+```
+
+These writes lock the checkpoint rows, and the views and the hand-back run as the
+login that built them, so `compact-build` refuses with `compact_recording_rights_missing`,
+before it changes anything, unless `migrator` has `TRIGGER` and `UPDATE` on
+`mb_cc0_refresh_state` and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on both tables.
+
 ## Display titles (0088)
 
 0088 adds `mb_recording_display_title`: the alias that replaces a recording
@@ -1056,6 +1096,7 @@ TSV; it refuses an empty TSV. Credentials come from the `PG*` environment, as
 for 0086. To refresh, rerun both steps with a newer dump and `load --prune`, so a
 recording MusicBrainz has since retitled does not keep its old alias. Rollback
 is to stop running the loader and ship a forward migration dropping the table.
+The compact layout shows it as in [0086](#credited-artists-0086).
 
 ## Release barcodes (0091)
 
@@ -1409,6 +1450,14 @@ Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
 `host` and separate `migrator` and `replay` objects with `user` and `password`.
 A title release also needs its `volume_identity`, a digest that names the PlanetScale volume
 ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)); without it only title releases refuse.
+`compact-activate` also needs `api_reader`, the role that `SELECT current_user` returns on the API's own mirror
+connection, which can differ from its connection username. Take it from that connection: activation cannot tell
+another working reader from the API's. Before changing anything, it refuses when no name is set
+(`compact_api_reader_missing`), when that role is not a login that reads all ten source tables and can change nothing
+(`compact_api_reader_not_scoped`), or when the `migrator` login may not `SET ROLE` to it
+(`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
+the API's packed reads as that role, and compares a credited artist and a display title with the row tables. If one
+fails, activation reports `psql_failed` and commits neither.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only

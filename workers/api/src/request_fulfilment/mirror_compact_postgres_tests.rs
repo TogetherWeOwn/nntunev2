@@ -500,6 +500,7 @@ async fn editions(mirror: &Mirrored) {
 
     let list = async |target: Target| mirror.tracklist_without_isrcs(&target).await.unwrap();
     let bare = list(release(7)).await.unwrap();
+    assert_eq!(bare.tracks[0].printed.as_deref(), Some("Printed opening"));
     let tracks: Vec<_> = bare
         .tracks
         .iter()

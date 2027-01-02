@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use nntune_music_source::{
     match_track, without_edition, JobFile, MatchBasis, MatchOutcome, MbEvidence, MbListedTrack,
     MbRecording, MbTracklist, ReviewReason, SourceTrack,
@@ -267,11 +269,15 @@ const ALBUM_POSITIONS_SQL: &str = "SELECT medium_no::int8 AS disc, track_no::int
      FROM mb_track WHERE release_mbid = $1::text::uuid AND medium_no > 0 AND track_no > 0 \
      ORDER BY 1, 2 LIMIT 201";
 
+/// What each position prints is read with the confirmation it depends on, in
+/// one statement, so a checkpoint that moves on alone leaves it out.
 const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_release r \
        WHERE r.mbid = CASE WHEN $1 THEN $2::text::uuid \
          ELSE (SELECT release_mbid FROM mb_recording WHERE mbid = $2::text::uuid) END) \
      SELECT rel.mbid::text AS release, a.name AS album_artist, t.medium_no::int8 AS disc, \
-            t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms \
+            t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms, \
+            coalesce(/* titles:begin */(SELECT t.title FROM mb_cc0_refresh_state s \
+              WHERE s.singleton AND s.titles_sequence = s.sequence), /* titles:end */NULL) AS printed \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      LEFT JOIN mb_artist a ON a.mbid = rel.artist_mbid \
@@ -281,7 +287,8 @@ const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_r
      ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
 const ELSEWHERE_SQL: &str = "SELECT DISTINCT ON (rec.mbid) t.medium_no::int8 AS disc, \
-            t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms \
+            t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms, \
+            NULL AS printed \
      FROM mb_release r \
      JOIN mb_release s ON s.release_group_mbid = r.release_group_mbid AND s.mbid <> r.mbid \
      JOIN mb_track t ON t.release_mbid = s.mbid \
@@ -426,10 +433,16 @@ impl<C: PgQuery> PgMirror<C> {
             return Ok(None);
         }
         let release = target.kind == TargetKind::Release;
+        static COMPACT_RECORDED: OnceLock<String> = OnceLock::new();
+        static RECORDED: OnceLock<String> = OnceLock::new();
+        let titles = crate::catalogue::track_titles(&self.client).await;
         let rows = self
             .rows(
                 "tracklist",
-                [TRACKLIST_SQL, compact::TRACKLIST],
+                [
+                    titles.shown(&RECORDED, TRACKLIST_SQL),
+                    titles.shown(&COMPACT_RECORDED, compact::TRACKLIST),
+                ],
                 &[
                     (&release, Type::BOOL),
                     (&mbid, Type::TEXT),
@@ -450,6 +463,7 @@ impl<C: PgQuery> PgMirror<C> {
                 track_no,
                 recording_mbid: get(row, "recording")?,
                 title: get(row, "title")?,
+                printed: get(row, "printed")?,
                 length_ms: length.and_then(|ms| u32::try_from(ms).ok()),
             })
         };

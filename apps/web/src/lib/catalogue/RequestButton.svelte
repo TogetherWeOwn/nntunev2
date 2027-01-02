@@ -14,11 +14,14 @@
 	import { quotaSpent, spentMessage } from '../trackRequests.js';
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
 
-	let { kind, mbid, title, round = false, label = 'Request', compactOnMobile = true }: { kind: TrackRequestKind; mbid: string; title: string; round?: boolean; label?: string; compactOnMobile?: boolean } = $props();
-	const key = $derived(`${kind}:${mbid.toLowerCase()}`);
+	let { kind, mbid, release, place, title, round = false, label = 'Request', compactOnMobile = true }: {
+		kind: TrackRequestKind; mbid: string; release?: string; place?: { medium_no: number; track_no: number };
+		title: string; round?: boolean; label?: string; compactOnMobile?: boolean;
+	} = $props();
+	const key = $derived([kind, mbid, release, place?.medium_no, place?.track_no].join(':').toLowerCase());
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
-	let failure = $state<{ message: string; reference?: string }>();
+	let failure = $state<{ key: string; message: string; reference?: string }>();
 	let abort: AbortController | undefined;
 	let activeOwner: ListenerOwner | undefined;
 	const requested = $derived(requestedStore.current);
@@ -33,6 +36,7 @@
 
 	async function ask() {
 		if (busy) return;
+		const asked = { key, kind, mbid, release, place };
 		busy = true;
 		failure = undefined;
 		activeOwner = undefined;
@@ -41,20 +45,23 @@
 		try {
 			const owner = await listener.forPress(signal);
 			if (signal.aborted || owner === null) return;
-			if (!owner) return void (failure = { message: unavailable });
+			if (!owner) return void (failure = { key: asked.key, message: unavailable });
 			activeOwner = owner;
 			const binding = await owner.api.readSessionBinding(signal);
 			const client = owner.boundApi(binding);
 			const summary = await client.readTrackRequests(signal);
 			if (signal.aborted || !owner.isCurrent()) return;
-			if (!summary.eligible) return void (failure = { message: unavailable });
+			if (!summary.eligible) return void (failure = { key: asked.key, message: unavailable });
 			const ownedSet = requestedStore.forOwner(owner);
-			if (summary.requests.some((row) => row.status === 'open' && `${row.kind}:${row.mbid}` === key)) return void ownedSet.add(key);
-			if (quotaSpent(summary.quota)) return void (failure = { message: spentMessage(summary.quota, nextUtcMonthStart()) });
-			await client.createTrackRequest(kind, mbid, signal);
-			if (!signal.aborted && owner.isCurrent()) ownedSet.add(key);
+			// The summary names no edition or place, so only the request itself can tell this song from its
+			// other editions. The server accepts an exact repeat even when the quota is spent.
+			const open = summary.requests.some((row) => row.status === 'open' && row.kind === asked.kind && row.mbid === asked.mbid.toLowerCase());
+			if (open && !asked.release) return void ownedSet.add(asked.key);
+			if (!open && quotaSpent(summary.quota)) return void (failure = { key: asked.key, message: spentMessage(summary.quota, nextUtcMonthStart()) });
+			await client.createTrackRequest(asked.kind, asked.mbid, signal, asked.release, asked.place);
+			if (!signal.aborted && owner.isCurrent()) ownedSet.add(asked.key);
 		} catch (cause) {
-			if (!signal.aborted) failure = { message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			if (!signal.aborted) failure = { key: asked.key, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
 			if (abort === controller) {
 				abort = undefined;
@@ -75,7 +82,7 @@
 			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class:compactOnMobile>{label}</span>{/if}
 		</button>
 	{/if}
-	{#if failure}
+	{#if failure?.key === key}
 		<span class="failure" role="alert">{failure.message} {#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</span>
 	{/if}
 </span>

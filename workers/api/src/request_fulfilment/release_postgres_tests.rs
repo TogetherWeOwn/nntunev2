@@ -483,6 +483,10 @@ const PLACEMENT_GATE: &str = "
 
 const PUBLISHER: &str = "c0c0c0c000004000800000000000e4e1";
 
+/// What the Operator grants the API's login on the gate's primary.
+const COORDINATOR_GRANTS: &str =
+    include_str!("../../../../containers/mb-import/placement_coordinator_grants.sql");
+
 #[tokio::test]
 async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_has_ended() {
     use super::placement_gate::{Claim, Gate};
@@ -491,8 +495,22 @@ async fn a_publication_claim_holds_the_mirror_writer_until_its_own_transaction_h
 
     let mirror = super::postgres_tests::connect_to("nntune_fulfilment_ci").await;
     mirror.batch_execute(PLACEMENT_GATE).await.unwrap();
+    let (_, rights) = COORDINATOR_GRANTS.split_once("-- rights:begin\n").unwrap();
+    let (rights, _) = rights.split_once("-- rights:end\n").unwrap();
+    let rights = rights.replace(":\"login\"", "placement_fixture_login");
+    mirror
+        .batch_execute(&format!(
+            "DO $$ BEGIN CREATE ROLE placement_fixture_login NOLOGIN;
+             EXCEPTION WHEN duplicate_object THEN NULL; END $$; {rights}"
+        ))
+        .await
+        .unwrap();
     let gate_on = async || {
         let coordinator = super::postgres_tests::connect_to("nntune_fulfilment_ci").await;
+        coordinator
+            .batch_execute("SET SESSION AUTHORIZATION placement_fixture_login")
+            .await
+            .unwrap();
         Gate::new(PgClient::new(coordinator), PUBLISHER.into())
     };
     let (mut gate, mut lost) = (gate_on().await, gate_on().await);

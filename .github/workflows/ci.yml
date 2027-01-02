@@ -1024,7 +1024,9 @@ jobs:
             '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
-        run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+        run: |
+          env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+          python3 workers/api/tests/run_postgres_tests.py --check mb
       - name: Execute atomic registration PostgreSQL acceptance
         if: matrix.leg == 'retry'
         run: |
@@ -1272,6 +1274,11 @@ jobs:
           placement() { docker run --pull=never --rm --network none -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci "$@"; }
           placement bash /src/containers/mb-import/tests/test_placement_primary.sh isolated
           placement bash /src/containers/mb-import/tests/test_placement_claim_binding.sh
+      - name: Prove placement coordinator grants on a disposable primary and standby
+        run: >-
+          docker run --pull=never --rm --network none
+          -v "$GITHUB_WORKSPACE:/src:ro"
+          mb-import:ci bash /src/containers/mb-import/tests/test_placement_coordinator.sh
       - name: Prove atomic CC0 refresh on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
@@ -1332,6 +1339,7 @@ jobs:
           python3 -B /src/containers/mb-import/tests/test_live_replay.py -v
           ReplayTest.test_postgres_waits_for_publication_and_blocks_new_admission
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
+          ReplayTest.test_postgres_compact_replay_shows_what_changed
           ReplayTest.test_postgres_recheck_requires_a_matching_publication
           ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
