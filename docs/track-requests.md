@@ -148,7 +148,11 @@ first likes session check can also identify the page. After a failed list read, 
 likes check alone can reveal a switch but cannot authorize a change. If the page has no binding or likes check yet,
 it asks alongside the first hidden list so a delayed failure cannot start a check for someone
 else. A menu that just settled a switch can ask at the press. No change uses a check started
-after the press. After a
+after the press. Before the page holds a session, a press can use only a library binding
+already checked for the same generation. Even with a session, if nothing has been asked yet,
+the cookie alone cannot tell who pressed. The page asks the listener to reload instead of
+trusting a later read. It also leaves out the binding if another store’s first read is still
+pending when a faster reply arrives and the listener presses. After a
 `412` for another binding, every tab drops what it had for the earlier listener, as it does when
 someone signs in in another tab. If there was none to name, the header is left out: an API from
 before this stores the change, and this one refuses it. The page asks the listener to reload it. The
