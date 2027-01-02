@@ -121,5 +121,24 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
 
 
+    def test_reads_all_rollback_receipts_before_connecting(self):
+        uid = "00000000-0000-0000-0000-000000000001"
+        script = Path(__file__).with_name("metadata_correction.py")
+        with tempfile.TemporaryDirectory() as directory:
+            newest = Path(directory) / "newest.json"
+            newest.write_text(json.dumps({
+                "plan": "x", "tracks": [dict.fromkeys(("track_id", "recording", "new_recording"), uid)],
+                "saved": [], "transaction": "100",
+            }))
+            missing = Path(directory) / "missing.json"
+            result = subprocess.run(
+                [sys.executable, str(script), "--rollback", str(newest), str(missing)],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the receipt cannot be read", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()

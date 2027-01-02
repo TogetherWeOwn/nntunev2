@@ -4,7 +4,7 @@
   metadata_correction.py                              dry run: print the plan and change nothing
   metadata_correction.py --receipt FILE               dry run: also list old IDs from an applied receipt
   metadata_correction.py --apply PLAN --receipt FILE  apply the plan that the dry run printed
-  metadata_correction.py --rollback FILE              undo an applied plan from its receipt
+  metadata_correction.py --rollback FILE [FILE ...]   undo corrections newest first in one transaction
 
 NNTUNE_APP_DATABASE_URL names the database with tracks and accounts, NNTUNE_MIRROR_DATABASE_URL
 the MusicBrainz mirror. A receipt holds account ids, so it is created readable by you alone.
@@ -22,7 +22,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 from apply_migration import ApplyError, connection_env  # noqa: E402
@@ -68,7 +68,7 @@ class CorrectionError(Exception):
     pass
 
 
-def literal(value):
+def literal(value: object) -> str:
     return "'" + json.dumps(value).replace("'", "''") + "'::jsonb"
 
 
@@ -201,8 +201,8 @@ def make_plan(tracks, mirror):
     return {"plan": digest, "unchanged": unchanged, "corrections": corrections, "review": review}
 
 
-def read_plan(app):
-    tracks = app.rows(TRACKS)
+def read_plan(app: Session):
+    tracks = cast(list[dict[str, object]], app.rows(TRACKS))
     with Session("NNTUNE_MIRROR_DATABASE_URL") as mirror:
         listed = mirror.rows(MIRROR.format(tracks=literal(
             [{"recording": t["recording"], "release": t["release"]} for t in tracks])))
@@ -231,10 +231,12 @@ def move_saved(app, moves):
   WHERE {songs} AND t.{column}::text IN (SELECT old FROM m UNION SELECT new FROM m)
   WINDOW w AS (PARTITION BY {owners}, COALESCE(m.new, t.{column}::text) ORDER BY {order}, t.{column}))
 DELETE FROM public.{table} t USING r WHERE t.ctid = r.at AND r.n > 1
-RETURNING json_build_object('table', '{table}', 'removed', to_jsonb(t), 'kept', r.kept, 'version', r.version);""")
+RETURNING json_build_object('table', '{table}', 'removed', to_jsonb(t), 'kept', r.kept,
+  'version', r.version, 'prior_version', t.xmin);""")
         undo += app.rows(f"""WITH {names} UPDATE public.{table} t SET {column} = m.new::{kind}
 FROM m WHERE {songs} AND t.{column}::text = m.old
-RETURNING json_build_object('table', '{table}', 'moved', to_jsonb(t), 'old', m.old, 'version', t.xmin);""")
+RETURNING json_build_object('table', '{table}', 'moved', to_jsonb(t), 'old', m.old,
+  'version', t.xmin, 'prior_version', OLD.xmin);""")
     # Ingest can store either case. Normalize both ends of a move before deduplicating the array.
     undo += app.rows(f"""WITH {names}, ids AS (SELECT old, new FROM m UNION SELECT new, new FROM m),
 n AS (SELECT l.idempotency_key AS key, l.recording_mbids AS old,
@@ -247,26 +249,42 @@ RETURNING json_build_object('table', 'library', 'key', n.key, 'old', n.old, 'new
     return undo
 
 
-def restore_saved(app, undo):
+def restore_saved(app: Session, undo: list[dict[str, object]], step: int) -> None:
     for table, owner, column, kind, _, _ in SAVED:
         rows = [row for row in undo if row["table"] == table]
         same = " AND ".join(f"x.{name} = u.{name}" for name in owner)
         entry = f"(jsonb_populate_record(NULL::public.{table}, e->'{{}}')).*"
-        # A re-add can reuse even the timestamp. xmin identifies the transaction that wrote this row version.
-        app.rows(f"""WITH u AS (SELECT {entry.format('moved')}, e->>'old' AS old, (e->>'version')::xid AS version
-  FROM jsonb_array_elements({literal([row for row in rows if 'moved' in row])}) e)
-UPDATE public.{table} x SET {column} = u.old::{kind} FROM u WHERE {same} AND x.{column} = u.{column}
-  AND x.xmin = u.version
-  AND NOT EXISTS (SELECT FROM public.{table} x WHERE {same} AND x.{column} = u.old::{kind});""")
-        # The survivor must still be the original row or the one just restored by this transaction.
-        app.rows(f"""INSERT INTO public.{table} SELECT (r.was).* FROM (
+        # A re-add can reuse even the timestamp. Accept the applied version or a tuple
+        # restored to that version by an earlier step of this transaction.
+        app.rows(f"""WITH u AS (SELECT {entry.format('moved')}, e->>'old' AS old,
+    (e->>'version')::xid AS version, (e->>'prior_version')::xid AS prior_version
+  FROM jsonb_array_elements({literal([row for row in rows if 'moved' in row])}) e),
+restored AS (
+  UPDATE public.{table} x SET {column} = u.old::{kind} FROM u WHERE {same} AND x.{column} = u.{column}
+    AND (x.xmin = u.version OR EXISTS (SELECT FROM pg_temp.correction_restored v
+      WHERE v.table_id = x.tableoid AND v.row_id = x.ctid AND v.version = u.version))
+    AND NOT EXISTS (SELECT FROM public.{table} x WHERE {same} AND x.{column} = u.old::{kind})
+  RETURNING x.tableoid, x.ctid, u.prior_version)
+INSERT INTO pg_temp.correction_restored SELECT restored.*, {step} FROM restored;""")
+        # A duplicate comes back only when the survivor still has its original version.
+        # With a legacy receipt we can also prove this by moving the survivor in this step.
+        removed = literal([row for row in rows if 'removed' in row])
+        app.rows(f"""WITH r AS MATERIALIZED (
   SELECT jsonb_populate_record(NULL::public.{table}, e->'removed') AS was, e->>'kept' AS kept,
-    (e->>'version')::xid AS version
-  FROM jsonb_array_elements({literal([row for row in rows if 'removed' in row])}) e) r
-WHERE EXISTS (SELECT FROM public.{table} x
-  WHERE {' AND '.join(f'x.{name} = (r.was).{name}' for name in owner)} AND x.{column} = r.kept::{kind}
-    AND x.xmin IN (r.version, pg_current_xact_id()::xid))
-ON CONFLICT DO NOTHING;""")
+    (e->>'version')::xid AS version, (e->>'prior_version')::xid AS prior_version
+  FROM jsonb_array_elements({removed}) e),
+restored AS (
+  INSERT INTO public.{table} AS x SELECT (r.was).* FROM r
+  WHERE EXISTS (SELECT FROM public.{table} x
+    WHERE {' AND '.join(f'x.{name} = (r.was).{name}' for name in owner)} AND x.{column} = r.kept::{kind}
+      AND (x.xmin = r.version OR EXISTS (SELECT FROM pg_temp.correction_restored v
+        WHERE v.table_id = x.tableoid AND v.row_id = x.ctid
+          AND (v.version = r.version OR (v.version IS NULL AND v.step = {step})))))
+  ON CONFLICT DO NOTHING
+  RETURNING x.tableoid, x.ctid, to_jsonb(x) AS row_data)
+INSERT INTO pg_temp.correction_restored
+SELECT x.tableoid, x.ctid, r.prior_version, {step} FROM restored x JOIN r
+  ON to_jsonb(r.was) = x.row_data;""")
     app.rows(f"""UPDATE public.library l SET recording_mbids = u.old
 FROM jsonb_to_recordset({literal([row for row in undo if row['table'] == 'library'])})
   AS u(key text, old text[], new text[])
@@ -283,7 +301,7 @@ def write_receipt(path, receipt):
         raise CorrectionError(f"cannot write the receipt: {error.strerror}") from None
 
 
-def apply(app, wanted, path):
+def apply(app: Session, wanted, path):
     # A mirror refresh can change the plan while we wait for any of the app locks.
     begin(app)
     plan = read_plan(app)
@@ -296,7 +314,8 @@ def apply(app, wanted, path):
     if len(moved) != len(corrections):
         raise CorrectionError("not all tracks were updated")
     undo = move_saved(app, moves)
-    write_receipt(path, {"plan": wanted, "tracks": corrections, "saved": undo})
+    transaction, = cast(list[str], app.rows("SELECT to_json(pg_current_xact_id());"))
+    write_receipt(path, {"plan": wanted, "tracks": corrections, "saved": undo, "transaction": transaction})
     app.commit()
     return {"applied": wanted, "tracks": len(corrections), "saved": len(undo)}
 
@@ -305,6 +324,7 @@ class Receipt(TypedDict):
     plan: str
     tracks: list[dict[str, object]]
     saved: list[dict[str, object]]
+    transaction: NotRequired[str]
 
 
 def read_receipt(path: str) -> Receipt:
@@ -316,6 +336,10 @@ def read_receipt(path: str) -> Receipt:
             raise TypeError
     except (OSError, ValueError, KeyError, TypeError):
         raise CorrectionError("the receipt cannot be read") from None
+    if "transaction" in receipt:
+        transaction = receipt["transaction"]
+        if not isinstance(transaction, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", transaction):
+            raise CorrectionError("the receipt has an invalid transaction ID")
     for index, track in enumerate(cast(list[object], receipt["tracks"])):
         if not isinstance(track, dict):
             raise CorrectionError(f"receipt track at index {index} must be an object")
@@ -350,22 +374,69 @@ SELECT jsonb_build_object('table', table_name, 'old_recording', old, 'new_record
 FROM matches ORDER BY table_name, old, new, entry;"""))
 
 
-def rollback(app, path: str):
-    receipt = read_receipt(path)
-    tracks, undo = receipt["tracks"], receipt["saved"]
+def rollback(app: Session, receipts: list[Receipt]) -> dict[str, object]:
+    if any("transaction" not in receipt for receipt in receipts[:-1]):
+        raise CorrectionError("only the oldest receipt can use the format without prior row versions")
+
+    transactions = [int(receipt["transaction"]) for receipt in receipts if "transaction" in receipt]
+    if any(newer <= older for newer, older in zip(transactions, transactions[1:])):
+        raise CorrectionError("the receipts must be in reverse application order")
+
+    newest: dict[object, object] = {}
+    newest_transaction: dict[object, int] = {}
+    oldest: dict[object, object] = {}
+    for receipt in receipts:
+        for track in receipt["tracks"]:
+            key, new = track["track_id"], track["new_recording"]
+            if key in oldest and oldest[key] != new:
+                raise CorrectionError("the receipts must be in reverse order with no missing corrections")
+            newest.setdefault(key, new)
+            if "transaction" in receipt:
+                newest_transaction.setdefault(key, int(receipt["transaction"]) % (1 << 32))
+            oldest[key] = track["recording"]
+
     begin(app)
-    moved = len(move_tracks(app, tracks, "new_recording", "recording"))
-    if moved not in (0, len(tracks)):
-        raise CorrectionError("some of these tracks have changed since the receipt was written")
-    if moved:
-        restore_saved(app, undo)
-        app.commit()
-    return {"rolled_back": receipt["plan"], "tracks": moved}
+    # PostgreSQL may discard status for old committed transactions. For recent receipts,
+    # refuse work whose apply never committed, even if a later apply reached the same IDs.
+    unfinished = cast(list[object], app.rows(f"""SELECT to_json(value)
+FROM jsonb_array_elements_text({literal(transactions)})
+WHERE pg_xact_status(value::xid8) IN ('aborted', 'in progress');"""))
+    if unfinished:
+        raise CorrectionError("a receipt is from an apply that did not commit")
+
+    current = cast(list[tuple[str, str | None, str]], app.rows(f"""SELECT json_build_array(id, mbid, xmin)
+FROM public.tracks WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_text({literal(list(oldest))}));"""))
+    recordings = {key: recording for key, recording, _ in current}
+    plans = [receipt["plan"] for receipt in receipts]
+    rolled_back = plans[0] if len(plans) == 1 else plans
+    if recordings == oldest:
+        # A chain can end on the same IDs it started on. A track's latest apply version
+        # distinguishes that case from a retry after the whole rollback committed.
+        if recordings != newest or not any(newest_transaction.get(key) == int(xmin) for key, _, xmin in current):
+            return {"rolled_back": rolled_back, "tracks": 0}
+    if recordings != newest:
+        raise CorrectionError("some of these tracks have changed since the receipts were written")
+
+    # The locked tables keep the restored tuple locations valid until commit. PostgreSQL
+    # supplies a new xmin on every write, so retain the receipt's version beside each tuple.
+    app.rows("""CREATE TEMP TABLE correction_restored (
+  table_id oid, row_id tid, version xid, step integer, PRIMARY KEY (table_id, row_id)
+) ON COMMIT DROP;""")
+    count = 0
+    for step, receipt in enumerate(receipts):
+        tracks = receipt["tracks"]
+        moved = cast(list[object], move_tracks(app, tracks, "new_recording", "recording"))
+        if len(moved) != len(tracks):
+            raise CorrectionError("some of these tracks have changed since the receipts were written")
+        restore_saved(app, receipt["saved"], step)
+        count += len(moved)
+    app.commit()
+    return {"rolled_back": rolled_back, "tracks": count}
 
 
 class Arguments(argparse.Namespace):
     apply: str | None
-    rollback: str | None
+    rollback: list[str] | None
     receipt: str | None
 
 
@@ -373,22 +444,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--apply", metavar="PLAN")
-    action.add_argument("--rollback", metavar="FILE")
+    action.add_argument("--rollback", metavar="FILE", nargs="+", action="extend")
     parser.add_argument("--receipt", metavar="FILE")
     args = parser.parse_args(namespace=Arguments())
     if args.receipt is not None and not args.receipt.strip():
         parser.error("--receipt requires a non-blank file path")
     if args.apply and args.receipt is None:
         parser.error("--apply requires --receipt")
+    if args.rollback and any(not path.strip() for path in args.rollback):
+        parser.error("--rollback requires non-blank file paths")
     if args.rollback and args.receipt is not None:
         parser.error("--rollback takes its own receipt")
     try:
         receipt = read_receipt(args.receipt) if args.receipt is not None and not args.apply else None
+        rollback_receipts = [read_receipt(path) for path in args.rollback or []]
         with Session("NNTUNE_APP_DATABASE_URL") as app:
             if args.apply and args.receipt is not None:
                 result = apply(app, args.apply, args.receipt)
-            elif args.rollback:
-                result = rollback(app, args.rollback)
+            elif rollback_receipts:
+                result = rollback(app, rollback_receipts)
             else:
                 result = read_plan(app)
                 if receipt is not None:
