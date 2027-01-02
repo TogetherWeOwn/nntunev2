@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { hideNoSongs } from './helpers/hidden-list.js';
 import { nextButton, queueSong } from './helpers/library-page.js';
@@ -14,7 +14,7 @@ const first = { id: '00000000-0000-4000-8000-000000000101', title: 'First tone',
 const next = { id: '00000000-0000-4000-8000-000000000102', title: 'Next tone', duration_ms: 60_000 };
 
 // Keep Web Audio running in the browser while controlling the worklet's open reply.
-const worklet = `
+const worklet = (refuse: boolean) => `
 class Tone extends AudioWorkletProcessor {
 	constructor() {
 		super();
@@ -27,9 +27,10 @@ class Tone extends AudioWorkletProcessor {
 				pub[0] = 4;
 				this.port.postMessage({ type: 'reply', id: msg.id, pub: pub.buffer });
 			} else if (msg.type === 'open') {
-				const refused = msg.session === 2;
+				const refused = ${refuse} && msg.session === 2;
 				if (!refused) {
 					this.session = msg.session;
+					this.pending = 0;
 					this.frames = 0;
 				}
 				this.port.postMessage({ type: 'reply', id: msg.id, code: refused ? 1 : 0 });
@@ -39,9 +40,10 @@ class Tone extends AudioWorkletProcessor {
 				if (msg.type === 'seek') {
 					this.frames = Math.round(msg.ms * sampleRate / 1000);
 					this.port.postMessage({ type: 'reply', id: msg.id, code: 0 });
-					this.status(msg.seq);
+					this.pending = msg.seq;
 				}
-				if (msg.type === 'play' || msg.type === 'piece') this.status();
+				if (msg.type === 'piece') { this.status(this.pending); this.pending = 0; }
+				if (msg.type === 'play') this.status();
 			}
 		};
 		this.port.postMessage({ type: 'ready', protocol: ${protocol} });
@@ -49,15 +51,15 @@ class Tone extends AudioWorkletProcessor {
 	status(seekSeq = 0) {
 		this.port.postMessage({
 			type: 'status', state: this.playing ? 'playing' : 'paused', fault: 0, hasInfo: true,
-			positionMs: this.frames * 1000 / sampleRate, decodedUntilMs: 60_000,
+			positionMs: this.frames * 1000 / sampleRate, decodedUntilMs: 10_000,
 			starved: false, queued: 1, seekReady: seekSeq !== 0, seekSeq, lateMs: -1, at: currentTime
 		});
 	}
 	process(_inputs, [output]) {
-		if (this.playing) {
+		if (this.playing && !this.pending) {
 			for (const channel of output) {
 				for (let i = 0; i < channel.length; i++) {
-					channel[i] = 0.25 * Math.sin((this.frames + i) * 2 * Math.PI * 440 / sampleRate);
+					channel[i] = (this.session === 2 ? 0.5 : 0.25) * Math.sin((this.frames + i) * 2 * Math.PI * 440 / sampleRate);
 				}
 			}
 			this.frames += output[0].length;
@@ -68,18 +70,20 @@ class Tone extends AudioWorkletProcessor {
 registerProcessor('nntune-engine', Tone);
 `;
 
-const test = base.extend({
-	privateMediaMiddleware: async ({}, use) => {
+const test = base.extend<{ refuse: boolean }>({
+	refuse: [true, { option: true }],
+	privateMediaMiddleware: async ({ refuse }, use) => {
 		await use((request, response, next) => {
 			if (request.url !== '/player-engine/engine.fixture.js') return next();
 			response.setHeader('content-type', 'text/javascript');
-			response.end(worklet);
+			response.end(worklet(refuse));
 		});
 	}
 });
 test.use({ bypassCSP: true });
 
-test('a refused protected Next silences playback and leaves Play available for the selected song', async ({ page, context, origin }) => {
+async function start(page: Page, origin: string) {
+	const context = page.context();
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
 	await context.addCookies([{ name: fixtureCookie, value: 'protected-next-listener', url: origin, httpOnly: true }]);
 	await hideNoSongs(page);
@@ -143,12 +147,17 @@ test('a refused protected Next silences playback and leaves Play available for t
 	await expect(pause).toBeVisible();
 	await expect.poll(peak).toBeGreaterThan(0.1);
 
+	return { play, pause, peak, selected, grants, resumes: () => resumes };
+}
+
+test('a refused protected Next silences playback and leaves Play available for the selected song', async ({ page, origin }) => {
+	const { play, pause, peak, selected, grants, resumes } = await start(page, origin);
 	// A second decoder open would be refused by the worklet. Resume must keep the first one.
 	await pause.click();
 	await expect.poll(peak).toBeLessThan(0.001);
 	await play.click();
 	await expect.poll(peak).toBeGreaterThan(0.1);
-	expect(resumes).toBe(1);
+	expect(resumes()).toBe(1);
 
 	await nextButton(page).click();
 	await expectPlaybackRefusal(page);
@@ -166,4 +175,54 @@ test('a refused protected Next silences playback and leaves Play available for t
 	await expect(pause).toBeVisible();
 	await expect.poll(peak).toBeGreaterThan(0.1);
 	expect(grants).toEqual([first.id, next.id, first.id, next.id]);
+});
+
+test.describe('Next during a stalled protected seek', () => {
+	test.use({ refuse: false });
+	for (const mode of ['same turn', 'separate presses', 'pause only']) {
+		test(mode, async ({ page, origin }) => {
+			await page.addInitScript(() => {
+				const actions = new Map<string, MediaSessionActionHandler>();
+				navigator.mediaSession.setActionHandler = (action, handler) => {
+					if (handler) actions.set(action, handler);
+					else actions.delete(action);
+				};
+				Object.assign(window, { replay: () => {
+					actions.get('pause')!({ action: 'pause' });
+					actions.get('play')!({ action: 'play' });
+				} });
+			});
+			const { play, pause, peak, selected, grants } = await start(page, origin);
+			const release = Promise.withResolvers<void>();
+			const held = Promise.withResolvers<void>();
+			const delivered = Promise.withResolvers<void>();
+			await page.route(`${origin}/v1/plays/pieces/${first.id}/**`, async (route) => {
+				held.resolve();
+				await release.promise;
+				await route.fulfill({ body: 'fixture piece', contentType: 'application/octet-stream' });
+				delivered.resolve();
+			});
+			try {
+				await page.getByRole('slider', { name: 'Seek', exact: true }).click();
+				await held.promise;
+				await expect.poll(peak).toBeLessThan(0.001);
+				if (mode === 'same turn') await page.evaluate(() => (window as Window & { replay(): void }).replay());
+				else {
+					await pause.click();
+					if (mode === 'separate presses') await play.click();
+				}
+				await nextButton(page).click();
+				await expect(selected).toHaveAttribute(player.queueId, next.id);
+			} finally {
+				release.resolve();
+			}
+			const paused = mode === 'pause only';
+			await delivered.promise;
+			await expect(paused ? play : pause).toBeVisible();
+			if (paused) await expect.poll(peak).toBeLessThan(0.001);
+			else await expect.poll(peak).toBeGreaterThan(0.4);
+			await expect(selected).toHaveAttribute(player.queueId, next.id);
+			expect(grants).toEqual(paused ? [first.id] : [first.id, next.id]);
+		});
+	}
 });

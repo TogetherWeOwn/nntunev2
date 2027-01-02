@@ -165,8 +165,9 @@ export function createMediaController(
 		active.abort();
 	}
 
-	function pause(audio: Pick<PlaybackElement, 'pause' | 'paused'> | undefined): void {
-		if (audio && !audio.paused && !transition.keeps(audio as PlaybackElement)) audio.pause();
+	const handledPauses = new WeakSet<Event>();
+	function pause(audio: Pick<PlaybackElement, 'pause' | 'paused'> | undefined): Event | void {
+		if (audio && !audio.paused && !transition.keeps(audio as PlaybackElement)) return audio.pause();
 	}
 
 	/** The browser shows its system controls only while an element holds a song, so a retired one keeps its song for now. */
@@ -430,8 +431,11 @@ export function createMediaController(
 		}
 		const intent = playIntent;
 		const ownsPause = () => target.matches(() => playIntent === intent);
-		pause(attachment.audio);
+		const notification = pause(attachment.audio);
 		if (!ownsPause()) return;
+		// Pause has already invalidated the old intent. Its queued event must not
+		// invalidate a newer Play while the resume grant still leaves audio paused.
+		if (notification) handledPauses.add(notification);
 		if (attachment.audio.paused || attachment.audio.ended) attachment.playing = false;
 		readPlayback(attachment.audio, ownsPause, get(playbackStatus));
 	}
@@ -1346,6 +1350,7 @@ export function createMediaController(
 							if (get(playbackStatus) === 'error') readPlayback(audio, matches, 'starting');
 							return;
 						case 'pause':
+							if (handledPauses.has(event)) return;
 							// Native completion pauses before `ended`; retain that intent.
 							if (pendingReconnect?.audio === audio && !audio.ended) invalidatePlay();
 							if (!audio.paused || audio.ended) return;

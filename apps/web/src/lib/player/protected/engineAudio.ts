@@ -131,12 +131,12 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		});
 	}
 
-	pause(): void {
+	pause(): Event | undefined {
 		this.#interruptPlay();
 		this.#playback.pause();
 		if (this.#paused) return;
 		this.#paused = true;
-		this.#emit('pause');
+		return this.#emit('pause');
 	}
 
 	load(): void {
@@ -204,8 +204,10 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 		}
 	}
 
-	#emit(type: string): void {
-		queueMicrotask(() => { if (!this.#closed) this.dispatchEvent(new Event(type)); });
+	#emit(type: string): Event {
+		const event = new Event(type);
+		queueMicrotask(() => { if (!this.#closed) this.dispatchEvent(event); });
+		return event;
 	}
 
 	#applyVolume(): void {
