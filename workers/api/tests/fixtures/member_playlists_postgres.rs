@@ -237,7 +237,14 @@ async fn an_import_and_a_saved_daylist_stay_apart_whatever_the_import_is_called(
             // Deleting the import does not offer the Daylist again, and the other way round.
             assert_eq!(alice.call("DELETE", &old, Value::Null).await.0, 204);
             assert_eq!(alice.save(&OLD_SONGS).await, saved);
-            let imported = alice.import(local_id, &OLD_SONGS).await;
+            assert_eq!(
+                alice.send_import(local_id, &OLD_SONGS).await,
+                (
+                    200,
+                    json!({"playlists": [{"local_id": local_id.trim(), "deleted": true}]})
+                )
+            );
+            let imported = alice.import("fresh", &OLD_SONGS).await;
             assert_eq!(alice.call("DELETE", &day, Value::Null).await.0, 204);
             alice
                 .holds(&[(&imported, "Old player", None, &OLD_SONGS)])

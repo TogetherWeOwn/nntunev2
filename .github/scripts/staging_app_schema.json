@@ -403,6 +403,10 @@
   {
    "file": "0129_member_device_sessions.sql",
    "sha256": "1841ad5f8e5b5066ccc9e0727b74175d9b288c842d3c7923d54e077e36dbaa89"
+  },
+  {
+   "file": "0130_member_playlist_deletions.sql",
+   "sha256": "a2041d7d76dcc7e12918d573a724996a28a8f2ffb92773ac95afd97127a10562"
   }
  ],
  "objects": {
@@ -532,6 +536,12 @@
    {
     "migration": "0046_storage_digest_reservations.sql",
     "sha256": "f89bd311d674f782c7a95a3420e95762dbcdb9f811b1afefaeaa3fbdf291067f"
+   }
+  ],
+  "function public.remember_playlist_deletion()": [
+   {
+    "migration": "0130_member_playlist_deletions.sql",
+    "sha256": "c99607a1e7be4ee56188b07e8b79e21577b692320ea625e677bc2a5d96fee9ca"
    }
   ],
   "function public.reserve_storage_digest(p_object uuid, p_seconds integer)": [
@@ -968,6 +978,12 @@
     "sha256": "c5fec87fc6fa342cd5a47590a38e9323ccd14dfcd9d8d381e7bbe3e2de183a5b"
    }
   ],
+  "table public.member_playlist_deletions": [
+   {
+    "migration": "0130_member_playlist_deletions.sql",
+    "sha256": "2d5e8265c396920dd50bc6a26ea6c9031950f73df4bc5d6a64b20230afe962a9"
+   }
+  ],
   "table public.member_playlist_folders": [
    {
     "migration": "0095_member_playlists.sql",
@@ -1008,6 +1024,10 @@
    {
     "migration": "0095_member_playlists.sql",
     "sha256": "606fd2b20b0df51366b1f87469150c07a0d6b165d42e3a15e7f7d86e33382464"
+   },
+   {
+    "migration": "0130_member_playlist_deletions.sql",
+    "sha256": "0c107b2ba3dbf9587063e758746b1a8bffd147b015bf56e48a9e0f732041e430"
    }
   ],
   "table public.member_settings": [
@@ -1491,5 +1511,5 @@
    }
   ]
  },
- "digest": "2dd616abea8ea5d5b47944dc8e3fc91e8c8e230ed43f00a9b6a09ea3df977637"
+ "digest": "cf15c74355b7a37981fd48df06db0422cf03468e69fbde28e6d4a1a61dd332e4"
 }
