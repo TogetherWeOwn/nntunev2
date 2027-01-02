@@ -318,7 +318,7 @@ impl TrackResponse {
 
     /// A release the catalogue does not know gives the song no album, cover or place.
     pub(crate) fn set_title(&mut self, titles: &crate::catalogue_detail::Titles) {
-        if let Some((title, _, release)) = titles.get(&self.mbid) {
+        if let Some((title, _, release, _)) = titles.get(&self.mbid) {
             self.title.clone_from(title);
             self.release.clone_from(release);
             if release.is_none() {
