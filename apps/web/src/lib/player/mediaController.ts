@@ -511,10 +511,11 @@ export function createMediaController(
 			void waiting.then((sameListener) => {
 				if (waitingNext === batch) waitingNext = undefined;
 				if (!sameListener || !batch.latest() || queue.snapshot !== base) return;
+				// Active playback needs one grant for the final song. Opening Play follows each selection.
+				if (playingFrom(base)) return advanceFromQueue(origin, batch.presses.length);
 				for (const press of batch.presses) {
 					const before = queue.snapshot;
 					advanceFromQueue(press);
-					// A playing step needs a grant. Further presses during that grant are ignored.
 					if (queue.snapshot === before) break;
 				}
 			});
@@ -523,11 +524,19 @@ export function createMediaController(
 		advanceFromQueue(origin);
 	}
 
-	function advanceFromQueue(origin: NextOrigin): void {
+	function advanceFromQueue(origin: NextOrigin, count = 1): void {
 		if (!selection) return;
 		transition.settle();
 		const base = queue.snapshot;
-		const next = nextTrack(base, skip);
+		const step = (state: QueueState, hidden?: SkipTrack) => {
+			for (let i = 0; i < count; i++) {
+				const next = nextTrack(state, hidden);
+				if (next === state) break;
+				state = next;
+			}
+			return state;
+		};
+		const next = step(base, skip);
 		if (next === base) return;
 		if (playingFrom(base)) {
 			// Keep reporting the start to Connect while native play() settles, but let Next supersede it.
@@ -537,7 +546,7 @@ export function createMediaController(
 			if (!source?.isCurrent()) return;
 			claimPlay();
 			void graph.wake();
-			return void startPick(next, source, (to, _source, edited) => prepareQueueStep(to, nextTrack, { edited }), stepFrom(base, nextTrack));
+			return void startPick(next, source, (to, _source, edited) => prepareQueueStep(to, step, { edited }), stepFrom(base, step));
 		}
 		if (queue.snapshot !== base) return;
 		selectStep(() => {
