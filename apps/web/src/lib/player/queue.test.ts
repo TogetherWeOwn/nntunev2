@@ -172,3 +172,18 @@ describe('in-session persistence', () => {
 		expect(restoreQueue(serializeQueue(cleared), DEMO_TRACKS)).toEqual(cleared);
 	});
 });
+
+it('Play next prefers an upcoming copy to a played one', () => {
+	const [a, b, c] = DEMO_TRACKS;
+	const state = selectTrack(createQueue([a!, b!, a!, c!]), 1);
+	expect(insertTracksNext(state, [a!])).toEqual(state);
+});
+
+it('Play next prefers the upcoming copy while an unrelated song is loading', () => {
+	const [a, b, c] = DEMO_TRACKS;
+	const state = {
+		...selectTrack(createQueue([a!, b!, a!, c!]), 1),
+		loading: [{ position: 4, wire: 'd', id: 'd' }]
+	};
+	expect(insertTracksNext(state, [a!])).toEqual(state);
+});

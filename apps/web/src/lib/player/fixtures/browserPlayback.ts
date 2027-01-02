@@ -1,7 +1,7 @@
 import { expect, onTestFinished, vi } from 'vitest';
 import { SESSION_BINDING_HEADER, type AccountSession } from '../../auth-fence.js';
 import { createPlayerController } from '../controller.svelte.js';
-import { createQueue, currentTrack } from '../queue.js';
+import { createQueue, currentTrack, type SkipTrack } from '../queue.js';
 
 export const binding = 'A'.repeat(43);
 export const initial = createQueue(['first', 'second'].map((id) => ({ id, title: id, artist: '', streamUrl: `/fixture/${id}` })));
@@ -16,7 +16,7 @@ export function grantReply(mode: string, tab: string) {
 	return Response.json(mode === 'extra field' ? { ...current, grant: 'synthetic' } : current);
 }
 
-export function setup(privateTtlSeconds = 60, bound = true) {
+export function setup(privateTtlSeconds = 60, bound = true, skip?: SkipTrack) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'first', signal: lifetime.signal,
 		isCurrent: () => !lifetime.signal.aborted, run: async (work) => !lifetime.signal.aborted ? work() : undefined };
@@ -41,7 +41,7 @@ export function setup(privateTtlSeconds = 60, bound = true) {
 	};
 	const fetchFn = vi.fn(respond);
 	const player = createPlayerController(initial, { flush: async () => { if (src() && !media.audio) attach(); } },
-		(node, source) => node.getAttribute('src') === source, { fetchFn });
+		(node, source) => node.getAttribute('src') === source, { fetchFn }, skip);
 	onTestFinished(() => player.destroy());
 	const { media, queue } = player;
 	const refresh = () => {

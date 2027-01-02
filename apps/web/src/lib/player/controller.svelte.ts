@@ -368,7 +368,9 @@ export function createPlayerController(
 	}
 
 	function enrichQueue(next: QueueState): boolean {
-		return commitQueue(next, 'enrich');
+		if (!commitQueue(next, 'enrich')) return false;
+		media.artistsUpdated();
+		return true;
 	}
 
 	function moveQueuedTrack(from: number, to: number): boolean {

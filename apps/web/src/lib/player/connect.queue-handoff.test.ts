@@ -1,3 +1,4 @@
+import { startRadio } from '../catalogue/radio.js';
 import { createTestListener } from '../listener/testing.js';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../api/client.js';
@@ -240,14 +241,14 @@ function store(queues = true) {
 	};
 }
 
-function devices(queues = true) {
+function devices(queues = true, skip?: (track: Track) => boolean) {
 	vi.useFakeTimers();
 	vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } }));
 	vi.stubGlobal('window', new EventTarget());
 	onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 	const server = store(queues);
 	const join = () => {
-		const fixture = setup(60);
+		const fixture = setup(60, true, skip);
 		// Each page gets a window of its own.
 		const window = new EventTarget();
 		vi.stubGlobal('window', window);
@@ -4824,13 +4825,14 @@ test('a song picked from a list keeps the songs that still load', async () => {
 	expect(phone.ids()[0]).toBe(edition(30));
 });
 
-test.each([['once', QUEUE], ['twice', [entry(1), entry(2), entry(1), ...QUEUE.slice(2)]]])('Play next of the moved song, queued %s, keeps the songs still loading', async (_, tracks) => {
+test.each([['once', QUEUE], ['twice', [entry(1), entry(2), entry(1), ...QUEUE.slice(2)]]])('Play next of the moved song, queued %s, keeps the songs still loading', async (copies, tracks) => {
 	const { phone, tick, finish } = await pendingMove(tracks);
 	phone.media.nextFromQueue();
 	await tick(1_000);
 	await enqueueNext(phone.player as never, [listed(1)]);
 	await finish();
-	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(2), edition(1), ...tracks.slice(2).map(({ id }) => id)]);
+	const expected = copies === 'twice' ? tracks : [entry(2), entry(1), ...tracks.slice(2)];
+	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual(expected.map(({ id }) => id));
 });
 
 test.each([1, 2, 3])('Play Next takes only the requested occurrences from the unfinished queue (requested %i)', async (copies) => {
@@ -4857,7 +4859,7 @@ test('Play Next can supply missing credits before or after a repeat arrives with
 	await tick(1_000);
 	await enqueueNext(phone.player as never, [credit]);
 	await finish();
-	expect(phone.ids()).toEqual([2, 1, 1, 4, 5, 1, 7].map((n) => edition(n)));
+	expect(phone.ids()).toEqual([2, 1, 4, 5, 1, 7].map((n) => edition(n)));
 	expect(phone.queue.snapshot.tracks.filter(({ id }) => id === edition(1)).map(({ artistMbid }) => artistMbid)).toEqual([mbid(91), mbid(91), mbid(91)]);
 });
 
@@ -4876,8 +4878,8 @@ test('an artist that Play Next supplies while another song starts stays with the
 });
 
 /** A phone whose own Library has `songs`, without their artists. `artist` answers the phone's lookups. */
-async function libraryMove(songs: number[], order: (library: Track[]) => Track[], artist: (n: number) => Response | object) {
-	const rig = devices();
+async function libraryMove(songs: number[], order: (library: Track[]) => Track[], artist: (n: number) => Response | object, skip?: (track: Track) => boolean) {
+	const rig = devices(true, skip);
 	const { server, computer, phone } = rig;
 	const library = rowsFromLibrary(songs.map((n) => ({ id: mbid(n), title: `My song ${n}`, artist: 'Band' }))).map(queuedRow);
 	phone.queue.adoptCatalogueTracks(library.map(({ id }) => id));
@@ -5410,4 +5412,81 @@ test('music that the phone sends here plays, although a Play of this device was 
 	await until(() => server.handoff!.seq > own);
 	await wait(20_000);
 	expect([on(), computer.ids()[0]]).toEqual([['computer'], QUEUE[0]!.id]);
+});
+
+const hideArtist = (track: Track) => !!track.artistUnknown || track.artistMbid === mbid(90);
+
+async function finishSong({ media }: ReturnType<typeof devices>['phone']) {
+	const audio = media.audio!;
+	Object.assign(audio, { currentTime: audio.duration, ended: true, paused: true });
+	for (const type of ['pause', 'ended']) audio.dispatchEvent(new Event(type));
+	await vi.advanceTimersByTimeAsync(1_000);
+}
+
+test('an unnamed edition keeps the recording artist and is skipped when hidden', async () => {
+	const { server, computer, phone, move } = devices(true, hideArtist);
+	const handle = server.handle.bind(server);
+	server.handle = (device, path, ...args) => path.endsWith(mbid(5))
+		? Response.json({ ...listed(5), artist_mbid: mbid(90) }) : handle(device, path, ...args);
+	await playing(computer, 0, 27, [entry(1), entry(5, 'b'), entry(2)]);
+	await move(computer, phone);
+	await finishSong(phone);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([edition(1), edition(2)]);
+	expect(phone.queue.snapshot.tracks[1]).toMatchObject({ title: 'Unknown track', id: edition(5, 'b'), artistMbid: mbid(90) });
+});
+
+test.each(['allowed', 'hidden', 'pause', 'pick', 'move'])('a transferred song ends before the artist answers: %s', async (action) => {
+	const { server, computer, phone, move, tick } = await libraryMove([5], (own) => [entry(1), ...own],
+		() => ({ artist_mbid: mbid(action === 'hidden' ? 90 : 91) }), hideArtist);
+	const slow = Promise.withResolvers<void>();
+	server.beforeRead = async (path) => { if (path.endsWith(mbid(5))) await slow.promise; };
+	await move(computer, phone);
+	await finishSong(phone);
+	expect(phone.playing()).toBe(false);
+	if (action === 'pause') phone.media.pauseCurrent();
+	if (action === 'pick') await playing(phone, 0, 0, [entry(3)]);
+	if (action === 'move') {
+		await move(phone, computer);
+		expect(computer.playing()).toBe(true);
+	}
+	const before = phone.requests().length;
+	slow.resolve();
+	await tick(6_000);
+	expect(phone.requests().slice(before).map(({ track_id }) => track_id)).toEqual(action === 'allowed' ? [mbid(5)] : []);
+	expect(phone.playing()).toBe(action === 'allowed' || action === 'pick');
+});
+
+test('failed lookups stay blocked until a retry skips the hidden artist and finds an allowed song', async () => {
+	let offline = true;
+	const { computer, phone, move, tick } = await libraryMove([5, 6], (own) => [entry(1), ...own],
+		(n) => offline ? new Response(null, { status: 503 }) : { artist_mbid: mbid(n === 5 ? 90 : 91) }, hideArtist);
+	await move(computer, phone);
+	await finishSong(phone);
+	await tick(40_000);
+	expect(phone.playing()).toBe(false);
+	expect(phone.requests()).toHaveLength(1);
+	offline = false;
+	await tick(40_000);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([edition(1), mbid(6)]);
+	expect(phone.playing()).toBe(true);
+});
+
+test('a radio asked for before a move keeps out of the queue that the move brought', async () => {
+	const { computer, phone, tick, move } = devices();
+	const songs = Promise.withResolvers<unknown>();
+	const get = vi.fn(() => songs.promise);
+	const { owner } = createTestListener({ get });
+	await playing(computer, 1, 27);
+	const order = computer.ids();
+	const started = startRadio(phone.player as never, [owner.own({ kind: 'track' as const, mbid: mbid(9) })], 'Song 9');
+	await tick(1);
+	expect(get).toHaveBeenCalledOnce();
+	await move(computer, phone);
+	expect(phone.ids()).toEqual(order);
+	songs.resolve({ items: [listed(9), listed(10)] });
+	await started;
+	await tick(5_000);
+	expect(phone.ids()).toEqual(order);
+	expect(phone.requests().map(({ track_id }) => track_id)).toEqual([order[0]]);
+	expect([computer.playing(), phone.playing(), phone.media.audio!.currentTime]).toEqual([false, true, 27]);
 });
