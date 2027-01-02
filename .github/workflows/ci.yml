@@ -1271,6 +1271,11 @@ jobs:
           placement() { docker run --pull=never --rm --network none -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci "$@"; }
           placement bash /src/containers/mb-import/tests/test_placement_primary.sh isolated
           placement bash /src/containers/mb-import/tests/test_placement_claim_binding.sh
+      - name: Prove placement coordinator grants on a disposable primary and standby
+        run: >-
+          docker run --pull=never --rm --network none
+          -v "$GITHUB_WORKSPACE:/src:ro"
+          mb-import:ci bash /src/containers/mb-import/tests/test_placement_coordinator.sh
       - name: Prove atomic CC0 refresh on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
