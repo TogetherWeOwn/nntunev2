@@ -1457,14 +1457,17 @@ another working reader from the API's. Before changing anything, it refuses when
 (`compact_api_reader_missing`), when that role is not a login that reads all ten source tables and can change nothing
 (`compact_api_reader_not_scoped`), or when the `migrator` login may not `SET ROLE` to it
 (`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
-the API's packed reads as that role, and compares a credited artist and a display title with the row tables. If one
+the API's packed reads as that role, including title confirmation. Readers can select the packed checkpoint
+while the build artifact stays private. The proof also compares a credited artist and a display title with the row tables. If one
 fails, activation reports `psql_failed` and commits neither.
 
 Before writing a new packed copy, `compact-build` checks the current database size against the 50 GiB limit,
 allowing the packed relation budget once for the copy and once for temporary files (`insufficient_disk_headroom`).
 Finish the ordinary link backfill before building. Activation requires the replay job’s full link set
 (`compact_link_backfill_required`). Backfilling links or publishing or clearing edition titles after a build can
-change the copied rows at the same checkpoint. On `compact_build_artifact_mismatch`, confirm the copy is inactive,
+change the copied rows at the same sequence. A title recheck can also change confirmation without advancing replay.
+Both layouts must match the build’s sequence, schema sequence, snapshot digest, title confirmation and revision.
+On `compact_build_artifact_mismatch`, confirm the copy is inactive,
 drop the inactive `mb_pruned` schema and build again. After `titles-clear`, a fresh build verifies the row mirror
 has no titles before upgrading the format 2 store for untitled replay. If that check fails, finish the clear first.
 

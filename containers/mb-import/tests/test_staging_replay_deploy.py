@@ -1519,6 +1519,7 @@ class MirrorPostgresTest(unittest.TestCase):
         self.assertEqual(self.readable(), {"replay"})
 
     def test_postgres_compact_activation_needs_the_named_api_login_to_read_it(self):
+        self.add_writer_columns()
         replay, api, other, group, migrator = (self.role[k] for k in ("replay", "api", "other", "readers", "worker"))
         database = f"ts-nntunev2-reader{os.getpid()}-db"
         rows = [f"public.mb_{name}" for name in deploy.TABLES]
@@ -1602,6 +1603,9 @@ class MirrorPostgresTest(unittest.TestCase):
         refused("compact_api_reader_not_scoped", deploy.check_api_reader, api)
         self.sql(f"REVOKE UPDATE ON public.mb_url FROM {api}")
         deploy.check_api_reader(coordinator, api)
+        self.sql(f"UPDATE {deploy.COMPACT_STATE} SET revision = revision + 1")
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql(f"UPDATE {deploy.COMPACT_STATE} SET revision = revision - 1")
         for kind in (1, 2):  # Artist names, then release titles.
             with self.subTest(trigrams=kind):
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = kind + 10 WHERE kind = {kind}")
@@ -1693,12 +1697,15 @@ class MirrorPostgresTest(unittest.TestCase):
                 if replaying is not None:
                     replaying.result()
                 self.assertEqual(shown("public"), f"{recording}|{name}\n{name}")
+                if packet:  # Restore the build checkpoint before the next independent switch.
+                    self.sql(f"""UPDATE {deploy.CHECKPOINT} SET sequence = sequence - 1;
+                        UPDATE {deploy.COMPACT_STATE} SET sequence = sequence - 1""")
         with self.subTest("a load while a switch compares the layouts"), ThreadPoolExecutor() as pool:
             with held("mb_pruned.mb_title_trigrams", "ACCESS EXCLUSIVE"):
                 switching = pool.submit(deploy.activate_compact, coordinator, replay, api)
                 waits(switching, "relation = 'mb_pruned.mb_title_trigrams'::regclass")
                 loading = pool.submit(load, "Switch")
-                waits(loading, "locktype = 'advisory'")
+                waits(loading, "locktype = 'transactionid'")
             switching.result()
             loading.result()
             deploy.undo_compact(coordinator)

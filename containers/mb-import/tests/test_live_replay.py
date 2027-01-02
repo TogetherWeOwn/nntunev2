@@ -265,7 +265,7 @@ class ReplayTest(unittest.TestCase):
         elif titles == "absent":
             sql("UPDATE mb_track SET title=NULL")
 
-    def packed_mirror(self, *, links=True):
+    def packed_mirror(self, *, links=True, confirmed=True):
         self.postgres_mirror(legacy=True, dbname="nntune_mb_prune_rehearsal")
         root = TESTS.parents[2]
 
@@ -289,7 +289,7 @@ class ReplayTest(unittest.TestCase):
             sql(f"DROP OWNED BY {role}; DROP ROLE {role}")
 
 
-        sql(f"CREATE ROLE {self.reader} LOGIN; CREATE ROLE {writer} LOGIN")
+        sql(f"CREATE ROLE {self.reader} LOGIN PASSWORD 'synthetic-fixture-only'; CREATE ROLE {writer} LOGIN")
         for role in (self.reader, writer):
             self.addCleanup(drop_role, role)
         sql("GRANT SELECT ON " + ",".join("mb_" + name for name in deploy.TABLES) + " TO " + self.reader)
@@ -299,6 +299,8 @@ class ReplayTest(unittest.TestCase):
         def step(mode: str):
             receipt = deploy.compact_receipt(ref, *deploy.compact_status(self.env), self.env)
             deploy.compact(mode, ref, receipt, read, self.env, dict(self.env, PGUSER=writer), self.reader)
+        if not confirmed:  # Migration 0121 over an already published store.
+            sql(f"UPDATE {replay.STATE} SET titles_sequence=NULL, revision=0")
         step("compact-build")
         return step
 
@@ -310,6 +312,25 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(replay.publish(self.db, self.work, True)[0], x.sequence)
         self.assertEqual(sql(f"SET ROLE {self.reader}; SELECT count(*) FROM mb_pruned.mb_artist_urls("
                              "'11111111-1111-4111-8111-111111111111')"), "3")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_title_recheck_invalidates_build(self):
+        step = self.packed_mirror(confirmed=False)
+        self.assertEqual(deploy.title_state(), "published")
+        self.assertEqual(replay.backfill_titles(self.db, self.work), 1)
+        self.assertEqual(sql(f"SELECT titles_sequence=sequence,revision FROM {replay.STATE}"), "t|1")
+        self.assertEqual(sql(f"SELECT titles_sequence,revision FROM {deploy.COMPACT_STATE}"), "|0")
+        # The recheck alone, then both layouts agreeing on a new proof, then each packed field alone.
+        for row, packed in (("", ""), ("sequence,1", "sequence,1"),
+                            ("NULL,0", "sequence,0"), ("NULL,0", "NULL,1")):
+            with self.subTest(row=row, packed=packed):
+                if row:
+                    sql(f"""UPDATE {replay.STATE} SET (titles_sequence,revision)=({row});
+                        UPDATE {deploy.COMPACT_STATE} SET (titles_sequence,revision)=({packed})""")
+                with self.assertRaisesRegex(deploy.Refused, "compact_build_artifact_mismatch"):
+                    step("compact-activate")
+                self.assertFalse(deploy.compact_status(self.env)[0])
+                self.assertEqual(sql(f"SELECT has_schema_privilege('{self.reader}', 'mb_pruned', 'USAGE')"), "f")
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_compact_link_backfill_invalidates_build(self):
@@ -343,6 +364,16 @@ class ReplayTest(unittest.TestCase):
     def test_postgres_compact_clear_withdraws_active_titles(self):
         step = self.packed_mirror()
         step("compact-activate")
+        expected = sql(f"SELECT titles_sequence,revision FROM {replay.STATE}")
+        self.assertEqual(expected, f"{BASELINE}|2")
+        reader = dict(self.env, PGUSER=self.reader)
+        self.assertEqual(sql(f"""SELECT has_table_privilege('{deploy.COMPACT_STATE}', 'SELECT'),
+            has_table_privilege('{deploy.COMPACT_STATE}', 'UPDATE'),
+            has_table_privilege('{deploy.COMPACT_ARTIFACT}', 'SELECT')""", env=reader), "t|f|f")
+        self.assertEqual(sql("""SELECT s.sequence, (j ->> 'revision')::bigint
+            FROM mb_pruned.mb_cc0_refresh_state s, to_jsonb(s) j
+            WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text
+              AND j ->> 'revision' IS NOT NULL""", env=reader), expected)
         query = (f"SET ROLE {self.reader}; SELECT count(title) FROM mb_pruned.mb_tracks_for_release("
                  "'55555555-5555-4555-8555-555555555555')")
         self.assertEqual(sql(query), "1")

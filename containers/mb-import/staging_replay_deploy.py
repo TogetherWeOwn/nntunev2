@@ -164,6 +164,13 @@ COMPACT_MODES = ("compact-pause", "compact-build", "compact-status", *COMPACT_WR
 COMPACT_STATE = "mb_pruned.mb_cc0_refresh_state"
 COMPACT_MARKER = "mb_pruned.mb_cutover_active"
 COMPACT_ARTIFACT = "mb_pruned.mb_build_artifact"
+# A same-sequence title recheck can change either layout without changing SQLite publication state.
+COMPACT_MATCH = f"""SELECT a.sha FROM {COMPACT_ARTIFACT} a, {CHECKPOINT} r, {COMPACT_STATE} p
+    WHERE r.singleton AND p.singleton
+      AND to_jsonb(a)->'checkpoint' = jsonb_build_array(r.sequence,r.schema_sequence,r.snapshot_sha256,
+                                                       r.titles_sequence,r.revision)
+      AND to_jsonb(a)->'checkpoint' = jsonb_build_array(p.sequence,p.schema_sequence,p.snapshot_sha256,
+                                                       p.titles_sequence,p.revision)"""
 # This standalone command cannot import the replay job. Pin the sorted live_projection.LINKS set.
 COMPACT_LINKS_SHA = "028945c4fc74da6bbf8d214fa8195f6876196c5bbbfbe379f09700b5d55fd24d"
 COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
@@ -174,7 +181,7 @@ COMPACT_RELATION_CAP = 5_589_530_303
 # The API switches layout once the marker commits, so its own role must first find a known release through each packed
 # read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
 COMPACT_PROOF = """DO $proof$
-        DECLARE known record; credit record; titled record;
+        DECLARE known record; credit record; titled record; confirmed boolean;
         BEGIN
             SELECT * INTO known FROM (
                 SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
@@ -188,7 +195,13 @@ COMPACT_PROOF = """DO $proof$
                   AND NOT EXISTS (SELECT FROM mb_pruned.delta_artist d WHERE d.mbid=a.mbid)
                 LIMIT 100) plain
             ORDER BY least(length(title), length(name)) DESC LIMIT 1;
+            SELECT titles_sequence IS NOT DISTINCT FROM sequence INTO STRICT confirmed
+            FROM public.mb_cc0_refresh_state WHERE singleton;
             EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
+            PERFORM s.sequence, (j ->> 'revision')::bigint
+            FROM mb_pruned.mb_cc0_refresh_state s, to_jsonb(s) j
+            WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text AND j ->> 'revision' IS NOT NULL;
+            IF FOUND <> confirmed THEN RAISE EXCEPTION 'the API reader cannot confirm packed titles'; END IF;
             -- Either table may be empty. The login then has to find no row, which still takes the right to look.
             SELECT * INTO credit FROM public.mb_recording_credit c WHERE NOT EXISTS (
                 SELECT FROM mb_pruned.delta_recording_credit d
@@ -1170,7 +1183,15 @@ def activate_compact(migrator: dict[str, str], role: str, api_reader: str):
     delta = ",".join(f"mb_pruned.delta_{name}" for name in TABLES)
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='20s';
         SET LOCAL search_path=pg_catalog;
+        -- Match chunk_layout.py's lock order and keep the verified checkpoints stable through marker commit.
+        SELECT FROM {CHECKPOINT} WHERE singleton FOR SHARE;
+        SELECT FROM {COMPACT_STATE} WHERE singleton FOR SHARE;
         {COMPACT_GRANT_LOCK}
+        DO $$ BEGIN
+            IF NOT EXISTS ({COMPACT_MATCH}) THEN
+                RAISE EXCEPTION 'packed checkpoint changed since build';
+            END IF;
+        END $$;
         SELECT set_config('nntune.compact_replay_role', :'runtime', true),
                set_config('nntune.compact_api_reader', :'api_reader', true);
         REVOKE ALL ON ALL TABLES IN SCHEMA mb_pruned FROM PUBLIC;
@@ -1191,7 +1212,7 @@ def activate_compact(migrator: dict[str, str], role: str, api_reader: str):
             LOOP
                 EXECUTE format('GRANT USAGE ON SCHEMA mb_pruned TO %I', reader);
                 EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO %I', reader);
-                EXECUTE format('REVOKE ALL ON {COMPACT_ARTIFACT}, {COMPACT_STATE} FROM %I', reader);
+                EXECUTE format('REVOKE ALL ON {COMPACT_ARTIFACT} FROM %I', reader);
             END LOOP;
         END
         $grants$;
@@ -1221,7 +1242,7 @@ def compact_digest(migrator: dict[str, str], digest: str, candidate: str | None,
 
 
 def compact_artifact(migrator: dict[str, str], digest: str):
-    require(sql(migrator, f"SELECT sha FROM {COMPACT_ARTIFACT};") == digest, "compact_build_artifact_mismatch")
+    require(sql(migrator, COMPACT_MATCH) == digest, "compact_build_artifact_mismatch")
     return sql(migrator, "SELECT to_regclass('mb_pruned.delta_recording') IS NOT NULL;") == "t"
 
 
