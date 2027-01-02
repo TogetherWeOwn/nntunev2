@@ -373,6 +373,25 @@ const twoDevices = async (first: Partial<Held> = {}, counts = true) => {
 };
 const offline = () => 'before' as const, online = () => undefined;
 
+it('does not revive a superseded description when saving the name also fails', async () => {
+	const { at, elsewhere, store, settled, reopen } = await twoDevices();
+	at.lose = offline;
+	store.saveDetails('a', { description: 'Mine' });
+	await settled();
+	elsewhere({ description: 'Theirs' });
+	let read = false;
+	at.lose = (method) => {
+		if (method === 'GET' && !read) { read = true; return; }
+		return 'before';
+	};
+	await reopen({ name: 'Run' });
+	expect(store.unsavedDetails('a')).toEqual({ name: 'Run' });
+	elsewhere({ description: 'First' });
+	at.lose = online;
+	await reopen({});
+	expect(at.sent).toEqual([{ name: 'Run' }]);
+});
+
 const unsent: [string, Partial<Held>, PlaylistDetails, Partial<Held>][] = [
 	['a description', {}, { description: 'Mine' }, { description: 'Theirs' }], ['a name', {}, { name: 'Mine' }, { name: 'Theirs' }],
 	['the removal of a photo', { photo: old }, { cover: null }, { photo: photos[1] }], ['another photo', { photo: old }, { cover: photos[0] }, { photo: photos[1] }],

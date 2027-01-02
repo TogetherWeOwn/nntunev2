@@ -579,6 +579,8 @@ function createMemberPlaylists() {
 	/** Reads what the server has right before `mine` are sent, and returns which of them must not be. Without that answer nothing is sent, because nothing could tell later whether to send it again. */
 	async function beforeSending(api: PlaylistClient, id: string, mine: readonly Draft[]) {
 		const held = await api.readPlaylist(id), skip = mine.filter((one) => overtaken(one, held));
+		// A failed write of the remaining fields must not restore a superseded draft.
+		if (skip.length) drafts = drafts.filter((one) => !skip.includes(one));
 		for (const one of mine) if (!skip.includes(one)) {
 			const from = mark(held, one.key);
 			// Without a count, no photo later can also mean that this one was saved and then removed.
