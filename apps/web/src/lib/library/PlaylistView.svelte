@@ -295,6 +295,7 @@
 			if (signal.aborted || !owner.ensureCurrent()) return;
 			if (!found) return void (status = { kind: 'missing' });
 			cache = cacheOf(owner);
+			resolved = new Map(cache);
 			read = found;
 			const list = found.playlist.entries;
 			await Promise.all([readAll(unplaced(list), editionsOf(list), signal), catalogueVisibility.playableOnly()]);
