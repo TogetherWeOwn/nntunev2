@@ -294,7 +294,7 @@ class ReplayTest(unittest.TestCase):
             self.addCleanup(drop_role, role)
         sql("GRANT SELECT ON " + ",".join("mb_" + name for name in deploy.TABLES) + " TO " + self.reader)
 
-        sql(f"GRANT SELECT ON mb_recording_credit, mb_recording_display_title TO {self.reader}")
+        sql(f"GRANT SELECT ON mb_recording_credit, mb_recording_display_title, mb_release_barcode TO {self.reader}")
 
         def step(mode: str):
             receipt = deploy.compact_receipt(ref, *deploy.compact_status(self.env), self.env)
@@ -395,8 +395,30 @@ class ReplayTest(unittest.TestCase):
             INSERT INTO mb_recording_display_title SELECT mbid, 'Old' FROM mb_recording""")
         packed = "55555555-5555-4555-8555-555555555555"
         sql(f"INSERT INTO mb_release_barcode VALUES ('{packed}', '{9:014}')")
-        for script in ("prune-mirror.sql", "compact-delta.sql"):
-            sql((TESTS.parent / script).read_text())
+        # Neither login is a superuser or owns the rows, and only the migrator may write barcodes.
+        migrator, runtime = (f"mb_{name}_{os.getpid()}" for name in ("migrator", "runtime"))
+        catalogue = ",".join(f"mb_{table}" for table in TABLES)
+        sql(f"""CREATE ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
+            CREATE ROLE {runtime} LOGIN PASSWORD 'synthetic-fixture-only';
+            GRANT CREATE ON DATABASE nntune_mb_prune_rehearsal TO {migrator};
+            GRANT SELECT ON {catalogue} TO {migrator};
+            GRANT SELECT, TRIGGER, UPDATE ON {replay.STATE} TO {migrator};
+            GRANT SELECT, INSERT, UPDATE ON mb_release_barcode TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON mb_recording_credit, mb_recording_display_title TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {catalogue} TO {runtime};
+            GRANT SELECT, UPDATE (writer, operation) ON public.nntune_placement_gate_v1 TO {runtime};
+            GRANT SELECT ON public.nntune_placement_claims_v1 TO {runtime};
+            GRANT SELECT, UPDATE ON {replay.STATE} TO {runtime};""")
+        self.addCleanup(lambda: sql(f"DROP OWNED BY {migrator}, {runtime} CASCADE; DROP ROLE {migrator}, {runtime}"))
+
+        def login(role):
+            return patch.dict(os.environ, PGUSER=role)
+
+        def build():
+            with login(migrator):
+                for script in ("prune-mirror.sql", "compact-delta.sql"):
+                    sql((TESTS.parent / script).read_text())
+        build()
         self.db.execute("VACUUM INTO ?", (str(self.work / "rows.sqlite"),))
         rows_store = connect(self.work / "rows.sqlite")
         self.addCleanup(rows_store.close)
@@ -513,8 +535,7 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(sorted(row.split("|") for row in titles_result.splitlines()),
                              [[gid, "New"] for gid in visible])
 
-        # After an undo the rows replay the same packets, and end with what was loaded here meanwhile.
-        sql("DROP TABLE mb_pruned.mb_cutover_active")
+        # Catch up the row recordings before exercising barcode hand-back.
         for step in packets:
             self.assertNotEqual(shown("public"), without_first)
             replay.stage_packet(rows_store, step, self.work)
@@ -525,6 +546,19 @@ class ReplayTest(unittest.TestCase):
         source.write_text(f"{packed}\t{1:014}\n{added}\t{2:014}\n")
         new_release = {"id": "39", "gid": added, "name": "Added", "artist_credit": "300", "release_group": "40"}
         barcodes = "SELECT string_agg(ltrim(barcode, '0'), ',' ORDER BY barcode) FROM mb_pruned.mb_release_barcode"
+        rows = barcodes.replace("mb_pruned", "public")
+        def load_barcodes():
+            return subprocess.run([sys.executable, "-I", "-B", str(TESTS.parent / "release_barcode_load.py"),
+                                   "load", str(source), "--pause", "0"], capture_output=True, timeout=30)
+
+        for right in (f"UPDATE ON {replay.STATE}", "INSERT ON mb_release_barcode", "UPDATE ON mb_release_barcode"):
+            with self.subTest(f"a load without {right}"):
+                sql(f"REVOKE {right} FROM {migrator}")
+                with login(migrator):
+                    self.assertNotEqual(load_barcodes().returncode, 0)
+                self.assertEqual((sql(rows), sql(barcodes)), ("9", "9"))
+                sql(f"GRANT {right} TO {migrator}")
+        barcode_packets: list[packet] = []
         for step, (edit, replayed, loaded) in enumerate((
             (change("release", "i", {}, new_release), "9", "1,2"),
             (change("release", "d", {"id": "39"}, {}), "1", "1"),
@@ -532,15 +566,47 @@ class ReplayTest(unittest.TestCase):
             (change("release", "d", {"id": "30"}, {}), "2", "2"),
         ), 1):
             before = replay.local_state(self.db)
-            replay.stage_packet(self.db, packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64,
-                                                (edit,)), self.work, True)
+            barcode_packets.append(packet(before[0][0] + 1, before[1] + timedelta(hours=1), f"{step}" * 64, (edit,)))
+            replay.stage_packet(self.db, barcode_packets[-1], self.work, True)
             replay.publish(self.db, self.work, True)
             self.assertEqual(sql(barcodes), replayed)
-            subprocess.run([sys.executable, "-I", "-B", str(TESTS.parent / "release_barcode_load.py"),
-                            "load", str(source), "--pause", "0"], check=True, timeout=30)
+            with login(migrator):
+                result = load_barcodes()
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertEqual(sql(barcodes), loaded)
+            # The size cap leaves room only for what the rows cannot hold, here the added release.
+            self.assertEqual(sql("SELECT count(barcode) FROM mb_pruned.delta_release_barcode"), str(loaded.count("2")))
         with self.assertRaises(subprocess.CalledProcessError):
-            sql(f"INSERT INTO mb_pruned.mb_release_barcode VALUES ('{packed}', '{3:014}')")
+            sql(f"UPDATE mb_pruned.delta_release_barcode SET barcode = '{3:014}' WHERE release_mbid = '{packed}'")
+
+        # After an undo the rows replay the same barcode_packets as a login that cannot write barcodes.
+        sql("DROP TABLE mb_pruned.mb_cutover_active")
+        self.assertEqual(sql(f"SELECT has_any_column_privilege('{runtime}', 'mb_release_barcode', 'INSERT')"), "f")
+        sql(f"""CREATE FUNCTION lose_commit() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
+            CREATE CONSTRAINT TRIGGER lose_commit AFTER UPDATE ON {replay.STATE} DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW WHEN (NEW.sequence = {barcode_packets[-1].sequence}) EXECUTE FUNCTION lose_commit();""")
+        for step in barcode_packets:
+            replay.stage_packet(rows_store, step, self.work)
+            if step is barcode_packets[-1]:
+                with login(runtime), self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+                    replay.publish(rows_store, self.work)
+                self.assertEqual((sql(rows), replay.mirror_state()[0]), ("1", step.sequence - 1))
+                sql("DROP FUNCTION lose_commit() CASCADE")
+            with login(runtime):
+                replay.publish(rows_store, self.work)
+        self.assertEqual(sql("TABLE mb_release_barcode"), f"{added}|{2:014}")
+        self.assertEqual(replay.mirror_state(), (barcode_packets[-1].sequence, barcode_packets[-1].digest))
+        sql("DROP SCHEMA mb_pruned CASCADE")
+        build()
+        self.assertEqual(sql(barcodes), "2")
+        for edit in (change("release", "d", {"id": "39"}, {}), change("release", "i", {}, new_release)):
+            before = replay.local_state(rows_store)
+            replay.stage_packet(rows_store, packet(before[0][0] + 1, before[1] + timedelta(hours=1), "8" * 64, (edit,)),
+                                self.work)
+            with login(runtime):
+                replay.publish(rows_store, self.work)
+            self.assertEqual(sql(rows), "")
 
         sql("ALTER TABLE mb_pruned.delta_track DROP COLUMN title")
         before = replay.local_state(self.db)

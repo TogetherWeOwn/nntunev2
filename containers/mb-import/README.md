@@ -1116,29 +1116,38 @@ python3 release_barcode_load.py load barcodes.tsv
 
 `extract` streams the `release` table out of the archive (or an extracted
 directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
-upserts it through `psql` in 20000-row chunks, one transaction each, skipping
+upserts it through `psql` in 500-row chunks, one transaction each, skipping
 releases the mirror lacks, so rerunning is safe. Credentials come from
-the `PG*` environment, as for the other loaders; run it as the table owner. A
-barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
-rerun both steps with a newer dump. Rollback is to stop running the loader and
-ship a forward migration dropping the table.
+the `PG*` environment, as for the other loaders; run it with write access to the barcode table. A barcode
+MusicBrainz later removes stays until the table is rebuilt. To refresh, rerun
+both steps with a newer dump. Rollback is to stop running the loader and ship a
+forward migration dropping the table.
 
-The compact layout has its own copy, `mb_pruned.mb_release_barcode`.
-`compact-delta.sql` takes a `SHARE` lock to block concurrent writes while it
-copies the public table. On PostgreSQL 18 the builder needs `SELECT` and one
-of `MAINTAIN`, `UPDATE`, `DELETE` or `TRUNCATE` on that table. Otherwise
-`compact-build` refuses with `compact_barcode_rights_missing`.
+The dormant compact layout shows the same barcodes in `mb_pruned.mb_release_barcode`.
+It keeps no copy, because one would not fit the size cap. The row table stays the
+base, and `mb_pruned.delta_release_barcode` holds only what that table cannot: the
+barcodes of releases that replay added while the layout was live, and a mark for
+each release it removed. `load` always writes the rows, and the overlay as well where
+there is one, so the overlay grows with replay and not with the size of a load. A
+packed release cannot be the target of a foreign key, so triggers refuse a barcode
+without its release and remove it with its release. Releases that replay adds or
+brings back have no barcode until the next `load`. After an undo, the rows take back
+the barcodes they lack when replay brings them to the compact layout's checkpoint,
+so keep `mb_pruned` until then. A `load` run before the rows catch up misses newer
+releases, so run it again afterwards.
 
-Run `load` with access to both layouts to keep both copies current. Before
-cutover or after undo, the public owner can still reload public alone when
-it lacks access to the packed copy. In that case rerun the load with access
-to both copies before activating the compact layout. While compact is live,
-a failure to write its copy rolls back the whole chunk, including public.
+Before cutover or after undo, a login without packed write access can reload the
+public table alone. While compact is live, a failure to write the overlay rolls
+back the whole chunk. A loader that can write both layouts needs `UPDATE` on the
+checkpoints it locks.
 
-A packed release cannot be the target of a foreign key, so triggers
-refuse a barcode without its release and remove it with its release. Releases
-that replay adds have no barcode until the next `load`; after an undo, run
-`load` again for those that arrived while the compact layout was live.
+The login that builds the compact layout owns that view and hands the barcodes
+back. Beside the rights in [0086](#credited-artists-0086), it needs `SELECT`,
+`INSERT` and `UPDATE` on `mb_release_barcode`. The build takes a
+`SHARE` lock on that table. Without them `compact-build` refuses
+with `compact_barcode_rights_missing`, before it changes anything.
+The row barcodes must outlive the other row tables, so `compact-retire` does not
+drop them. Their foreign key to `mb_release` refuses it until that key is dropped.
 
 ## Release disambiguations (0114)
 
@@ -1491,6 +1500,13 @@ has no titles before upgrading the format 2 store for untitled replay. If that c
 When both layouts still match the source checkpoint, `titles-clear` withdraws titles from the row table, packed
 pages and replay overlay in one transaction. This invalidates the active build. Keep replay paused, use
 `compact-undo` to return to the row layout, then rebuild before activating again.
+
+`compact-activate` compares every row of `mb_pruned.delta_release_barcode` with the row table. A barcode that is hidden,
+different or without a row refuses the switch with `compact_barcode_entry_missing` before the host changes, and the
+transaction that sets the marker asks again. The overlay is empty after a first `compact-build`, and after an earlier
+switch it may be large. A comparison that does not finish in 20 seconds refuses with `psql_failed`. A barcode load mends a
+hidden or different barcode. For one without a row, or an overlay too large to compare, drop `mb_pruned` and run
+`compact-build` again. After an undo, wait until the rows have caught up, or what only the packed copy holds is lost.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only

@@ -178,10 +178,16 @@ COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
 COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
 # 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
 COMPACT_RELATION_CAP = 5_589_530_303
+# The packed layout shows the row barcodes under its own overlay, so the two are equal exactly when each overlay entry
+# equals the row's barcode, or is NULL where there is no row. That holds only while both layouts are at one checkpoint:
+# after a switch, the overlay alone has the barcodes of new releases. An index probe for each entry, in key order.
+BARCODE_LOST = """SELECT FROM (SELECT * FROM mb_pruned.delta_release_barcode ORDER BY release_mbid) d
+                WHERE d.barcode IS DISTINCT FROM (
+                    SELECT b.barcode FROM public.mb_release_barcode b WHERE b.release_mbid = d.release_mbid)"""
 # The API switches layout once the marker commits, so its own role must first find a known release through each packed
 # read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
 COMPACT_PROOF = """DO $proof$
-        DECLARE known record; credit record; titled record; confirmed boolean;
+        DECLARE known record; printed record; credit record; titled record; confirmed boolean;
         BEGIN
             SELECT * INTO known FROM (
                 SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
@@ -197,12 +203,21 @@ COMPACT_PROOF = """DO $proof$
             ORDER BY least(length(title), length(name)) DESC LIMIT 1;
             SELECT titles_sequence IS NOT DISTINCT FROM sequence INTO STRICT confirmed
             FROM public.mb_cc0_refresh_state WHERE singleton;
+            IF EXISTS (""" + BARCODE_LOST + """)
+            THEN RAISE EXCEPTION 'the packed layout lacks a barcode'; END IF;
             EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
             PERFORM s.sequence, (j ->> 'revision')::bigint
             FROM mb_pruned.mb_cc0_refresh_state s, to_jsonb(s) j
             WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text AND j ->> 'revision' IS NOT NULL;
             IF FOUND <> confirmed THEN RAISE EXCEPTION 'the API reader cannot confirm packed titles'; END IF;
             -- Either table may be empty. The login then has to find no row, which still takes the right to look.
+            SELECT * INTO printed FROM public.mb_release_barcode LIMIT 1;
+            -- Policies may hide only some of the reader's rows from the view owner.
+            IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.mb_release_barcode'::regclass) THEN
+                IF EXISTS (SELECT release_mbid, barcode FROM public.mb_release_barcode
+                           EXCEPT SELECT release_mbid, barcode FROM mb_pruned.mb_release_barcode)
+                THEN RAISE EXCEPTION 'the packed layout lacks a reader-visible barcode'; END IF;
+            END IF;
             SELECT * INTO credit FROM public.mb_recording_credit c WHERE NOT EXISTS (
                 SELECT FROM mb_pruned.delta_recording_credit d
                 WHERE (d.recording_mbid, d.position) = (c.recording_mbid, c.position)) LIMIT 1;
@@ -215,6 +230,8 @@ COMPACT_PROOF = """DO $proof$
                 AND known.release IN (SELECT release_mbid FROM mb_pruned.mb_tracks_for_recording(known.recording))
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_isrc_recordings(ARRAY[known.isrc]))
                 AND known.isrc IN (SELECT mb_pruned.mb_recording_isrcs(known.recording))
+                AND printed.barcode IS NOT DISTINCT FROM (SELECT barcode FROM mb_pruned.mb_release_barcode
+                    WHERE release_mbid=printed.release_mbid)
                 AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
                 AND known.artist IN (SELECT mbid FROM mb_pruned.mb_artist_like('%' || known.name || '%'))
                 AND known.release IN (SELECT mb_pruned.mb_release_like('%' || known.title || '%'))) IS NOT TRUE
@@ -227,8 +244,10 @@ COMPACT_PROOF = """DO $proof$
         END
         $proof$;"""
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
-# compact-delta.sql puts this one trigger on a row table, and it goes with the packed copy. The mirror's schema leaves out
-# exactly it, so that mirror-plan works beside a packed copy and any other trigger still changes the digest.
+# compact-delta.sql puts these two triggers on a row table, and they go with the packed copy. The mirror's schema leaves
+# out exactly them, so that mirror-plan works beside a packed copy and any other trigger still changes the digest.
+BARCODES_RETURN = ("CREATE TRIGGER barcodes_return AFTER UPDATE ON public.mb_cc0_refresh_state "
+                   "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_barcodes_return()")
 RECORDINGS_RETURN = ("CREATE TRIGGER recordings_return AFTER UPDATE ON public.mb_cc0_refresh_state "
                      "FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_recordings_return()")
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
@@ -243,7 +262,7 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class c ON c.oid=x.indrelid WHERE {MB}
     UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
     FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
-      AND pg_catalog.pg_get_triggerdef(t.oid) <> '{RECORDINGS_RETURN}'
+      AND pg_catalog.pg_get_triggerdef(t.oid) NOT IN ('{BARCODES_RETURN}', '{RECORDINGS_RETURN}')
     UNION ALL SELECT concat_ws('|','view',c.relname,c.reloptions,pg_catalog.pg_get_viewdef(c.oid))
     FROM pg_catalog.pg_class c WHERE {MB} AND c.relkind='v' AND c.relname='mb_search_edition'
     ) lines), 'UTF8')), 'hex')"""
@@ -1313,6 +1332,9 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
                     AND has_table_privilege(barcodes, 'UPDATE, DELETE, TRUNCATE, MAINTAIN')
                 FROM to_regclass('public.mb_release_barcode') AS barcodes;""") == "t",
                     "compact_barcode_rights_missing")
+            # The same for the packed view of the barcodes.
+            require(sql(migrator, """SELECT bool_and(has_table_privilege('public.mb_release_barcode', privilege))
+                FROM unnest('{SELECT,INSERT,UPDATE}'::text[]) privilege;""") == "t", "compact_barcode_rights_missing")
             digest = compact_digest(migrator, digest, candidate, building=True)
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
@@ -1332,6 +1354,9 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
             check_credentials()
             role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
             api_reader = check_api_reader(migrator, api_reader)
+            # COMPACT_PROOF asks again under its lock, but by then the install has changed the host.
+            require(sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='20s';
+                SELECT EXISTS ({BARCODE_LOST}); ROLLBACK;""") == "f", "compact_barcode_entry_missing")
             # A failed install must leave readers on the old layout and both appliers paused.
             install(read, runtime, None, compact=True, start=False)
             activate_compact(migrator, role, api_reader)
