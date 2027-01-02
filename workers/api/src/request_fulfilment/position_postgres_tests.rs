@@ -12,7 +12,7 @@ use tokio_postgres::{types::Type, Client};
 
 use super::import::Decoded;
 use super::memory::{FakeIngest, MemorySource};
-use super::ready_check::{off_page, Track};
+use super::ready_check::{edition_gaps, mirror_read, off_page, Track, REQUEST_BATCH};
 use super::transitions::NOT_ON_SOURCE;
 use super::{
     enqueue_request, review, run_tick, AlbumMatch, EnqueueOutcome, FulfilmentDeps,
@@ -289,6 +289,70 @@ async fn gaps(
     gaps.into_iter()
         .map(|t| (t.disc, t.number, t.mbid.clone()))
         .collect()
+}
+
+#[tokio::test]
+async fn batched_ready_check_reads_only_the_requested_editions_and_every_position() {
+    let mut db = catalogue().await;
+    let chain = [ONE_DISC, TWO_DISCS, REPEAT, PRINTED, &id("a00"), &id("fff")];
+    let releases = mirror_read::read(&mut db, &chain).await.unwrap();
+    let mut playable = published(&[(ONE_DISC, 1, 1), (TWO_DISCS, 1, 1), (PRINTED, 1, 1)]);
+    playable.add(
+        id("c71"),
+        Audio {
+            release: Some(REPEAT.into()),
+            track_id: Some("first-disc".into()),
+            position: Some((1, 1)),
+        },
+    );
+    for mbid in &chain[..4] {
+        let baseline = listed(&db, mbid).await;
+        let release = &releases[*mbid];
+        assert_eq!(release.tracks, baseline);
+        let old = gaps(&db, mbid, &baseline, &playable).await;
+        let batched: Vec<_> = edition_gaps(release, mbid, &playable)
+            .into_iter()
+            .map(|t| (t.disc, t.number, t.mbid.clone()))
+            .collect();
+        assert_eq!(batched, old);
+    }
+    assert!(chain[4..].iter().all(|mbid| !releases.contains_key(*mbid)));
+
+    // A whole hour of distinct ready editions, all with the same two track slots.
+    // The sibling albums above remain visible, but none of their rows are read back.
+    db.batch_execute(&format!(
+        "CREATE TEMP TABLE mb_release (LIKE public.mb_release INCLUDING ALL);
+         CREATE TEMP TABLE mb_track (LIKE public.mb_track INCLUDING ALL);
+         INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid)
+           SELECT md5('ready-check-' || n)::uuid, '{ARTIST}', 'Audit', '{}'
+           FROM generate_series(1, 1915) n;
+         INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+           SELECT mbid, '{}', disc, 1 FROM mb_release CROSS JOIN generate_series(1, 2) disc;",
+        id("a00"),
+        id("c71"),
+    ))
+    .await
+    .unwrap();
+    let rows = db
+        .query("SELECT mbid::text FROM mb_release ORDER BY mbid", &[])
+        .await
+        .unwrap();
+    let ids: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    let mut batches = 0;
+    for batch in ids.chunks(REQUEST_BATCH) {
+        let wanted: Vec<_> = batch.iter().map(String::as_str).collect();
+        let releases = mirror_read::read(&mut db, &wanted).await.unwrap();
+        assert_eq!(releases.len(), wanted.len());
+        for id in wanted {
+            let release = &releases[id];
+            assert!(release.on_page);
+            let positions: Vec<_> = release.tracks.iter().map(|t| (t.disc, t.number)).collect();
+            assert_eq!(positions, [(1, 1), (2, 1)]);
+        }
+        batches += 1;
+    }
+    assert_eq!(ids.len(), 1_915);
+    assert_eq!(batches, 60);
 }
 
 #[tokio::test]

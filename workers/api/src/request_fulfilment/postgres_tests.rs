@@ -2428,6 +2428,79 @@ async fn a_release_follow_up_can_repair_a_playable_job_and_recheck_the_same_edit
     assert_eq!(store.get("old-release").await.unwrap(), Some(old));
 }
 
+#[tokio::test]
+async fn weekly_recheck_bounds_the_due_batch_and_keeps_a_busy_target_due() {
+    let own = connect().await;
+    own.batch_execute(
+        "CREATE TEMP TABLE fulfilment_jobs (LIKE public.fulfilment_jobs INCLUDING ALL)",
+    )
+    .await
+    .unwrap();
+    let ids = ["first", "second", "third", "fourth", "later"]
+        .map(|mbid| format!("follow-up.recording.{mbid}"));
+    for (i, id) in ids.iter().enumerate() {
+        let due = if i == 4 {
+            NOW + 7200
+        } else {
+            NOW - 10 + i as i64
+        };
+        let mut job = job(
+            id,
+            "recording",
+            id.rsplit('.').next().unwrap(),
+            Origin::AutoPopular,
+        );
+        job.state = State::Failed {
+            reason: "not_on_source".into(),
+        };
+        job.created_at = NOW - 86400;
+        job.due_at = due;
+        job.requeues = 3;
+        let doc = serde_json::to_string(&job).unwrap();
+        own.execute(
+            "INSERT INTO fulfilment_jobs (request_id, job, holds_slot) VALUES ($1, $2::text::jsonb, false)",
+            &[id, &doc],
+        )
+        .await
+        .unwrap();
+    }
+    let store = PgFulfilmentStore::new(own);
+    let mut other = connect().await;
+    let lock = other.transaction().await.unwrap();
+    lock.query_one(
+        "SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:recording:first'))",
+        &[],
+    )
+    .await
+    .unwrap();
+    let budget = super::fair_share::SourceBudget {
+        max_jobs_per_hour: 4,
+        max_concurrent: 1,
+    };
+
+    assert_eq!(store.recheck_follow_ups(budget, NOW).await, Ok(1));
+    assert_eq!(store.get(&ids[0]).await.unwrap().unwrap().version, 0);
+    let second = store.get(&ids[1]).await.unwrap().unwrap();
+    assert_eq!(
+        (second.state, second.version, second.requeues),
+        (State::Queued, 1, 3)
+    );
+    assert_eq!(store.get(&ids[2]).await.unwrap().unwrap().version, 0);
+    lock.commit().await.unwrap();
+
+    assert_eq!(store.recheck_follow_ups(budget, NOW).await, Ok(1));
+    assert_eq!(store.recheck_follow_ups(budget, NOW).await, Ok(0));
+    assert_eq!(store.recheck_follow_ups(budget, NOW + 3600).await, Ok(2));
+    for id in &ids[..4] {
+        let job = store.get(id).await.unwrap().unwrap();
+        assert_eq!(
+            (job.state, job.version, job.requeues),
+            (State::Queued, 1, 3)
+        );
+    }
+    assert_eq!(store.get(&ids[4]).await.unwrap().unwrap().version, 0);
+}
+
 /// What the member list says of a gap: nothing is known of it, or the stage of its follow-up.
 async fn stage(pg: &Client, kind: super::TargetKind, mbid: &str) -> Option<Option<String>> {
     let jobs = super::follow_up_jobs(pg, kind, &[mbid]).await.unwrap();
