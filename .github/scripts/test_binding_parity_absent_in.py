@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from binding_parity import ParityError, check, load_manifest
+from binding_parity import check
 
 OPS_MD = """# fixture ops
 

@@ -1,14 +1,11 @@
 import { writable } from 'svelte/store';
-import { browserStorage } from '../library/cache.js';
-import {
-	applySoundPreference, loadSoundPreference, saveSoundPreference, type SoundPreference
-} from './soundPreference.js';
+import type { GetStorage } from '../settings/storage.js';
+import { applySoundPreference, soundPreference, type SoundPreference } from './soundPreference.js';
 
 type SoundElement = EventTarget & Pick<HTMLMediaElement, 'volume' | 'muted'>;
 
-export function createNativeSound(
-	getStorage: () => Pick<Storage, 'getItem' | 'setItem'> | null = () => browserStorage('local')
-) {
+export function createNativeSound(getStorage?: GetStorage) {
+	const saved = soundPreference(getStorage);
 	let preference: SoundPreference | undefined;
 	let actual = { volume: 1, muted: false, restricted: false };
 	let active: { audio: SoundElement; owns: () => boolean } | undefined;
@@ -28,19 +25,7 @@ export function createNativeSound(
 		if (!target.owns()) return;
 		const volumeChanged = observed.volume !== actual.volume;
 		const muteChanged = observed.muted !== actual.muted;
-		const saveVolume = volumeChanged && !observed.restricted;
-		if (saveVolume || muteChanged) {
-			preference = {
-				volume: saveVolume ? observed.volume : preference.volume,
-				muted: muteChanged ? observed.muted : preference.muted
-			};
-			const storage = getStorage();
-			const saved = loadSoundPreference(storage, preference);
-			saveSoundPreference(storage, {
-				volume: saveVolume ? preference.volume : saved.volume,
-				muted: muteChanged ? preference.muted : saved.muted
-			});
-		}
+		preference = saved.update(actual, observed, preference);
 		observed.restricted ||= actual.restricted;
 		if (volumeChanged || muteChanged || observed.restricted !== actual.restricted) {
 			actual = observed;
@@ -54,7 +39,7 @@ export function createNativeSound(
 		connect(audio: SoundElement, matches: () => boolean, signal: AbortSignal): void {
 			const owns = () => !signal.aborted && matches();
 			if (!owns()) return;
-			preference ??= loadSoundPreference(getStorage());
+			preference ??= saved.load();
 			const observed = applySoundPreference(audio, preference);
 			if (!owns()) return;
 			observed.restricted ||= actual.restricted;

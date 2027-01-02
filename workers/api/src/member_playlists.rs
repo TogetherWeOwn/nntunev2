@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::{
-    handlers::StoreError,
+    handlers::{StoreError, SESSION_BINDING_PREFIX},
     postgres::{PgConnect, PgQuery},
 };
 
@@ -22,11 +22,14 @@ pub struct ImportRow {
 
 pub enum Command<'a> {
     List,
+    /// `daylist` is the slot a saved Daylist came from. A member has one playlist per slot, so saving
+    /// it again, after a reload or a lost answer, finds the first and changes nothing.
     Create {
         name: String,
         description: String,
         folder_id: Option<String>,
         tracks: Vec<String>,
+        daylist: Option<String>,
     },
     Read(&'a str),
     ReadPublic(&'a str),
@@ -41,12 +44,14 @@ pub enum Command<'a> {
         description: Option<String>,
         is_public: Option<bool>,
         folder_id: Option<Option<String>>,
+        session_id: &'a str,
     },
     Delete(&'a str),
     Duplicate(&'a str),
     AddTracks(&'a str, Vec<String>),
     RemoveTrack(&'a str, String),
-    Reorder(&'a str, Vec<String>),
+    /// The new order, and the hash of the order it changes. If another device has saved a different one since, nothing changes.
+    Reorder(&'a str, Vec<String>, Option<String>),
     SetCover(&'a str, Vec<u8>),
     ClearCover(&'a str),
     ReadCover(&'a str),
@@ -62,6 +67,7 @@ pub enum Outcome {
     NotFound,
     Conflict,
     Invalid(&'static str),
+    SignedOut,
 }
 
 pub fn is_cover(bytes: &[u8]) -> bool {
@@ -100,6 +106,8 @@ macro_rules! summary {
          'track_count', (SELECT count(*) FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), \
          'cover_url', CASE WHEN p.cover IS NULL THEN NULL \
            ELSE '/v1/playlist-covers/' || p.id || '/' || p.cover_version END, \
+         'cover_version', p.cover_version, \
+         'daylist', CASE WHEN starts_with(p.import_key, ' daylist:') THEN substr(p.import_key, 10) END, \
          'updated_at', p.updated_at)"
     };
 }
@@ -130,10 +138,15 @@ const SUMMARY: &str = concat!(
     summary!(),
     "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.id = $2"
 );
+const SAVED_DAYLIST: &str = concat!(
+    "SELECT ",
+    summary!(),
+    "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.import_key = $2"
+);
 const READ_PUBLIC: &str = concat!(
     "SELECT ((",
     summary!(),
-    " - 'folder_id') || ",
+    " - 'folder_id' - 'daylist' - 'cover_version') || ",
     track_list!(),
     ")::text FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.id = $1 AND p.is_public AND u.deleting_at IS NULL"
@@ -142,7 +155,7 @@ const SEARCH_PUBLIC: &str = concat!(
     "SELECT COALESCE(jsonb_agg(s.summary ORDER BY s.prefix DESC, s.updated_at DESC, s.id), '[]'::jsonb)::text \
      FROM (SELECT p.id, p.updated_at, starts_with(lower(p.name), $2) AS prefix, (",
     summary!(),
-    " - 'folder_id') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
+    " - 'folder_id' - 'daylist' - 'cover_version') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.is_public AND u.deleting_at IS NULL \
        AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE position(w IN lower(p.name)) = 0) \
      ORDER BY prefix DESC, p.updated_at DESC, p.id LIMIT $3) s"
@@ -153,6 +166,12 @@ const READ_COVER: &str = "SELECT p.cover FROM public.member_playlists p \
 
 const FENCE: &str =
     "SELECT 1 FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE";
+/// Only right after `FENCE`: a request can wait for that, and its sign-in can end meanwhile.
+const SIGNED_IN: &str =
+    "SELECT 1 FROM public.sessions WHERE id = $2 AND user_id = $1 AND NOT revoked";
+const EARLIER_SIGN_IN: &str =
+    "UPDATE public.sessions SET revoked = revoked OR $5 OR expires_at <= $4 \
+    WHERE user_id = $1 AND sha256(sha256($2 || convert_to(id, 'UTF8'))) = $3 RETURNING revoked";
 const OWNS_FOLDER: &str =
     "SELECT EXISTS (SELECT 1 FROM public.member_playlist_folders WHERE id = $2 AND user_id = $1)";
 const COUNT_PLAYLISTS: &str = "SELECT count(*) FROM public.member_playlists WHERE user_id = $1";
@@ -163,7 +182,7 @@ const COUNT_TRACKS: &str =
 const COUNT_MEMBER_TRACKS: &str = "SELECT count(*) FROM public.member_playlist_tracks t \
     JOIN public.member_playlists p ON p.id = t.playlist_id WHERE p.user_id = $1";
 const INSERT_PLAYLIST: &str = "INSERT INTO public.member_playlists \
-    (id, user_id, folder_id, name, description, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)";
+    (id, user_id, folder_id, name, description, created_at, updated_at, import_key) VALUES ($1, $2, $3, $4, $5, $6, $6, $7)";
 const TOUCH: &str =
     "UPDATE public.member_playlists SET updated_at = $3 WHERE user_id = $1 AND id = $2";
 const PATCH: &str = "UPDATE public.member_playlists SET name = COALESCE($3, name), \
@@ -193,7 +212,9 @@ const IS_PERMUTATION: &str = "SELECT (SELECT count(*) FROM unnest($2::text[])) \
     AND (SELECT count(*) FROM unnest($2::text[])) \
       = (SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1) \
     AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS m WHERE NOT EXISTS \
-      (SELECT 1 FROM public.member_playlist_tracks t WHERE t.playlist_id = $1 AND t.track_mbid = m))";
+      (SELECT 1 FROM public.member_playlist_tracks t WHERE t.playlist_id = $1 AND t.track_mbid = m)) \
+    AND ($3::text IS NULL OR $3 = (SELECT encode(sha256(convert_to(string_agg(track_mbid, ',' ORDER BY position), 'UTF8')), 'hex') \
+      FROM public.member_playlist_tracks WHERE playlist_id = $1))";
 const REORDER: &str = "UPDATE public.member_playlist_tracks t SET position = r.ord - 1 \
     FROM unnest($2::text[]) WITH ORDINALITY AS r(mbid, ord) \
     WHERE t.playlist_id = $1 AND t.track_mbid = r.mbid";
@@ -300,6 +321,7 @@ async fn insert_playlist(
     folder: Option<&str>,
     name: &str,
     description: &str,
+    import_key: Option<&str>,
     now: i64,
 ) -> Result<String, StoreError> {
     let id = crate::library::new_public_id().map_err(|_| StoreError)?;
@@ -310,6 +332,7 @@ async fn insert_playlist(
         text(&name),
         text(&description),
         (&now, Type::INT8),
+        (&import_key, Type::TEXT),
     ];
     db.execute_typed(INSERT_PLAYLIST, &args)
         .await
@@ -374,6 +397,37 @@ pub async fn execute(
     Ok(outcome)
 }
 
+/// What became of the sign-in with this mark: `None` if it was never this member's, else whether it has ended. `end` ends it.
+/// A change of who can open a playlist takes the same lock and then looks at its sign-in again, so once this says that one has ended,
+/// all it could change is in what the member reads next.
+pub async fn earlier_sign_in(
+    db: &mut impl PgConnect,
+    user: &str,
+    mark: &[u8],
+    now: u64,
+    end: bool,
+) -> Result<Option<bool>, StoreError> {
+    let now = i64::try_from(now).map_err(|_| StoreError)?;
+    let tx = db.read_committed().await.map_err(|_| StoreError)?;
+    let account = tx.query_typed_opt(FENCE, &[text(&user)]).await;
+    if account.map_err(|_| StoreError)?.is_none() {
+        return Ok(None);
+    }
+    let args = [
+        text(&user),
+        (&SESSION_BINDING_PREFIX, Type::BYTEA),
+        (&mark, Type::BYTEA),
+        (&now, Type::INT8),
+        (&end, Type::BOOL),
+    ];
+    let row = tx.query_typed_opt(EARLIER_SIGN_IN, &args).await;
+    let ended = (row.map_err(|_| StoreError)?)
+        .map(|row| row.try_get(0).map_err(|_| StoreError))
+        .transpose()?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(ended)
+}
+
 async fn write(
     tx: &impl PgQuery,
     user: &str,
@@ -386,14 +440,23 @@ async fn write(
             description,
             folder_id,
             tracks,
+            daylist,
         } => {
+            // An import's key has no white space around it, so no import can have this one.
+            let key = daylist.map(|slot| format!(" daylist:{slot}"));
+            if let Some(key) = &key {
+                let saved = document(tx, SAVED_DAYLIST, &[text(&user), text(key)]).await?;
+                if let Some(saved) = saved {
+                    return Ok(Outcome::Done(saved));
+                }
+            }
             if let Some(folder) = &folder_id {
                 if !folder_is_theirs(tx, user, folder).await? {
                     return Ok(Outcome::Invalid("unknown folder"));
                 }
             }
-            let id =
-                insert_playlist(tx, user, folder_id.as_deref(), &name, &description, now).await?;
+            let (folder, key) = (folder_id.as_deref(), key.as_deref());
+            let id = insert_playlist(tx, user, folder, &name, &description, key, now).await?;
             if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
                 return Ok(Outcome::Invalid("too many playlists"));
             }
@@ -408,7 +471,15 @@ async fn write(
             description,
             is_public,
             folder_id,
+            session_id,
         } => {
+            if is_public.is_some() {
+                let sign_in = [text(&user), text(&session_id)];
+                let live = tx.query_typed_opt(SIGNED_IN, &sign_in).await;
+                if live.map_err(|_| StoreError)?.is_none() {
+                    return Ok(Outcome::SignedOut);
+                }
+            }
             if let Some(Some(folder)) = &folder_id {
                 if !folder_is_theirs(tx, user, folder).await? {
                     return Ok(Outcome::Invalid("unknown folder"));
@@ -472,11 +543,11 @@ async fn write(
             }
             Outcome::Done(Value::Null)
         }
-        Command::Reorder(id, tracks) => {
+        Command::Reorder(id, tracks, from) => {
             if !touch(tx, user, id, now).await? {
                 return Ok(Outcome::NotFound);
             }
-            let args = [text(&id), (&tracks, Type::TEXT_ARRAY)];
+            let args = [text(&id), (&tracks, Type::TEXT_ARRAY), (&from, Type::TEXT)];
             let valid = tx.query_typed_one(IS_PERMUTATION, &args).await;
             if !valid
                 .map_err(|_| StoreError)?
@@ -485,7 +556,7 @@ async fn write(
             {
                 return Ok(Outcome::Conflict);
             }
-            tx.execute_typed(REORDER, &args)
+            tx.execute_typed(REORDER, &args[..2])
                 .await
                 .map_err(|_| StoreError)?;
             Outcome::Done(Value::Null)
@@ -578,3 +649,12 @@ async fn write(
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[path = "member_playlists_postgres_tests.rs"]
 mod postgres_tests;
+
+/// Disc and track number on a release. A row keeps one only when its release lists its
+/// recording more than once: there the edition alone does not say which audio was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub medium_no: i16,
+    pub track_no: i16,
+}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import IconSvg from './IconSvg.svelte';
 	import { ICON_PATHS, type IconName } from './icons.js';
 
 	interface Props {
@@ -7,22 +8,7 @@
 		size?: number | string;
 	}
 
-	let { name, label, size = 24 }: Props = $props();
+	let { name, label, size }: Props = $props();
 </script>
 
-<svg
-	viewBox="0 0 24 24"
-	width={size}
-	height={size}
-	fill="none"
-	stroke="currentColor"
-	stroke-width="2"
-	stroke-linecap="round"
-	stroke-linejoin="round"
-	focusable="false"
-	role={label ? 'img' : undefined}
-	aria-label={label}
-	aria-hidden={label ? undefined : 'true'}
->
-	{@html ICON_PATHS[name]}
-</svg>
+<IconSvg path={ICON_PATHS[name]} {label} {size} />

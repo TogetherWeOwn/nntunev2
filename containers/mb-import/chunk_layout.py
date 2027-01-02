@@ -1,7 +1,7 @@
 """The end of a staged chunk of credits or display titles, for the layouts the mirror has."""
 
 
-def for_layout(table, packed, rows):
+def for_layout(table: str, packed: str, rows: str):
     """While both layouts are at one checkpoint the rows go first, live or not, because replay hands them the overlay
     only when it brings them there. Behind it they wait for that, and get no write while it is live. The checkpoint
     locks keep replay and other loads out, in the order replay takes them. COMPACT_GRANT_LOCK (staging_replay_deploy.py)

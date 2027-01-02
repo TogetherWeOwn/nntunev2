@@ -16,8 +16,11 @@ function declarations(manifest: Record<string, unknown>): Record<string, string>
 function inventoryDrift(manifest: Record<string, unknown>, lock: string): string[] {
 	const declared = declarations(manifest);
 	const packages = attributionInventory.entries.flatMap((entry) => entry.package ? [entry.package] : []);
-	const classified = [...WEB_TOOL_PACKAGES, ...packages.map((pkg) => pkg.name)].sort();
+	const classified = [...WEB_TOOL_PACKAGES, 'linkedom', ...packages.map((pkg) => pkg.name)].sort();
 	const errors: string[] = [];
+	for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+		if (Object.hasOwn(manifest[key] ?? {}, 'linkedom')) errors.push('linkedom must be test-only');
+	}
 	if (JSON.stringify(Object.keys(declared).sort()) !== JSON.stringify(classified)) errors.push('classification drift');
 	const importer = lock.split('\npackages:')[0];
 	const locked = new Map([...importer.matchAll(/^      '?([^'\n]+?)'?:\n        specifier: ([^\n]+)\n        version: ([^\n(]+)/gm)]
@@ -82,6 +85,8 @@ describe('attribution inventory v1', () => {
 
 	it('pins direct package classification, declarations and locked runtime versions', () => {
 		expect(inventoryDrift(packageJson, lockfile)).toEqual([]);
+		expect(inventoryDrift({ ...packageJson, dependencies: { linkedom: '*' } }, lockfile))
+			.toContain('linkedom must be test-only');
 		const changed = JSON.parse(JSON.stringify(packageJson));
 		changed.dependencies = { 'new-runtime': '^1.0.0' };
 		expect(inventoryDrift(changed, lockfile)).toContain('classification drift');

@@ -111,17 +111,17 @@ describe('SeekController deadline', () => {
 				return undefined;
 			}
 		});
-		const signals: AbortSignal[] = [];
-		const fetchFn: SeekFetch = async (_url, { signal }) => {
-			signals.push(signal);
+		const requests: Parameters<SeekFetch>[1][] = [];
+		const fetchFn: SeekFetch = async (_url, init) => {
+			requests.push(init);
 			return new Response(stream, {
 				status: 206,
-				headers: { 'content-range': 'bytes 0-99/1000' }
+				headers: { 'content-range': 'bytes 200-299/1000' }
 			});
 		};
 		const controller = withDeadline(URL, fetchFn, SHORT_DEADLINE_MS);
 
-		const pending = controller.seek(0, 99);
+		const pending = controller.seek(200, 299);
 		void pending.catch(() => {});
 		let error: unknown;
 		try {
@@ -135,8 +135,9 @@ describe('SeekController deadline', () => {
 		expect(error).toBeInstanceOf(DOMException);
 		expect((error as DOMException).name).toBe('TimeoutError');
 		expect((error as Error).message).not.toMatch(/HTTP/);
-		expect(signals).toHaveLength(1);
-		expect(signals[0].aborted).toBe(true);
+		expect(requests).toMatchObject([
+			{ headers: { range: 'bytes=200-299' }, signal: { aborted: true } }
+		]);
 		await vi.waitFor(() => expect(cancels).toBeGreaterThanOrEqual(1), {
 			timeout: GUARD_MS,
 			interval: 10

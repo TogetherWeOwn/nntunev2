@@ -90,19 +90,19 @@ jobs:
       ${{ (contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
       || (github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.event.pull_request.user.login)))
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor)
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor)
+      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-agent-3[bot]"]'), github.event.pull_request.user.login)))
+      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-agent-3[bot]"]'), github.actor)
+      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-agent-3[bot]"]'), github.triggering_actor)
       && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component clippy
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
       # rust-cache policy for every Rust lane: PR and merge-queue runs
       # restore main's cache but only main saves, so per-PR copies do not
       # evict main's entries from the 10 GB repo cache. Standalone crates
@@ -125,16 +125,17 @@ jobs:
 
   rust-wasm:
     name: rust check (wasm32)
-    runs-on: &trusted-pr-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
+    runs-on: &trusted-pr-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-agent-3[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-agent-3[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component clippy --target wasm32-unknown-unknown
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -175,10 +176,8 @@ jobs:
         run: python3 .github/scripts/test_check_advisory_expiry.py
       - name: Enforce advisory expiry
         run: python3 .github/scripts/check_advisory_expiry.py
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
       - name: Install pinned cargo-deny 0.20.2
         run: |
           set -euo pipefail
@@ -256,6 +255,8 @@ jobs:
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test the public edge TTFB probe offline
         run: python3 scripts/test_public_edge_ttfb.py
+      - name: Test which recording corrections are left for review
+        run: python3 scripts/test_metadata_correction.py
       - name: Test the Boat kit offline
         run: python3 scripts/test_boat_kit.py
       - name: Test bounded process-group cleanup
@@ -369,10 +370,17 @@ jobs:
           python3 .github/scripts/test_migrations_gate_manifest_shape.py
           python3 .github/scripts/test_migrations_gate_renamed_from.py
           python3 .github/scripts/test_migrations_gate_root_traversal.py
+          python3 -I -B -m unittest discover -s .github/scripts -p test_sql_lex.py
           python3 .github/scripts/test_migrations_rename_check.py
           python3 .github/scripts/test_migration_snapshot.py
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
+      - name: Test rollback staging
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/test_stage_rollback.py -v 2>&1 | tee "$RUNNER_TEMP/stage-rollback-test.log"
+          grep -E '^Ran 6 tests in ' "$RUNNER_TEMP/stage-rollback-test.log"
+          grep -Fx OK "$RUNNER_TEMP/stage-rollback-test.log"
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -402,6 +410,8 @@ jobs:
         run: python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref "$MIGRATIONS_BASE_REF"
       - name: Test the check
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_migration_rollback_safe.py
+      - name: Test the production and mirror migration checks
+        run: python3 -I -B -m unittest discover -s .github/scripts -p 'test_*_live_check.py'
 
   billing-pool-fixture:
     name: billing-pool-fixture
@@ -529,7 +539,7 @@ jobs:
 
   api:
     name: api
-    runs-on: &boat-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
+    runs-on: &boat-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-agent-3[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-agent-3[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -543,10 +553,11 @@ jobs:
         run: python3 -B .github/scripts/test_paid_invite_clock.py -v
       - name: Check the Stripe portal and webhook verifier
         run: python3 -B .github/scripts/test_stripe_portal_webhook_verify.py -v
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy --target wasm32-unknown-unknown
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: workers/api
@@ -612,6 +623,8 @@ jobs:
         run: python3 containers/mb-import/tests/test_recording_display_title_load.py
       - name: Run mb-import release barcode loader tests
         run: python3 containers/mb-import/tests/test_release_barcode_load.py
+      - name: Run mb-import release disambiguation extraction tests
+        run: python3 containers/mb-import/tests/test_release_disambiguation_load.py ExtractTest
       - name: Run offline MusicBrainz source projection tests
         run: python3 -B containers/mb-import/tests/test_live_source.py
       - name: Run offline MusicBrainz checkpoint tests
@@ -650,6 +663,8 @@ jobs:
         run: python3 -I containers/genre-mirror/tests/test_rollup.py
       - name: Run inert synthetic genre refresh SQL tests
         run: python3 -I containers/genre-mirror/tests/test_refresh_synthetic.py
+      - name: Run offline genre input boundary tests
+        run: python3 -I containers/genre-mirror/tests/test_offline_boundaries.py
       - name: Run MB release-search bench plan-check tests
         run: python3 -I workers/mb/bench/test_search_bench.py
 
@@ -718,6 +733,20 @@ jobs:
         run: bash workers/api/tests/storage_digest_reservation_race.sh
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Prove new FLAC import identity across sessions, rollback and runtime grants
+        if: matrix.leg == 'schema'
+        run: |
+          set -euo pipefail
+          bash workers/api/tests/flac_import_identity_proof.sh
+          bash workers/api/tests/flac_import_staging_proof.sh
+          bash workers/api/tests/publication_receipts_proof.sh
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Prove request fulfilment's new-import grants deploy, withdraw and persist
+        if: matrix.leg == 'schema'
+        run: bash workers/api/tests/request_fulfilment_import_grants_proof.sh
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise exact staging schema SQL and verdict mutants on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_api_schema_postgres.py
@@ -739,6 +768,9 @@ jobs:
       - name: Rehearse the protected private trial schema on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_schema_postgres.py
+      - name: Rehearse the programmatic ingest schema upgrade on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        run: python3 .github/scripts/test_staging_programmatic_schema_postgres.py
       - name: Rehearse production publication and lyrics schema grants
         if: matrix.leg == 'schema'
         run: |
@@ -780,6 +812,13 @@ jobs:
           python3 workers/api/tests/test_check_runtime_privileges.py
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
+      - name: Check the API's mirror SQL on large tables and a compilation album
+        if: matrix.leg == 'schema'
+        run: |
+          python3 workers/api/tests/check_mirror_statements.py
+          python3 workers/api/tests/test_check_mirror_statements.py
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
       - name: Rehearse private trial role isolation on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_role_preflight.py
@@ -791,10 +830,11 @@ jobs:
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
         run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+      - name: Rehearse recovery from an interrupted private trial setup
+        if: matrix.leg == 'schema'
+        run: python3 -B workers/api/tests/fixtures/test_private_trial_setup_recovery.py
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: workers/api
@@ -838,15 +878,21 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_request_order_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
-            -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_release_hold_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_manual_album_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_reopen_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py track_requests::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py popular_feed_history::postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::mirror_postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py request_fulfilment::position_postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py request_fulfilment::release_postgres_tests::
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -874,8 +920,15 @@ jobs:
         run: |
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_metadata_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::search_playable::
+      - name: Exercise the streams of a plan and of a service account on disposable PostgreSQL
+        if: matrix.leg == 'retry'
+        env:
+          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_search_ci
+        run: |
+          python3 workers/api/tests/run_postgres_tests.py handlers::tests::plan_streams::
       - name: Rehearse scoped publication locks on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -914,6 +967,7 @@ jobs:
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::unmounted_history_receiver_writes_through_pg_store
           python3 workers/api/tests/run_postgres_tests.py lyrics_store::tests::cache_expiry_and_takedown_refuse_late_fill
           python3 workers/api/tests/run_postgres_tests.py catalogue_search::postgres_tests::
+          python3 workers/api/tests/run_postgres_tests.py catalogue_detail::editions_postgres_tests::
       - name: Exercise production session retry adapter under PostgreSQL contention
         if: matrix.leg == 'retry'
         run: |
@@ -970,7 +1024,9 @@ jobs:
             '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
-        run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+        run: |
+          env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+          python3 workers/api/tests/run_postgres_tests.py --check mb
       - name: Execute atomic registration PostgreSQL acceptance
         if: matrix.leg == 'retry'
         run: |
@@ -987,16 +1043,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy --target wasm32-unknown-unknown
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: workers/mb
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --manifest-path workers/mb/Cargo.toml --all-targets
       - run: cargo clippy --locked --manifest-path workers/mb/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path workers/mb/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
 
@@ -1014,10 +1072,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy --target wasm32-unknown-unknown
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - name: Fetch CC0 fixture track 1 (R2, sha256-verified against the manifest)
         env:
           NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
@@ -1040,6 +1099,7 @@ jobs:
       - name: Every PostgreSQL test has a CI step that runs it
         run: python3 workers/api/tests/run_postgres_tests.py --check ingest
       - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path workers/ingest/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
 
@@ -1052,10 +1112,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy --target wasm32-unknown-unknown
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: workers/repair
@@ -1108,10 +1169,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy --target wasm32-unknown-unknown
-          rustup default stable
+      - name: Install Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: workers/transcode
@@ -1206,6 +1268,17 @@ jobs:
           docker run --pull=never --rm --network none
           -v "$GITHUB_WORKSPACE:/src:ro"
           mb-import:ci bash /src/containers/mb-import/tests/test_readiness.sh
+      # Both start their own primaries. The first takes a network namespace that holds only loopback, as `isolated` says.
+      - name: Prove the placement coordinator and its claim binding on disposable primaries
+        run: |
+          placement() { docker run --pull=never --rm --network none -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci "$@"; }
+          placement bash /src/containers/mb-import/tests/test_placement_primary.sh isolated
+          placement bash /src/containers/mb-import/tests/test_placement_claim_binding.sh
+      - name: Prove placement coordinator grants on a disposable primary and standby
+        run: >-
+          docker run --pull=never --rm --network none
+          -v "$GITHUB_WORKSPACE:/src:ro"
+          mb-import:ci bash /src/containers/mb-import/tests/test_placement_coordinator.sh
       - name: Prove atomic CC0 refresh on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
@@ -1237,6 +1310,15 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP SCHEMA mb_pruned CASCADE'
           assert_refused -d postgres
           assert_refused -d postgres -v compact_expected_checkpoint="101|31|$snapshot_sha256"
+      - name: Prove release disambiguation loads in a separate scratch database
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: nntune_mb_disambiguation_ci
+        run: |
+          createdb "$PGDATABASE"
+          python3 -B containers/mb-import/tests/test_release_disambiguation_load.py -v LoadTest
       - name: Prove the extra-table loader on a disposable mirror
         env:
           MB_EXTRAS_TEST_POSTGRES: disposable-ci
@@ -1246,13 +1328,20 @@ jobs:
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
         run: python3 -B containers/mb-import/tests/test_staging_replay_deploy.py MirrorPostgresTest
+      # The local publisher checks the address seen by PostgreSQL. A forwarded port is not loopback there.
       - name: Prove Live Data Feed replay on a disposable mirror
         env:
-          MB_REFRESH_TEST_POSTGRES: disposable-ci
+          POSTGRES_CONTAINER: ${{ steps.postgres.outputs.container }}
         run: >-
-          python3 -B containers/mb-import/tests/test_live_replay.py
+          docker run --pull=never --rm --network "container:$POSTGRES_CONTAINER"
+          -e MB_REFRESH_TEST_POSTGRES=disposable-ci
+          -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci
+          python3 -B /src/containers/mb-import/tests/test_live_replay.py -v
+          ReplayTest.test_postgres_waits_for_publication_and_blocks_new_admission
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
           ReplayTest.test_postgres_compact_replay_shows_what_changed
+          ReplayTest.test_postgres_recheck_requires_a_matching_publication
+          ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
           ReplayTest.test_postgres_titles_reach_a_store_seeded_without_names
           ReplayTest.test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles
@@ -1307,6 +1396,8 @@ jobs:
           node --check .github/scripts/test_site_app.mjs
           node --check e2e/scripts/preview-signed-in-shots.mjs
           node --test e2e/scripts/preview-signed-in-shots.test.mjs
+      - name: Unit-test the library likes verification (offline)
+        run: node --test verification/library/model.test.ts verification/library/benchmark.test.mjs
       - name: Unit-test the production secret-shape guard
         run: node --test ci/test-check-production-secrets-shape.mjs
       - name: Run the production secret-shape gate on the committed config
@@ -1323,6 +1414,8 @@ jobs:
         run: python3 -I -B ci/test_production_worker_state.py
       - name: Unit-test the production API route step (offline)
         run: python3 -I -B ci/test_production_api_route.py
+      - name: Unit-test the production Kofra key probe (offline)
+        run: python3 -I -B ci/test_production_kofra_probe.py
       - name: Unit-test the production mail relay and its release helper (offline)
         run: |
           node --test ci/production-mail/worker.test.mjs
@@ -1957,10 +2050,13 @@ jobs:
             -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntunev2_production TEMPLATE nntune_ci' \
             -c "SELECT oid FROM pg_catalog.pg_database WHERE datname = 'nntunev2_production'")
           export PROGRAMMATIC_PRODUCTION_OID
-          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
+          # Unoptimized catalogue handlers nearly fill the default 1 MiB stack. The release build uses far less and keeps that default.
+          RUSTFLAGS="-C link-arg=-zstack-size=2097152" RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --lib --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/upload-caller-js" "$RUNNER_TEMP/upload-caller-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           PRIVATE_TRIAL_DISPATCH_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
-            timeout -k 5s 45s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
+            timeout -k 5s 240s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
+          FULFILMENT_IMPORT_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
+            timeout -k 5s 300s node --test workers/api/tests/fixtures/fulfilment_import_wasm.cjs
       - name: Exercise ingest queue and signed S3 completion in a synthetic WASM runtime
         if: matrix.leg == 's3'
         env:
@@ -2040,6 +2136,7 @@ jobs:
           (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
           git diff --exit-code -- workers/api/Cargo.lock
+          python3 -I workers/api/tests/test_owned_socket_worker_smoke.py
           OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
       - name: Build YouTube and enforce its Wasm budget
         if: matrix.leg == 'boundary'

@@ -48,7 +48,14 @@ def name_tracks(archive, work):
             fill_track_names(db, dump)
 
 
-def cycle(args, report):
+class RunArgs(argparse.Namespace):
+    work: Path
+    token_file: Path
+    keyring: Path
+    signer: str
+
+
+def cycle(args: RunArgs, report):
     import live_feed
 
     require_verified_transport()
@@ -97,7 +104,7 @@ def main(argv=None):
     run.add_argument("--signer", required=True)
     run.add_argument("--token-file", type=Path, default=TOKEN_FILE)
     run.add_argument("--alert-command", type=Path, required=True)
-    args = cli.parse_args(argv)
+    args = cli.parse_args(argv, namespace=RunArgs())
     start = time.monotonic()
     report = {"job": "mb-live-replay", "applied": 0}
     status = 0
