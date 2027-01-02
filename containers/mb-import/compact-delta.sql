@@ -48,6 +48,7 @@ CREATE INDEX ON mb_pruned.delta_recording USING gin (base_title public.gin_trgm_
 
 CREATE TABLE mb_pruned.delta_track AS SELECT *, false AS deleted FROM mb_pruned.mb_track WITH NO DATA;
 ALTER TABLE mb_pruned.delta_track ADD PRIMARY KEY (release_mbid, medium_no, track_no);
+CREATE INDEX ON mb_pruned.delta_track (recording_mbid) WHERE NOT deleted;
 
 CREATE TABLE mb_pruned.delta_url AS SELECT *, false AS deleted FROM mb_pruned.mb_url WITH NO DATA;
 ALTER TABLE mb_pruned.delta_url ADD PRIMARY KEY (mbid);
@@ -69,6 +70,34 @@ CREATE TABLE mb_pruned.delta_recording_isrc AS
 SELECT *, false AS deleted FROM mb_pruned.mb_recording_isrc WITH NO DATA;
 ALTER TABLE mb_pruned.delta_recording_isrc ADD PRIMARY KEY (recording_mbid, isrc);
 CREATE INDEX ON mb_pruned.delta_recording_isrc (isrc) WHERE NOT deleted;
+
+-- CREATE TABLE AS copies neither defaults nor grants. Match each packed
+-- relation's readers without giving them write access or access to other tables.
+DO $$
+DECLARE
+    source_name text;
+    target_name text;
+    reader text;
+BEGIN
+    FOREACH source_name IN ARRAY ARRAY[
+        'artist', 'release_group', 'release', 'recording', 'track', 'url',
+        'artist_url', 'recording_url', 'recording_music_video', 'recording_isrc'
+    ] LOOP
+        target_name := 'delta_' || source_name;
+        EXECUTE format('ALTER TABLE mb_pruned.%I ALTER deleted SET DEFAULT false, ALTER deleted SET NOT NULL', target_name);
+        FOR reader IN
+            SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END
+            FROM pg_class c
+            CROSS JOIN LATERAL aclexplode(c.relacl) acl
+            LEFT JOIN pg_roles r ON r.oid = acl.grantee
+            WHERE c.relnamespace = 'mb_pruned'::regnamespace AND c.relname = 'mb_' || source_name
+              AND acl.privilege_type = 'SELECT' AND (acl.grantee = 0 OR r.rolname <> current_user)
+        LOOP
+            EXECUTE format('GRANT SELECT ON mb_pruned.%I TO %s', target_name, reader);
+        END LOOP;
+    END LOOP;
+END
+$$;
 
 ALTER TABLE mb_pruned.mb_cc0_refresh_state ADD PRIMARY KEY (singleton);
 ALTER TABLE mb_pruned.mb_cc0_refresh_state ADD CHECK (singleton);
@@ -100,13 +129,14 @@ $$;
 ALTER FUNCTION mb_pruned.mb_release_lookup(uuid[]) RENAME TO base_release_lookup;
 CREATE FUNCTION mb_pruned.mb_release_lookup(wanted uuid[])
 RETURNS TABLE (mbid uuid, artist_mbid uuid, title text, release_type text, year smallint,
-               caa_url text, release_group_mbid uuid)
+               caa_url text, release_group_mbid uuid, disambiguation text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT b.* FROM mb_pruned.base_release_lookup(wanted) b
     WHERE NOT EXISTS (SELECT FROM mb_pruned.delta_release d WHERE d.mbid = b.mbid)
     UNION ALL
-    SELECT d.mbid, d.artist_mbid, d.title, d.release_type, d.year, d.caa_url, d.release_group_mbid
+    SELECT d.mbid, d.artist_mbid, d.title, d.release_type, d.year, d.caa_url, d.release_group_mbid,
+           d.disambiguation
     FROM mb_pruned.delta_release d WHERE d.mbid = ANY(wanted) AND NOT d.deleted
 $$;
 
@@ -124,7 +154,7 @@ $$;
 
 ALTER FUNCTION mb_pruned.mb_tracks_for_release(uuid) RENAME TO base_tracks_for_release;
 CREATE FUNCTION mb_pruned.mb_tracks_for_release(wanted uuid)
-RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint)
+RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint, title text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT b.* FROM mb_pruned.base_tracks_for_release(wanted) b
@@ -133,8 +163,24 @@ AS $$
         WHERE (d.release_mbid, d.medium_no, d.track_no) = (wanted, b.medium_no, b.track_no)
     )
     UNION ALL
-    SELECT d.recording_mbid, d.medium_no, d.track_no
+    SELECT d.recording_mbid, d.medium_no, d.track_no, d.title
     FROM mb_pruned.delta_track d WHERE d.release_mbid = wanted AND NOT d.deleted
+$$;
+
+ALTER FUNCTION mb_pruned.mb_tracks_for_recording(uuid) RENAME TO base_tracks_for_recording;
+CREATE FUNCTION mb_pruned.mb_tracks_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint, title text)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    -- A replacement can point to another recording, so mask by position alone.
+    SELECT b.* FROM mb_pruned.base_tracks_for_recording(wanted) b
+    WHERE NOT EXISTS (
+        SELECT FROM mb_pruned.delta_track d
+        WHERE (d.release_mbid, d.medium_no, d.track_no) = (b.release_mbid, b.medium_no, b.track_no)
+    )
+    UNION ALL
+    SELECT d.release_mbid, d.medium_no, d.track_no, d.title
+    FROM mb_pruned.delta_track d WHERE d.recording_mbid = wanted AND NOT d.deleted
 $$;
 
 ALTER FUNCTION mb_pruned.mb_url_lookup(uuid) RENAME TO base_url_lookup;
@@ -175,7 +221,7 @@ AS $$
     )
     UNION ALL
     SELECT d.url_mbid, d.link_name, d.is_video
-    FROM mb_pruned.delta_recording_url d WHERE d.recording_mbid = wanted AND NOT d.deleted
+    FROM mb_pruned.delta_recording_url d WHERE d.recording_mbid = wanted AND d.is_video AND NOT d.deleted
 $$;
 
 CREATE OR REPLACE FUNCTION mb_pruned.mb_music_video_relatives(wanted uuid)
@@ -317,6 +363,7 @@ $$;
 -- Replay carries no barcodes, so release_barcode_load.py loads them. The row table stays the base, as a copy would
 -- not fit the size cap. While this layout is live the row table lacks each release that replay adds and keeps each
 -- one it removes, so the overlay has the barcodes of the first and a NULL to mask the second.
+LOCK TABLE public.mb_release_barcode IN SHARE MODE;
 CREATE TABLE mb_pruned.delta_release_barcode (
     release_mbid uuid PRIMARY KEY,
     barcode text CHECK (barcode ~ '^[0-9]{14}$')
@@ -380,7 +427,8 @@ BEGIN
         FROM mb_pruned.delta_release_barcode b JOIN public.mb_release r ON r.mbid = b.release_mbid
         WHERE b.barcode IS NOT NULL
           AND NOT EXISTS (SELECT FROM public.mb_release_barcode o WHERE o.release_mbid = b.release_mbid)
-        ORDER BY b.release_mbid;
+        ORDER BY b.release_mbid
+        ON CONFLICT (release_mbid) DO NOTHING;
     END IF;
     RETURN NULL;
 END
@@ -407,6 +455,30 @@ AS $$
     WHERE NOT EXISTS (SELECT FROM mb_pruned.delta_release d WHERE d.mbid = b.mbid)
     UNION ALL
     SELECT d.mbid FROM mb_pruned.delta_release d WHERE d.title ILIKE pattern AND NOT d.deleted
+$$;
+
+ALTER FUNCTION mb_pruned.mb_release_first(text, bigint) RENAME TO base_release_first;
+CREATE FUNCTION mb_pruned.mb_release_first(pattern text, wanted bigint)
+RETURNS TABLE (mbid uuid, title text, artist_name text, year smallint)
+LANGUAGE sql STABLE
+AS $$
+    -- Packed rank pages still contain the checkpoint titles and artist names.
+    -- Allow one extra hit per affected release, then rank its live version once.
+    WITH affected AS MATERIALIZED (
+        SELECT d.mbid FROM mb_pruned.delta_release d
+        UNION
+        SELECT r.mbid FROM mb_pruned.delta_artist a
+        CROSS JOIN LATERAL mb_pruned.base_linked_releases(a.mbid, 'artist') r(mbid)
+    ), matches AS (
+        SELECT b.* FROM mb_pruned.base_release_first(pattern, wanted + (SELECT count(*) FROM affected)) b
+        WHERE NOT EXISTS (SELECT FROM affected x WHERE x.mbid = b.mbid)
+        UNION ALL
+        SELECT r.mbid, r.title, a.name, r.year
+        FROM mb_pruned.mb_release_lookup(ARRAY(SELECT x.mbid FROM affected x)) r
+        LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+        WHERE r.title ILIKE pattern OR a.name ILIKE pattern
+    )
+    SELECT m.* FROM matches m ORDER BY length(m.title), m.title, m.mbid LIMIT wanted
 $$;
 
 ALTER FUNCTION mb_pruned.mb_artist_search(text, integer, integer) RENAME TO base_artist_search;
@@ -445,10 +517,10 @@ CREATE FUNCTION mb_pruned.mb_recording_search(wanted text, page_limit integer, p
 RETURNS TABLE (mbid uuid, label text, score real)
 LANGUAGE sql STABLE
 AS $$
-    -- Exclude only the old titles that would have appeared in the base result.
+    -- A key-only tombstone may displace a hit even when its old title is unknown.
     WITH budget AS (
         SELECT page_limit + page_offset + count(*)::integer AS size
-        FROM mb_pruned.delta_recording WHERE base_title OPERATOR(public.%) wanted
+        FROM mb_pruned.delta_recording WHERE base_title IS NULL OR base_title OPERATOR(public.%) wanted
     )
     SELECT b.* FROM budget CROSS JOIN LATERAL mb_pruned.base_recording_search(wanted, budget.size, 0) b
     WHERE NOT EXISTS (SELECT FROM mb_pruned.delta_recording d WHERE d.mbid = b.mbid)

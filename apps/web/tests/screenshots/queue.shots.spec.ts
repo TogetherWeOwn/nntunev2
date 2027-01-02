@@ -41,10 +41,24 @@ test('the bar queue button opens the queue beside any page', async ({ page }) =>
 	await panel.getByTestId('queue-item').filter({ hasText: 'Velvet Static' }).hover();
 	await panel.getByRole('button', { name: 'Remove Velvet Static from queue' }).click();
 	await expect(panel.getByTestId('queue-item')).toHaveCount(7);
-	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true }).click();
-	await expect(panel.getByTestId('queue-item')).toHaveCount(7);
-	await panel.getByRole('button', { name: 'Close queue panel' }).click();
-	await expect(panel).toHaveCount(0);
+	const browseRequested = Promise.withResolvers<void>();
+	const releaseBrowse = Promise.withResolvers<void>();
+	await page.route('**/search/__data.json*', async (route) => {
+		browseRequested.resolve();
+		await releaseBrowse.promise;
+		await route.continue();
+	});
+	try {
+		await page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true }).press('Enter');
+		await browseRequested.promise;
+		await expect(panel.getByTestId('queue-item')).toHaveCount(7);
+		await panel.getByRole('button', { name: 'Close queue panel' }).press('Enter');
+		await expect(panel).toHaveCount(0);
+		await expect(queue).toBeFocused();
+	} finally {
+		releaseBrowse.resolve();
+	}
+	await expect(page.getByRole('heading', { level: 1, name: 'Search', exact: true })).toBeVisible();
 	await expect(queue).toBeFocused();
 });
 

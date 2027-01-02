@@ -14,6 +14,7 @@ from unittest import mock
 IMPORT = Path(__file__).resolve().parents[1]
 ROOT = IMPORT.parents[1]
 sys.path.insert(0, str(IMPORT))
+import placement
 import refresh
 
 FIXTURE_TS = "2025-02-03T04:05:06Z"
@@ -47,6 +48,12 @@ def snapshot(spool, sequence, timestamp, schema=31, changed=False):
 def sql(text, **kwargs):
     return subprocess.run(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=text,
                           text=True, check=True, capture_output=True, timeout=20, **kwargs).stdout.strip()
+
+
+def install_gate():
+    sql((IMPORT / "tests/placement_fixture.sql").read_text())
+    sql((IMPORT / "tests/placement_local.sql").read_text())
+    sql("UPDATE public.nntune_placement_gate_v1 SET offline=false")
 
 
 class RefreshTest(unittest.TestCase):
@@ -86,6 +93,50 @@ class RefreshTest(unittest.TestCase):
             sql(f"INSERT INTO {refresh.STATE} VALUES (true,{BASE},31,'{FIXTURE_TS}','{baseline.digest}')")
             latest = snapshot(spool, NEXT, NEXT_TS, changed=True)
 
+            with self.assertRaises(refresh.MirrorSqlError):
+                refresh.cycle(spool, work)
+            self.assertEqual(sql("SELECT sequence FROM mb_cc0_refresh_state"), str(BASE))
+            install_gate()
+            gate = placement.GATE
+            sql(f"UPDATE {gate} SET installed=false")
+            with self.assertRaises(refresh.MirrorSqlError):
+                refresh.cycle(spool, work)
+            self.assertEqual(sql(f"SELECT writer IS NULL FROM {gate}"), "t")
+            sql(f"UPDATE {gate} SET installed=true")
+            sql(f"ALTER TABLE {gate} SET UNLOGGED")
+            with self.assertRaises(refresh.MirrorSqlError):
+                refresh.cycle(spool, work)
+            self.assertEqual(sql(f"SELECT writer IS NULL FROM {gate}"), "t")
+            sql(f"ALTER TABLE {gate} SET LOGGED")
+            for remove, restore in (
+                (f"ALTER TABLE {placement.CLAIMS} SET UNLOGGED", f"ALTER TABLE {placement.CLAIMS} SET LOGGED"),
+                (f"ALTER FUNCTION {placement.STATUS}(uuid,text[],xid8[]) RENAME TO unavailable",
+                 "ALTER FUNCTION public.unavailable(uuid,text[],xid8[]) RENAME TO nntune_placement_ready_v2"),
+                (f"ALTER FUNCTION {placement.DISCONNECT}(uuid) RENAME TO unavailable",
+                 "ALTER FUNCTION public.unavailable(uuid) RENAME TO nntune_placement_disconnect_v2"),
+            ):
+                sql(remove)
+                with self.assertRaises(refresh.MirrorSqlError):
+                    refresh.cycle(spool, work)
+                self.assertEqual(sql(f"SELECT writer IS NULL FROM {gate}"), "t")
+                self.assertEqual(sql("SELECT sequence FROM mb_cc0_refresh_state"), str(BASE))
+                sql(restore)
+            previous = (BASE, baseline.digest)
+            target = (NEXT, refresh.Snapshot.read(latest).digest)
+            first, stale, finish = placement.claim("snapshot", previous, target)
+            refresh.psql(statement=first)
+            competing, _, _ = placement.claim("packet", previous, (BASE + 1, "b" * 64))
+            with self.assertRaises(refresh.MirrorSqlError):
+                refresh.psql(statement=competing)
+            self.assertEqual(sql("SELECT sequence FROM mb_cc0_refresh_state"), str(BASE))
+            # The same operation may resume, but a delayed transaction from the first process
+            # must then be unable to write a row or release its successor's gate.
+            retry, _, premature = placement.claim("snapshot", previous, target)
+            refresh.psql(statement=retry)
+            for late in (f"BEGIN; {stale} DELETE FROM mb_track; COMMIT;", finish, premature):
+                with self.assertRaises(refresh.MirrorSqlError):
+                    refresh.psql(statement=late)
+            self.assertEqual(sql("SELECT count(*) FROM mb_track"), "4")
             sql("CREATE FUNCTION abort_refresh() RETURNS trigger LANGUAGE plpgsql AS $$ "
                 "BEGIN RAISE EXCEPTION 'fixture failure at commit'; END $$; "
                 "CREATE CONSTRAINT TRIGGER abort_refresh AFTER UPDATE ON mb_cc0_refresh_state "
@@ -109,6 +160,9 @@ class RefreshTest(unittest.TestCase):
 
             unchanged_artist = sql("SELECT xmin FROM mb_artist ORDER BY mbid")
             self.assertEqual(refresh.cycle(spool, work).sequence, NEXT)
+            with self.assertRaises(refresh.MirrorSqlError):
+                refresh.psql(statement=competing)
+            self.assertEqual(sql(f"SELECT writer IS NULL FROM {gate}"), "t")
             self.assertEqual(sql("SELECT title FROM mb_recording WHERE title LIKE 'New %'"), "New recording title")
             self.assertEqual(sql("SELECT count(*) FROM mb_track"), "3")
             self.assertEqual(sql("SELECT count(*) FROM mb_recording_isrc"), "3")

@@ -1,13 +1,12 @@
 name: deploy-production
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Serialize production deploys through canary recovery.
 concurrency:
   group: nntune-production
   cancel-in-progress: false
@@ -64,18 +63,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      checks: read
       contents: read
     environment:
       name: production
       url: https://nntune.com
+    outputs:
+      # A run that stopped before this changed nothing: the status of a live commit stays.
+      started: ${{ steps.production.outputs.started }}
     env:
       DEPLOY_SHA: ${{ github.sha }}
       PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
       PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+      PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID }}
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
-      REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
+      # Both unset by default, which withdraws the import rights and starts no import.
+      REQUEST_FULFILMENT_PRODUCTION_IMPORTS: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_IMPORTS }}
+      REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
       SERVICE_ACCOUNT_MONTHLY_REQUESTS: ${{ vars.SERVICE_ACCOUNT_MONTHLY_REQUESTS || '-1' }}
       HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
@@ -97,7 +103,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-gate.sh
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -105,6 +116,39 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
+      # A deploy can ship several merges, so its migrations have to work with the code that serves now.
+      - uses: ./.github/actions/postgres
+        id: replay
+        with:
+          publish: '127.0.0.1::5432'
+      - name: Check the pending migrations against production
+        env:
+          REPLAY_CONTAINER: ${{ steps.replay.outputs.container }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_DB_RUNTIME_PASSWORD: ${{ secrets.PRODUCTION_DB_RUNTIME_PASSWORD }}
+          PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
+          fi
+          ledger="$RUNNER_TEMP/ledger.json"
+          python3 -EsB .github/scripts/production_migrate.py ledger "$ledger"
+          # --known: versions from before each deploy marked its own. Remove these lines after the next deploy.
+          # Parts of the migrations run only in a database of this name and grant rights to this role.
+          setup=$'CREATE ROLE nntune_launch_runtime; CREATE ROLE nntune_launch_migrator LOGIN; CREATE DATABASE nntunev2_production;\n\\connect nntunev2_production\nGRANT CREATE ON DATABASE nntunev2_production TO nntune_launch_migrator; ALTER SCHEMA public OWNER TO nntune_launch_migrator;'
+          python3 -EsB .github/scripts/app_live_check.py \
+            --worker nntune-mb-production --worker nntune-stream --worker nntune-api --worker nntune-web \
+            --known 188688b1-a8ed-45a1-8097-8e6fa879400e=b560e844bab0752421076303c42420d3959d79cf \
+            --known f0fa5f08-f718-4ae8-b69f-1fa80c2719d6=b560e844bab0752421076303c42420d3959d79cf \
+            --known 082844db-0011-4c8b-a8e8-98a8db006c0b=b560e844bab0752421076303c42420d3959d79cf \
+            --known 2e095884-4f53-4e0a-a4ec-0d88acf06313=b560e844bab0752421076303c42420d3959d79cf \
+            --ledger "$ledger" --setup "$setup" --container "$REPLAY_CONTAINER"
       - name: Install locked Wrangler
         working-directory: apps/web
         run: pnpm install --frozen-lockfile
@@ -122,6 +166,73 @@ jobs:
           name: worker-mb
           path: workers/mb/build
 
+      - name: Check web affinity and identify the live asset set
+        id: previous
+        if: env.PROTECTED_PLAYER_PRODUCTION == 'admin' || env.PROTECTED_PLAYER_PRODUCTION == 'on'
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" | curl -fsS --max-time 15 -H @- \
+            "https://api.cloudflare.com/client/v4/zones/${PRODUCTION_ZONE_ID:?}/rulesets/phases/http_request_late_transform/entrypoint" |
+            jq -e '[
+              .result.rules[] | select(.enabled) |
+              . as $rule | .action_parameters.headers // {} | to_entries[] |
+              select(.key | ascii_downcase == "cloudflare-workers-version-key") |
+              ($rule.expression == "http.host eq \"nntune.com\"" and .value.operation == "set" and .value.expression == "ip.src")
+            ] == [true]' >/dev/null || { echo "::error::Check the web version affinity rule"; exit 1; }
+          live=$(npx wrangler deployments status --env production --json |
+            jq -er '.versions | select(length == 1 and .[0].percentage == 100) | .[0].version_id') ||
+            { echo "::error::Cannot confirm one live web version at 100%. Inspect production traffic and resolve any interrupted rollout before retrying."; exit 1; }
+          [[ "$live" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+          echo "version=$live" >> "$GITHUB_OUTPUT"
+          info=$(npx wrangler versions view "$live" --env production --json)
+          mode=$(jq -er '[.resources.bindings[] | select(.name == "PROTECTED_PLAYER") | .text] |
+            if . == [] or . == ["off"] then "off" elif . == ["admin"] or . == ["on"] then "protected"
+            else error("unknown live playback setting") end' <<<"$info")
+          if [[ "$mode" == protected ]]; then
+            tag=$(jq -er '.annotations["workers/tag"]' <<<"$info")
+            message=$(jq -er '.annotations["workers/message"]' <<<"$info")
+            [[ "$tag" =~ ^[0-9a-f]{40}$ && "$message" =~ ^([0-9a-f]{64})-([0-9]+-[0-9]+)$ ]]
+            echo "snapshot=$tag-${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+            echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: previous-assets
+        if: steps.previous.outputs.snapshot
+        with:
+          path: .web-assets
+          key: web-assets-${{ steps.previous.outputs.snapshot }}
+          fail-on-cache-miss: true
+
+      - name: Require the exact live asset snapshot
+        if: steps.previous.outputs.snapshot
+        env:
+          EXPECTED_DIGEST: ${{ steps.previous.outputs.digest }}
+          EXACT_HIT: ${{ steps.previous-assets.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [[ "$EXACT_HIT" == true ]]
+          python3 -I "$GITHUB_WORKSPACE/.github/scripts/web_asset_snapshot.py" verify .web-assets "${EXPECTED_DIGEST:?}"
+
+      - name: Prepare the protected playback browser
+        if: steps.previous.outputs.version
+        working-directory: apps/web
+        env:
+          PLAYER_SESSION: ${{ secrets.PRODUCTION_PLAYBACK_PROBE_SESSION }}
+          PLAYER_TRACK: ${{ vars.PRODUCTION_PLAYBACK_PROBE_TRACK }}
+        run: |
+          set -euo pipefail
+          [[ -n "$PLAYER_SESSION" && "$PLAYER_TRACK" =~ ^[A-Za-z0-9_-]{1,512}$ ]]
+          unset PLAYER_SESSION
+          pnpm exec playwright install --with-deps chromium
+
+      # From here on production can change, so from here on the commit status says how the deploy ended.
+      - id: production
+        name: Start changing production
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
       - name: Hold the API's Hyperdrive pool below its login limit
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
@@ -137,10 +248,6 @@ jobs:
           PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
         run: |
           set -euo pipefail
-          if ! command -v psql >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
-          fi
           python3 -EsB .github/scripts/production_migrate.py verify-runtime
           python3 -EsB .github/scripts/production_migrate.py apply
 
@@ -160,14 +267,19 @@ jobs:
           mb="$PWD/workers/mb/production.generated.json"
           trap 'rm -f -- "$mb"' EXIT
           python3 -I ci/production-launch-config.py mb --verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID" > "$mb"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$mb"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$mb" --tag "$DEPLOY_SHA"
 
       - name: Deploy Stream and the API without touching their secrets
+        id: deploy-api
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN: ${{ secrets.PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN }}
+          # Read the production Environment switch here for both rendering and the live-var check.
+          REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}
         run: |
           set -euo pipefail
+          export -n PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN
           umask 077
           state="$RUNNER_TEMP/worker-state.json"
           stream="$PWD/workers/stream/production.generated.json"
@@ -182,15 +294,22 @@ jobs:
           if [[ "$REQUEST_FULFILMENT_PRODUCTION_ENABLED" == true || "$MUSIC_P1_PRODUCTION_FIXTURE_ENABLED" == true ]]; then
             verified+=(--verified-hyperdrive-id "$PRODUCTION_REQUEST_FULFILMENT_DB_ID")
           fi
+          if [[ "$REQUEST_FULFILMENT_PRODUCTION_ENABLED" == true && -n "${PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID:-}" ]]; then
+            verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID")
+          fi
           PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true PRODUCTION_INVITES_REQUIRED=true \
             python3 -I ci/production-launch-config.py api "${verified[@]}" > "$api"
           python3 -I ci/production-launch-config.py stream > "$stream"
           # A deploy replaces a Worker's plain vars, so refuse one that would drop a live var.
           python3 -I ci/production_worker_state.py check "$state" nntune-stream "$stream"
-          python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
+          PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN="$PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN" \
+            python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream" --tag "$DEPLOY_SHA"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api" --tag "$DEPLOY_SHA"
+          if [[ "$REQUEST_FULFILMENT_PRODUCTION_ENABLED" == true ]]; then
+            echo 'fulfilment-enabled=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify the Workers kept their secrets and serve this commit
         env:
@@ -215,6 +334,30 @@ jobs:
           BUILD_SHA: ${{ github.sha }}
         run: pnpm build
 
+      - name: Carry one generation of immutable web and engine files
+        id: snapshot
+        if: steps.previous.outputs.version
+        env:
+          PREVIOUS_DIGEST: ${{ steps.previous.outputs.digest }}
+        run: |
+          set -euo pipefail
+          root=apps/web/.svelte-kit/cloudflare
+          snapshot="$PWD/.web-current"
+          (cd "$root" && rsync -aR _app/immutable player-engine/engine.* player-engine/{current,manifest}.json "$snapshot/")
+          digest=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/web_asset_snapshot.py" create "$snapshot")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          if [[ -n "${PREVIOUS_DIGEST:-}" ]]; then
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/web_asset_snapshot.py" verify .web-assets "$PREVIOUS_DIGEST"
+            (cd .web-assets && rsync -aR --ignore-existing _app/immutable player-engine/engine.* "../$root/")
+            mv .web-assets .web-previous
+          fi
+          mv -T "$snapshot" .web-assets
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.previous.outputs.version
+        with:
+          path: .web-assets
+          key: web-assets-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Apply and verify production query redaction
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
@@ -233,11 +376,17 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          ASSET_DIGEST: ${{ steps.snapshot.outputs.digest }}
+          PROBE_SESSION: ${{ steps.previous.outputs.version && secrets.PRODUCTION_PLAYBACK_PROBE_SESSION || '' }}
+          PROBE_TRACK: ${{ vars.PRODUCTION_PLAYBACK_PROBE_TRACK }}
+          PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
           RUM_TOKEN: ${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}
         run: |
           set -euo pipefail
           [[ -z "${RUM_TOKEN:-}" || "$RUM_TOKEN" =~ ^[0-9a-f]{32}$ ]] ||
             { echo '::error::PRODUCTION_CF_WEB_ANALYTICS_TOKEN must be 32 lowercase hex'; exit 1; }
+          session="${PROBE_SESSION:-}"
+          unset PROBE_SESSION
           # Always write the token (unset is off): uploads inherit it otherwise.
           secrets_file="$RUNNER_TEMP/web-secrets.json"
           trap 'rm -f -- "$secrets_file"' EXIT
@@ -246,12 +395,101 @@ jobs:
           [[ "$protected" != false ]] || protected=off
           [[ "$protected" =~ ^(off|admin|on)$ ]] ||
             { echo '::error::PROTECTED_PLAYER_PRODUCTION must be off, admin or on'; exit 1; }
-          npx wrangler versions upload --env production --secrets-file "$secrets_file" \
+          message=()
+          if [[ "$protected" != off ]]; then
+            [[ "$ASSET_DIGEST" =~ ^[0-9a-f]{64}$ && -n "$session" && "$PROBE_TRACK" =~ ^[A-Za-z0-9_-]{1,512}$ ]]
+            message=(--message "$ASSET_DIGEST-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}")
+          fi
+          npx wrangler versions upload "${message[@]}" --env production --secrets-file "$secrets_file" \
             --var PUBLIC_BROWSER_PLAYBACK:1 --var "PROTECTED_PLAYER:$protected" \
-            --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" | tee "$RUNNER_TEMP/web-upload.log"
+            --var "RELEASE_SHA:$DEPLOY_SHA" --tag "$DEPLOY_SHA" | tee "$RUNNER_TEMP/web-upload.log"
           version="$(sed -n 's/^Worker Version ID: //p' "$RUNNER_TEMP/web-upload.log" | tail -n 1)"
           [[ "$version" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+          if [[ "$protected" != off ]]; then
+            [[ "${PREVIOUS_VERSION:?}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+            [[ "$PREVIOUS_VERSION" != "$version" ]]
+            export PLAYER_CANDIDATE="$version"
+            web_traffic() {
+              timeout -k 0.25s "$1" npx wrangler deployments status --env production --json | jq -er '
+                .versions
+                | if length == 2 and (map({key:.version_id, value:.percentage}) | from_entries)
+                    == { (env.PREVIOUS_VERSION):90, (env.PLAYER_CANDIDATE):10 } then "canary"
+                  elif length == 1 and (.[0] | .version_id == env.PREVIOUS_VERSION and .percentage == 100) then "previous"
+                  else "different" end'
+            }
+            probe_running=false
+            # A failed command may have changed traffic before its response was lost.
+            recover_split() {
+              trap '' INT TERM
+              trap - EXIT
+              if [[ "$probe_running" == true && -n "${!:-}" ]]; then
+                kill -TERM "$!" 2>/dev/null || true
+                wait "$!" || true
+              fi
+              rm -f -- "$secrets_file"
+              local attempt traffic restore_requested=false restore_acknowledged=false
+              # Three reads and up to two writes leave time for probe shutdown and runner escalation.
+              for attempt in 1 2 3; do
+                traffic=$(web_traffic 1s) || traffic=unavailable
+                if [[ "$traffic" == previous && "$restore_requested" == true ]]; then
+                  echo "::error::Cloudflare reported the previous web version at 100% after the restore attempt."
+                  exit 1
+                fi
+                if [[ "$attempt" == 3 || "$traffic" == different || "$traffic" == previous || "$restore_acknowledged" == true ]]; then
+                  break
+                fi
+                if [[ "$traffic" == canary ]]; then
+                  restore_requested=true
+                  # Cloudflare provides no conditional write for this split.
+                  if timeout -k 0.25s 2s npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes; then
+                    restore_acknowledged=true
+                  fi
+                fi
+              done
+              echo "::error::Cannot confirm recovery of this run's split (last traffic check: $traffic). Inspect production traffic before retrying."
+              exit 1
+            }
+            trap recover_split EXIT
+            trap 'trap "" INT TERM; exit 1' INT TERM
+            npx wrangler versions deploy "$PREVIOUS_VERSION@90%" "$version@10%" --env production --yes
+            proof=$(mktemp -d "$RUNNER_TEMP/playback.XXXXXXXX")
+            # Not date: on Ubuntu 26.04 its %3N drops leading zeros, up to 0.9 s in the future.
+            PLAYER_STARTED=$(jq -n 'now * 1000 | floor')
+            PLAYER_TAB=$(cat /proc/sys/kernel/random/uuid)
+            export PLAYER_STARTED PLAYER_TAB
+            passed=false
+            # Bash can handle cancellation during wait, and timeout signals the probe process group.
+            probe_running=true
+            timeout -k 1s 120s env -i PATH="$PATH" HOME="$HOME" PLAYER_SHA="$DEPLOY_SHA" \
+                PLAYER_CANDIDATE="$version" PLAYER_EVIDENCE="$proof/result.json" \
+                PLAYER_TAB="$PLAYER_TAB" PLAYER_TRACK="$PROBE_TRACK" \
+                node tests/player-engine/member-probe.mjs < <(printf %s "$session") &
+            if wait "$!"; then
+              passed=true
+            fi
+            probe_running=false
+            if ! traffic=$(web_traffic 20s) || [[ "$traffic" != canary ]]; then
+              echo "::error::Web split changed or unknown. Refusing promotion."
+              exit 1
+            fi
+            if [[ "$passed" != true ]] || ! jq -se '
+              length == 1 and (.[0] |
+                keys == ["measured","member","pos","rms","samples","sha","silence","version"] and
+                .version == env.PLAYER_CANDIDATE and .sha == env.DEPLOY_SHA and
+                (.measured | type == "number") and .measured >= (env.PLAYER_STARTED | tonumber) and
+                .measured >= (now * 1000 - 60000) and .measured <= now * 1000 and
+                .member.tab == env.PLAYER_TAB and .member.protocol == 3 and
+                .member.pieces[0:3] == [0,1,2] and
+                ([.samples,.rms,.silence,.pos] | all(type == "number")) and
+                .samples > 800000 and .rms > 0.1 and .silence >= 0 and .silence < 128 and .pos >= 21500)
+              ' "$proof/result.json" >/dev/null; then
+              echo "::error::No fresh passing playback evidence."
+              exit 1
+            fi
+          fi
           npx wrangler versions deploy "$version@100%" --env production --yes
+          trap - EXIT INT TERM
+          rm -f -- "$secrets_file"
 
       - name: Verify production serves this commit
         run: |
@@ -286,18 +524,19 @@ jobs:
           exit 1
 
       - name: Apply request-fulfilment database grants
-        if: env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'
+        if: steps.deploy-api.outputs.fulfilment-enabled == 'true'
         env:
           REQUEST_FULFILMENT_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
           REQUEST_FULFILMENT_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
           REQUEST_FULFILMENT_DB_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
           REQUEST_FULFILMENT_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          REQUEST_FULFILMENT_IMPORTS: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_IMPORTS }}
         run: python3 -EsB .github/scripts/request_fulfilment_database.py production
 
   status:
     name: Publish the deploy / production status
     needs: [build, deploy]
-    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && needs.deploy.outputs.started == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

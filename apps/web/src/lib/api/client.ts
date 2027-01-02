@@ -1,12 +1,15 @@
+import { noteProtectedPlayer } from '../player/protected/capability.js';
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import {
-	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
+	actingListener, AUTH_GENERATION_KEY, captureAuthFence, currentListener, endSessions, heldAccountSession, KEEPS_UNSENT, PAGE, runAuthMutation, SESSION_BINDING_HEADER,
+	signingIn, signInMarks, signInSettled, storageOwner, validSessionBinding, type AccountSession, type Listener, type observeAccountSession
 } from '../auth-fence.js';
 import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
-import { ApiError, parseErrorBody } from './errors.js';
+import { ApiError, parseErrorBody, responseReference } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
-import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import { showRequestReference } from '#lib/shell/toasts.js';
 import type { SolveChallenge } from '../turnstile.js';
 
 export { ApiError } from './errors.js';
@@ -54,10 +57,13 @@ export const PROVIDER_AUTH_EXPIRED_CODE = 'provider_auth_expired';
 export const INDEXER_AUTH_EXPIRED_CODE = 'indexer_auth_expired';
 
 export const API_REQUEST_TIMEOUT_MS = 30_000;
+/** One album track is up to 64 MiB, so its upload gets more than an ordinary call. */
+const ALBUM_TRACK_TIMEOUT_MS = 10 * 60_000;
 
 export interface MagicLinkResult {
 	ok: true;
 	email?: string;
+	return_path?: string;
 }
 
 interface RegisterFinishResponse extends MagicLinkResult {
@@ -300,9 +306,17 @@ export interface IssuedInvite {
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
+type Place = { medium_no: number; track_no: number };
+const ADMIN_ALBUMS = '/v1/admin/albums';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
+const ADMIN_PLAN_STREAMS = '/v1/admin/plan-streams';
+export type PlanStreams = { plan_id: string; max_concurrent_streams: number };
+export const PLAN_STREAMS_MAX = 63;
+export const isPlanStreams = (value: unknown): value is number =>
+	typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= PLAN_STREAMS_MAX;
+const invalidPlanStreams = (status: number) => new ApiError(status, 'request_failed', 'Invalid plan streams response');
 export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
 export type ApiPlaybackOverview = {
 	switch: boolean; holders: ApiPlaybackHolder[]; approved_total: number; holders_total: number; would_lose_total: number;
@@ -343,7 +357,7 @@ export function isTrackRequestQuery(query: string): boolean {
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
-const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'not_found'] as const;
+const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'incomplete', 'not_found'] as const;
 export type RequestProgress = (typeof REQUEST_PROGRESS)[number];
 
 export type TrackRequest = {
@@ -358,6 +372,8 @@ export type TrackRequest = {
 	supporters: number;
 	fulfilment?: RequestFulfilment;
 	progress?: RequestProgress;
+	/** Whether a song of an album that does not play in full can be played. */
+	playable?: boolean;
 };
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
 export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
@@ -369,7 +385,9 @@ export type TrackRequestState = {
 	open_request: boolean;
 	requesters?: number;
 };
-export type TrackRequestReleaseHit = { mbid: string; title: string; artist_name: string | null; year: number | null };
+export type TrackRequestReleaseHit = { mbid: string; title: string; disambiguation?: string; artist_name: string | null; year: number | null };
+/** A release's title with what MusicBrainz calls it to tell it from the album's other editions, as "Small Hours (clean)". */
+export const editionTitle = (title: string, disambiguation?: string | null) => (disambiguation ? `${title} (${disambiguation})` : title);
 export type TrackRequestTrack = TrackRequestState & {
 	recording_mbid: string;
 	title: string;
@@ -387,7 +405,18 @@ export type CreatedTrackRequest = {
 	title: string;
 	artist_name: string | null;
 };
-export type AdminTrackRequest = TrackRequest & { revision: number };
+/**
+ * One edition and position a song request still waits for. A null `release_mbid` means no edition was chosen, and a null
+ * `place` that none was stored. `published` says its music is already here. `edition` is null when it can't be named.
+ */
+export type WantedChoice = {
+	release_mbid: string | null;
+	place: { medium_no: number; track_no: number } | null;
+	published: boolean;
+	edition: { title: string; disambiguation: string | null; year: number | null } | null;
+};
+/** `reopened` says an owner put it back by hand, so no publication closes it. Only an open song request has `wanted`. */
+export type AdminTrackRequest = TrackRequest & { revision: number; reopened: boolean; wanted: WantedChoice[] };
 export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
 export type TrackRequestUsage = { user_id: string; used: number; limit: number | null; period_start: number; period_end: number };
 
@@ -419,9 +448,10 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress } = row;
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress, playable } = row;
 	const request: TrackRequest = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
 	if (progress && REQUEST_PROGRESS.includes(progress)) request.progress = progress;
+	if (typeof playable === 'boolean') request.playable = playable;
 	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
 		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return request;
 	return { ...request, fulfilment: {
@@ -430,9 +460,24 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	} };
 }
 
+function toWantedChoice(value: unknown): WantedChoice | null {
+	const row = value as Partial<WantedChoice> | null;
+	if (row == null || typeof row.published !== 'boolean' || (row.release_mbid !== null && !isTrackRequestMbid(row.release_mbid))) return null;
+	const { release_mbid, published, place, edition } = row;
+	if (place === undefined || (place && (!release_mbid || !isSmallInt(place.medium_no) || !isSmallInt(place.track_no)))) return null;
+	if (edition === undefined || (edition && (!isText(edition.title) || !isNullableText(edition.disambiguation) ||
+		(edition.year !== null && !Number.isInteger(edition.year))))) return null;
+	return { release_mbid, published, place: place && { medium_no: place.medium_no, track_no: place.track_no },
+		edition: edition && { title: edition.title, disambiguation: edition.disambiguation, year: edition.year } };
+}
+
 function toAdminTrackRequest(value: unknown): AdminTrackRequest | null {
-	const row = toTrackRequest(value), revision = (value as { revision?: unknown } | null)?.revision;
-	return row && isCount(revision) ? { ...row, revision } : null;
+	const row = toTrackRequest(value);
+	if (!row) return null;
+	const { revision, reopened, wanted } = value as { revision?: unknown; reopened?: unknown; wanted?: unknown };
+	if (!isCount(revision) || typeof reopened !== 'boolean' || !Array.isArray(wanted)) return null;
+	const choices = wanted.map(toWantedChoice);
+	return choices.every((choice) => choice !== null) ? { ...row, revision, reopened, wanted: choices } : null;
 }
 
 function toTrackRequestList<T extends TrackRequest>(value: unknown, max: number, parse: (row: unknown) => T | null): T[] | null {
@@ -464,9 +509,11 @@ function toTrackRequestState(value: Record<string, unknown>): TrackRequestState 
 
 function toReleaseHit(value: unknown): TrackRequestReleaseHit | null {
 	const row = value as Partial<TrackRequestReleaseHit> | null;
-	if (row == null || !isTrackRequestMbid(row.mbid) || !isText(row.title) || !isNullableText(row.artist_name) ||
+	const disambiguation = row?.disambiguation ?? null;
+	if (row == null || !isTrackRequestMbid(row.mbid) || !isText(row.title) || !isNullableText(disambiguation) || !isNullableText(row.artist_name) ||
 		(row.year !== null && !isSmallInt(row.year))) return null;
-	return { mbid: row.mbid, title: row.title, artist_name: row.artist_name, year: row.year };
+	const name = disambiguation?.trim();
+	return { mbid: row.mbid, title: row.title, ...(name && { disambiguation: name }), artist_name: row.artist_name, year: row.year };
 }
 
 function toReleaseTrack(value: unknown): TrackRequestTrack | null {
@@ -549,17 +596,26 @@ function toLibraryItem(value: unknown): MemberLibraryItem {
 	return row as MemberLibraryItem;
 }
 
-function toLibraryItems(body: unknown): MemberLibraryItem[] {
-	const items = (body as { items?: unknown } | null)?.items;
+/** `signIn` is whose items these are, if the server says so. The cookie of another sign-in can come, and go again, while a request waits. */
+export type MemberLibrary = { items: MemberLibraryItem[]; signIn?: string };
+
+function toMemberLibrary(body: unknown): MemberLibrary {
+	const { items, session_binding: signIn } = (body ?? {}) as { items?: unknown; session_binding?: unknown };
 	if (!Array.isArray(items)) throw new Error('Invalid member library');
-	return items.map(toLibraryItem);
+	return { items: items.map(toLibraryItem), ...(validSessionBinding(signIn) && { signIn }) };
 }
 
+/** The server answers a write that names another sign-in with 412. An unproven tab names none. */
+const of = (signIn: string | null) => signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined;
 const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
 
+/** The sign-in that an answer is for. An API from before those names leaves it out. */
+type OfSignIn = { session_binding?: unknown };
+/** The header that names the sign-in of a change. */
+type Named = Record<string, string>;
 export type HiddenTrack = { id: string; title: string; artist: string };
 export type HiddenArtist = { id: string; name: string };
-export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
+export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] } & OfSignIn;
 
 export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
 	show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
@@ -608,7 +664,9 @@ export class ApiClient {
 	}
 
 	async get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
-		return this.request<T>(path, { method: 'GET', headers, signal });
+		const answer = this.request<T>(path, { method: 'GET', headers, signal });
+		if (this.session && path === '/v1/me/likes/session') rememberLikes(this.session, answer.then((data) => (data as OfSignIn | null)?.session_binding));
+		return answer;
 	}
 
 	async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
@@ -632,7 +690,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string; protocol?: number; check?: true; beside?: true; stop_others?: true; device?: object; visit?: number } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -682,13 +740,16 @@ export class ApiClient {
 			.finally(() => { this.presolving = false; });
 	}
 
-	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
+	async fetchPlayPiece(
+		trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal,
+		read: (response: Response) => Promise<ArrayBuffer>, isPlaying?: () => boolean
+	): Promise<PlayPiece> {
 		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
 		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
 		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
 		try {
-			const { data } = await this.requestWithStatus<Blob>(path, { method: 'GET', signal }, { binary: true });
-			return { kind: 'piece', bytes: await data.arrayBuffer() };
+			const { data } = await this.requestWithStatus<ArrayBuffer>(path, { method: 'GET', signal }, { read, isPlaying });
+			return { kind: 'piece', bytes: data };
 		} catch (error) {
 			if (error instanceof ApiError) {
 				if (error.status === 429 && error.code === 'piece_budget_exhausted') {
@@ -703,71 +764,73 @@ export class ApiClient {
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers, keepalive } : {
-			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
+			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive
 		});
 	}
 
-	async getMemberSettings(signal?: AbortSignal): Promise<MemberSettings> {
+	async getMemberSettings(signal?: AbortSignal): Promise<MemberSettings & OfSignIn> {
 		return memberSettings(await this.get<unknown>('/v1/me/settings', undefined, signal));
 	}
 
-	async putMemberSettings(patch: Partial<MemberSettings>): Promise<MemberSettings> {
-		return memberSettings(await this.put<unknown>('/v1/me/settings', patch));
+	async putMemberSettings(patch: Partial<MemberSettings>, named?: Named): Promise<MemberSettings> {
+		return memberSettings(await this.put<unknown>('/v1/me/settings', patch, named));
 	}
 
-	async getTasteExclusions(signal?: AbortSignal): Promise<TasteExclusion[]> {
-		const { items } = await this.get<{ items?: unknown[] }>('/v1/me/taste-exclusions', undefined, signal);
-		if (!Array.isArray(items)) throw new Error('Invalid taste exclusions');
-		return items as TasteExclusion[];
+	async getTasteExclusions(signal?: AbortSignal): Promise<{ items: TasteExclusion[] } & OfSignIn> {
+		const list = await this.get<{ items: TasteExclusion[] }>('/v1/me/taste-exclusions', undefined, signal);
+		if (!Array.isArray(list.items)) throw new Error('Invalid taste exclusions');
+		return list;
 	}
 
-	async setTasteExclusion(kind: TasteKind, targetId: string, on: boolean): Promise<void> {
+	async setTasteExclusion(kind: TasteKind, targetId: string, on: boolean, named?: Named): Promise<void> {
 		const body = { kind, target_id: targetId };
-		await (on ? this.put('/v1/me/taste-exclusions', body) : this.delete('/v1/me/taste-exclusions', undefined, body));
+		await (on ? this.put('/v1/me/taste-exclusions', body, named) : this.delete('/v1/me/taste-exclusions', named, body));
 	}
 
 	async exportMyData(signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { binary: true });
+		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { read: (response) => response.blob() });
 		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
-	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.get<unknown>('/v1/me/library', undefined, signal));
+	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.get<unknown>('/v1/me/library', undefined, signal));
 	}
 
-	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item));
+	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item, of(signIn)));
 	}
 
-	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string): Promise<void> {
-		await this.delete<unknown>(libraryRoute(kind, id));
+	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string, signIn: string | null): Promise<void> {
+		await this.delete<unknown>(libraryRoute(kind, id), of(signIn));
 	}
 
-	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean): Promise<MemberLibraryItem> {
-		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }));
+	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean, signIn: string | null): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }, of(signIn)));
 	}
 
-	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
-		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
+	/** Whose the items are is in the body, so an API that does not know it refuses the import. */
+	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[], signIn: string): Promise<MemberLibrary> {
+		return toMemberLibrary(await this.post<unknown>('/v1/me/library/import', { session_binding: signIn, items }));
 	}
 
 	async getHidden(signal?: AbortSignal): Promise<HiddenList> {
 		return this.get<HiddenList>('/v1/me/hidden', undefined, signal);
 	}
 
-	async hide(item: { kind: 'track'; id: string; title: string; artist: string } | { kind: 'artist'; id: string; name: string }): Promise<void> {
+	async hide(item: { kind: 'track'; id: string; title: string; artist: string } | { kind: 'artist'; id: string; name: string }, named?: Named): Promise<void> {
 		await (item.kind === 'track'
-			? this.put<unknown>(`/v1/me/hidden/tracks/${item.id}`, { title: item.title, artist: item.artist })
-			: this.put<unknown>(`/v1/me/hidden/artists/${item.id}`, { name: item.name }));
+			? this.put<unknown>(`/v1/me/hidden/tracks/${item.id}`, { title: item.title, artist: item.artist }, named)
+			: this.put<unknown>(`/v1/me/hidden/artists/${item.id}`, { name: item.name }, named));
 	}
 
-	async unhide(kind: 'track' | 'artist', id: string): Promise<void> {
-		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`);
+	async unhide(kind: 'track' | 'artist', id: string, named?: Named): Promise<void> {
+		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`, named);
 	}
 
-	async requestMagicLink(email: string, signal?: AbortSignal): Promise<MagicLinkResult> {
+	async requestMagicLink(email: string, signal?: AbortSignal, returnPath?: string | null): Promise<MagicLinkResult> {
+		const body = returnPath ? { email, return_path: returnPath } : { email };
 		return this.withSigninChallenge((turnstile_token) =>
-			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email, turnstile_token }, signal));
+			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { ...body, turnstile_token }, signal));
 	}
 
 	private async withSigninChallenge<T>(send: (token?: string) => Promise<T>): Promise<T> {
@@ -954,12 +1017,17 @@ export class ApiClient {
 		return { code: data.code, expires_at: data.expires_at };
 	}
 
-	async readSessionBinding(signal: AbortSignal): Promise<string> {
-		const { data, status } = await this.requestWithStatus<{ session_binding?: unknown } | null>(
+	async readSessionBinding(signal: AbortSignal, purpose: 'page' | 'fallback' = 'page'): Promise<string> {
+		const answer = this.requestWithStatus<{ session_binding?: unknown; protected_player?: unknown } | null>(
 			'/v1/me/likes/session', { method: 'GET', cache: 'no-store', redirect: 'error', signal }
-		);
-		if (status !== 200 || !validSessionBinding(data?.session_binding)) throw invalidTrackRequests(status);
-		return data.session_binding;
+		).then(({ data, status }) => {
+			if (status !== 200 || !validSessionBinding(data?.session_binding)) throw invalidTrackRequests(status);
+			if (this.session && data.protected_player === false) noteProtectedPlayer(data.session_binding, false);
+			return data.session_binding;
+		});
+		// A speculative check belongs to its list until that list fails. Page checks count in dispatch order.
+		if (this.session && purpose === 'page') rememberLikes(this.session, answer);
+		return answer;
 	}
 
 	async readTrackRequests(signal: AbortSignal): Promise<TrackRequestSummary> {
@@ -1002,16 +1070,22 @@ export class ApiClient {
 		return { release: { ...hit, ...state }, tracks };
 	}
 
-	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
-		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');
-		const { data, status } = await this.requestWithStatus<Partial<CreatedTrackRequest> | null>(
+	/** `release` is the release a song was picked on; only a recording request names one. */
+	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal, release?: string | null, place?: Place): Promise<CreatedTrackRequest> {
+		if ((place && (!release || !isCount(place.medium_no) || !isCount(place.track_no) || place.medium_no > 32767 || place.track_no > 32767)) ||
+			!isKind(kind) || !isTrackRequestMbid(mbid) || (release && (kind !== 'recording' || !isTrackRequestMbid(release))))
+			throw new TypeError('Invalid track request target');
+		const release_mbid = release ? release.toLowerCase() : null;
+		const { data, status } = await this.requestWithStatus<(Partial<CreatedTrackRequest> & { release_mbid?: unknown; place?: Place | null }) | null>(
 			TRACK_REQUESTS, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid }) }
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid, ...(release_mbid && { release_mbid }), place }) }
 		);
 		const outcome = data?.outcome;
 		if (!isTrackRequestId(data?.id) || (status === 201 ? outcome !== 'created'
 			: status !== 200 || (outcome !== 'joined' && outcome !== 'already_requested')) ||
-			data.kind !== kind || data.mbid !== mbid.toLowerCase() || !isText(data.title) || !isNullableText(data.artist_name))
+			data.kind !== kind || data.mbid !== mbid.toLowerCase() || (data.release_mbid ?? null) !== release_mbid ||
+			data.place?.medium_no !== place?.medium_no || data.place?.track_no !== place?.track_no ||
+			!isText(data.title) || !isNullableText(data.artist_name))
 			throw invalidTrackRequests(status);
 		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
 			artist_name: data.artist_name };
@@ -1074,6 +1148,27 @@ export class ApiClient {
 		return { user_id: userId, used, limit, period_start: start, period_end: end };
 	}
 
+	/** The body is validated by `readHeldTrack`, kept out of this shared bundle. */
+	async identifyAlbum(body: { files: unknown[]; releases: string[] }, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/identify`, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+			headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+	}
+
+	async putAlbumTrack(release: string, at: { disc: number; track: number }, file: Blob, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/tracks/${at.disc}/${at.track}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+			headers: { 'content-type': 'audio/flac' }, body: file }, ALBUM_TRACK_TIMEOUT_MS);
+	}
+
+	async completeAlbum(release: string, signal: AbortSignal): Promise<unknown> {
+		return this.albumCall(`${ADMIN_ALBUMS}/${release}/complete`, { method: 'POST', cache: 'no-store', redirect: 'error', signal });
+	}
+
+	private async albumCall(path: string, init: RequestInit, timeoutMs?: number): Promise<unknown> {
+		const { data, status } = await this.requestWithStatus<unknown>(path, init, { timeoutMs });
+		if (status !== 200) throw new ApiError(status, 'request_failed', 'Invalid album response', null, false);
+		return data;
+	}
+
 	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			ADMIN_API_PLAYBACK, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
@@ -1083,6 +1178,29 @@ export class ApiClient {
 			!holders.every(isApiPlaybackHolder) || !isCount(approved_total) || !isCount(holders_total) || !isCount(would_lose_total))
 			throw invalidApiPlayback(status);
 		return { switch: on, holders, approved_total, holders_total, would_lose_total };
+	}
+
+	async readPlanStreams(signal: AbortSignal): Promise<PlanStreams[]> {
+		const { data, status } = await this.requestWithStatus<{ plans?: PlanStreams[] } | null>(
+			ADMIN_PLAN_STREAMS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const plans = data?.plans;
+		if (status !== 200 || !Array.isArray(plans) || plans.length > 50 ||
+			!plans.every((row) => isTrackRequestPlanId(row?.plan_id) && isPlanStreams(row.max_concurrent_streams)) ||
+			new Set(plans.map(({ plan_id }) => plan_id)).size !== plans.length)
+			throw invalidPlanStreams(status);
+		return plans.map(({ plan_id, max_concurrent_streams }) => ({ plan_id, max_concurrent_streams }));
+	}
+
+	/** `expected` is the limit the owner was looking at. The API answers 409 once it is another one. */
+	async writePlanStreams(plan: string, value: number, expected: number, signal: AbortSignal): Promise<number> {
+		if (!isTrackRequestPlanId(plan) || !isPlanStreams(value) || !isPlanStreams(expected)) throw new TypeError('Invalid plan streams change');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_PLAN_STREAMS}/${plan}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ max_concurrent_streams: value, expected }) }
+		);
+		if (status !== 200 || data?.plan_id !== plan || data.max_concurrent_streams !== value) throw invalidPlanStreams(status);
+		return value;
 	}
 
 	async readRippingSuspects(signal: AbortSignal): Promise<RippingOverview> {
@@ -1229,7 +1347,13 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
+		{ expected, statusOnly, read, timeoutMs = API_REQUEST_TIMEOUT_MS, isPlaying }: {
+			expected?: string;
+			statusOnly?: (status: number) => boolean;
+			read?: (response: Response) => Promise<T>;
+			timeoutMs?: number;
+			isPlaying?: () => boolean;
+		} = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1243,6 +1367,8 @@ export class ApiClient {
 			throw new Error('API request must stay on the application origin');
 		}
 		const headers: Record<string, string> = {
+			...PAGE,
+			...(COOKIE_MUTATIONS.has(route) && KEEPS_UNSENT),
 			...((init.headers as Record<string, string> | undefined) ?? {}),
 			accept: 'application/json'
 		};
@@ -1275,9 +1401,9 @@ export class ApiClient {
 		let requestId: string | undefined;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			controller.abort(new DOMException(`request timed out after ${API_REQUEST_TIMEOUT_MS}ms`, 'TimeoutError'));
+			controller.abort(new DOMException(`request timed out after ${timeoutMs}ms`, 'TimeoutError'));
 			bodyDeadline.abort(controller.signal.reason);
-		}, API_REQUEST_TIMEOUT_MS);
+		}, timeoutMs);
 		try {
 			assertCurrent();
 			const signal = controller.signal;
@@ -1323,10 +1449,14 @@ export class ApiClient {
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
-				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				// A per-minute throttle, and a device syncing again too soon, are pacing, not a plan limit.
+				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)|^\/v1\/me\/devices\//.test(route);
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({
+					status: response.status, headers: response.headers, body, piecePlaying: isPlaying?.()
+				}) ?? null;
 				if (limits) assertCurrent();
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				failure.body = body;
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
 				if (parsed.code === 'turnstile_required' && typeof siteKey === 'string') failure.siteKey = siteKey;
 				const wait = response.headers.get('retry-after');
@@ -1338,7 +1468,7 @@ export class ApiClient {
 				return { data: undefined as T, status: 204, headers: response.headers };
 			}
 			try {
-				const data = (await Promise.race([aborted, binary ? response.blob() : readCappedJson(response, bodyDeadline.signal)])) as T;
+				const data = (await Promise.race([aborted, read ? read(response) : readCappedJson(response, bodyDeadline.signal)])) as T;
 				assertCurrent();
 				return { data, status: response.status, headers: response.headers };
 			} catch (error) {
@@ -1376,4 +1506,241 @@ export class ApiClient {
 			true
 		);
 	}
+}
+
+/** Starts `write` as `owner` once, or never. The lock keeps another account from signing in until it has settled, or `ms` at most: a hung write must not block a sign-out.
+ *  Kept here because a file of its own adds a chunk to every page's list, and /login is at its size limit. */
+export async function holdOwner<T>(owner: AccountSession, write: () => T | Promise<T>, ms = 2000) {
+	let sent: { reply: Promise<T> } | undefined;
+	// A slow browser can take too long to say whether an account is changing. Nothing has started then, so it is asked again.
+	for (let tries = 0; !sent && tries < 3 && owner.isCurrent(); tries++) await owner.run(() => {
+		sent = { reply: (async () => write())() };
+		return Promise.race([sent.reply, new Promise((resolve) => setTimeout(resolve, ms))]);
+	});
+	return sent;
+}
+
+/** Sends one request as `owner`. */
+export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient, owner: AccountSession) => Promise<T>): Promise<T> {
+	const sent = await holdOwner(owner, () => send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), owner), 0);
+	if (!sent) throw new Error('Account changed');
+	return sent.reply;
+}
+
+type ObservedAccount = ReturnType<typeof observeAccountSession>;
+
+/**
+ * Call it at the press, before anything waits. It sends for the listener who pressed (`asker`, if the page already holds their session) or for nobody.
+ * A press made during a sign-in, or on what the page still showed of an earlier listener, is nobody's. The next press works.
+ */
+export function bindPress(account: ObservedAccount, asker?: AccountSession) {
+	const known = asker ?? actingListener();
+	const leftBehind = account.prepare() && !known;
+	const presser: Listener = known ?? currentListener();
+	const marks = signInMarks(), nobodys = presser.interrupted ?? signingIn();
+	// The store then also hears when this session ends.
+	const captured = signInSettled().then(() => account.capture()).catch(() => undefined);
+	return {
+		fresh: presser.settledAtPress,
+		isCurrent: () => !leftBehind && presser.isCurrent(),
+		/** Whether to say that it failed. A listener who left while the press waited is told nothing. `kept`: the store has not changed listeners since. */
+		async tells(kept = true) {
+			// A page that finds out about a switch takes back what it has said, so it finds out first.
+			await captured;
+			return leftBehind || (kept && presser.isCurrent()) || await nobodys || !!await marks;
+		},
+		async send<T>(request: (api: ApiClient, owner: AccountSession) => Promise<T>): Promise<T> {
+			const owner = 'run' in presser ? presser as AccountSession : await captured;
+			if (leftBehind || !owner || await nobodys || !presser.isCurrent()) throw new Error('Account changed');
+			return asOwner(owner, request);
+		}
+	};
+}
+
+class NoAccountSession extends Error {}
+const SIGN_IN_TURNS = 3, FIRST_RETRY_MS = 1_000, LAST_RETRY_MS = 30_000;
+
+/** For a store that keeps something of the listener. Another sign-in can take the lock as soon as the last one lets go, so this waits again behind it. */
+export async function accountClient(account: ObservedAccount): Promise<ApiClient> {
+	for (let turn = 1; turn <= SIGN_IN_TURNS; turn++) {
+		await signInSettled();
+		account.prepare();
+		const owner = await account.capture();
+		if (owner) return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
+	throw new NoAccountSession('No account session');
+}
+
+/** Loads such a store again once its account has changed. While the browser cannot say who is signed in, that is asked again, less and less often. */
+export function reloadAfterSwitch(load: () => unknown) {
+	let wait = 0, timer: ReturnType<typeof setTimeout> | undefined;
+	return {
+		start() {
+			clearTimeout(timer);
+			wait = FIRST_RETRY_MS;
+			queueMicrotask(load);
+		},
+		failed(cause: unknown) {
+			clearTimeout(timer);
+			if (!wait || !(cause instanceof NoAccountSession)) return void (wait = 0);
+			timer = setTimeout(load, wait);
+			wait = Math.min(2 * wait, LAST_RETRY_MS);
+		},
+		done() {
+			clearTimeout(timer);
+			wait = 0;
+		}
+	};
+}
+
+// What follows is only for signed-in pages. In a file of its own it would be one more chunk, and each of those makes /login longer by its name in the lists of lazy files.
+
+/** What answers said of an account session's sign-in, and before that the last check of whose the data in this browser is. */
+const named = new WeakMap<AccountSession, string>(), checked = new WeakMap<AccountSession, string | undefined>();
+/** The last one that turned out to be over. Storage that takes no writes still tells of it. */
+let over: string | undefined;
+
+function libraryBinding(session: AccountSession) {
+	const [at, signIn] = storageOwner();
+	return at === session.generation && signIn !== over && validSessionBinding(signIn) ? signIn : undefined;
+}
+
+/** Only the first check can authorize a change. A later one can rule it out. */
+function checkedAtFirst(session: AccountSession): string | undefined {
+	if (!checked.has(session)) checked.set(session, libraryBinding(session));
+	return checked.get(session);
+}
+const signInOf = (session: AccountSession) => checkedAtFirst(session) ?? named.get(session);
+
+/** The page missed a sign-in. A new generation ends every session from before it, in every tab, as a sign-in in another tab does.
+ *  A browser that is busy skips it, so it is tried again for as long as the session is there. */
+async function missedSignIn(session: AccountSession) {
+	for (let tries = 0; tries < 3 && session.isCurrent(); tries++) {
+		if (tries) await signInSettled();
+		await session.run(() => {
+			over = signInOf(session);
+			try { window.localStorage.setItem(AUTH_GENERATION_KEY, crypto.randomUUID()); } catch {}
+			endSessions();
+		});
+	}
+}
+
+// Keep the first check, including a failure. A later one could name a different listener.
+const likes = new WeakMap<AccountSession, Promise<string | undefined>>();
+const conflicts = new WeakSet<AccountSession>();
+class ChoiceConflict extends Error {}
+
+function checkedBinding(owner: AccountSession, binding: unknown, expected?: string) {
+	if (!owner.isCurrent() || !validSessionBinding(binding)) return;
+	const known = signInOf(owner), current = libraryBinding(owner);
+	if ([expected, known, current].some((value) => value !== undefined && value !== binding)) {
+		conflicts.add(owner);
+		return;
+	}
+	return binding;
+}
+
+function rememberLikes({ owner, binding }: NonNullable<ApiClientOptions['session']>, answer: Promise<unknown>) {
+	checkedAtFirst(owner);
+	const checked = answer.then((value) => checkedBinding(owner, value, binding), () => undefined);
+	if (!likes.has(owner)) likes.set(owner, checked);
+}
+
+export const needsReload = (cause: unknown) => cause instanceof ApiError && !!cause.needsReload;
+const refused = (cause: unknown): cause is ApiError => cause instanceof ApiError && cause.status === 412;
+export const isOtherSignIn = (cause: unknown) => cause instanceof ChoiceConflict || refused(cause);
+
+/** The hidden list, the account settings or the taste profile, and whose the page got. Every change names that sign-in, and the API stores nothing (412) if the cookie
+ *  is of another one by then. That cookie can come without any other sign of it in the browser. `startOver` drops what the page got and asks again. */
+export function ownChoices(account: ObservedAccount, startOver: () => void) {
+	type Check = Promise<string | undefined>;
+	type Question = { session: AccountSession; earlier?: Check; unconfirmed?: Check; fallback?: Check; signIn: string | undefined | Check };
+	let last: Question | undefined;
+	return {
+		/** An answer for another sign-in than the page's is dropped. */
+		async read<T extends OfSignIn>(ask: (api: ApiClient) => Promise<T>, hidden = false) {
+			const api = await accountClient(account), session = heldAccountSession(), answer = ask(api);
+			let question: Question | undefined;
+			// A check started after a slow list fails could already be for the next listener.
+			const fallback = hidden && session && last?.session !== session && !signInOf(session) && !likes.has(session)
+				? api.readSessionBinding(session.signal, 'fallback').then((value) => checkedBinding(session, value), () => undefined) : undefined;
+			if (session) {
+				const first = last?.session !== session;
+				question = last = { session, earlier: likes.get(session), fallback, signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
+					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, (cause) => cause?.status === 401 ? undefined : fallback) : undefined) };
+			}
+			const { session_binding: its, ...choices } = await answer.catch((cause) => {
+				// Once the list has failed, an independent likes check cannot prove who opened the page.
+				if (last === question && question?.earlier) last = { ...question, unconfirmed: question.earlier, earlier: undefined };
+				if (session && fallback && cause?.status !== 401) likes.set(session, fallback);
+				throw cause;
+			});
+			if (session && validSessionBinding(its)) {
+				if ((signInOf(session) ?? its) !== its) {
+					await missedSignIn(session);
+					throw new Error('Account changed');
+				}
+				named.set(session, its);
+				if (last === question) last = { session, earlier: question?.earlier, signIn: signInOf(session) };
+			}
+			return choices;
+		},
+		/**
+		 * Call it at the press. It waits for the answer to the first question, which went out when the page opened. An answer to a later one, or to another
+		 * store, can be of someone who came since. Without a name only an API from before the names takes the change.
+		 */
+		press(asker?: AccountSession) {
+			const presser = bindPress(account, asker), session = heldAccountSession();
+			const question: Question | undefined = last?.session === session ? last : session && { session, signIn: checkedAtFirst(session) };
+			const check = session && likes.get(session), known = session && signInOf(session);
+			const [generation, binding] = session ? [] : storageOwner();
+			// A menu that just settled a switch can ask now. Never borrow a list that starts while the press waits.
+			const initial = presser.fresh && session && !check && !question?.signIn
+				? new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: session } }).readSessionBinding(session.signal).catch(() => undefined)
+				: undefined;
+			return {
+				...presser,
+				retryList: !!check && !!session && !checkedAtFirst(session),
+				async send(change: (api: ApiClient, named?: Named) => Promise<unknown>) {
+					let name = question && (checkedAtFirst(question.session) ?? await question.earlier ?? await question.signIn ?? await initial);
+					// A later check can confirm the original read, but cannot identify an otherwise unknown page.
+					if (!name && check && !question?.unconfirmed && (known || question?.fallback)) {
+						const confirmed = await check;
+						if (confirmed && (confirmed === known || confirmed === await question?.fallback)) name = confirmed;
+					}
+					await presser.send(async (api, owner) => {
+						const signIn = question?.session === owner ? name
+							: !session && generation === owner.generation && binding !== over && validSessionBinding(binding) ? binding : undefined;
+						// Another answer may have identified the page while this change was queued.
+						checkedBinding(owner, signIn);
+						if (conflicts.has(owner)) {
+							await missedSignIn(owner);
+							throw new ChoiceConflict('Account changed');
+						}
+						try {
+							await change(api, signIn ? { [SESSION_BINDING_HEADER]: signIn } : undefined);
+						} catch (cause) {
+							if (refused(cause) && owner.isCurrent()) {
+								if (signIn) await missedSignIn(owner);
+								else {
+									// An unconfirmed check can still reveal a switch, never authorize a retry.
+									const prior = await question?.unconfirmed;
+									if (prior) {
+										const current = await api.readSessionBinding(owner.signal, 'fallback').catch(() => undefined);
+										if (current && current !== prior) {
+											await missedSignIn(owner);
+											throw new ChoiceConflict('Account changed');
+										}
+									}
+									cause.needsReload = true;
+									if (last?.session !== owner || last === question) startOver();
+								}
+							}
+							throw cause;
+						}
+					});
+				}
+			};
+		}
+	};
 }
