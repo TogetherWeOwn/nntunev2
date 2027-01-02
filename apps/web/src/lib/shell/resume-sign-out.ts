@@ -6,9 +6,11 @@ import {
 } from '../auth-fence.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
 import { clearSignedInEmail } from '../signed-in-email.js';
+import { pushToast } from './toasts.js';
 
 const FETCH_TIMEOUT_MS = 15_000;
 const LEAVE_SETTLE_MS = 5_000;
+const DISPATCH_SETTLE_MS = 30_000;
 const LEAVE_POLL_MS = 500;
 const SW_REG_MS = 300;
 const SW_STATUS_MS = 30_000;
@@ -243,7 +245,7 @@ export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promi
 		};
 		try {
 			settle: if (marker.leftAt !== undefined) {
-				const swStatus = await querySignOutWorkerStatus(marker.id, guard.signal);
+				const swStatus = marker.dispatched ? null : await querySignOutWorkerStatus(marker.id, guard.signal);
 				if (swStatus?.handled) swHandled = true;
 				if (aborted || !matches(marker)) {
 					if (marker.binding) {
@@ -274,6 +276,7 @@ export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promi
 				if (!swStatus?.handled) {
 					while (true) {
 						const state = await verify();
+						if (readPendingSignOut()?.id !== marker.id) return false;
 						if (aborted || !matches(marker)) {
 							if (marker.binding) {
 								if (!matches(marker)) clearBoth(marker.id);
@@ -292,9 +295,36 @@ export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promi
 							await finishLocally();
 							return true;
 						}
-						if (state !== 'signed-in') return false;
-						const remaining = Math.min(LEAVE_SETTLE_MS, Math.max(0, LEAVE_SETTLE_MS - (Date.now() - marker.leftAt)));
-						if (remaining <= 0) break;
+						if (state !== 'signed-in' && !marker.dispatched) return false;
+						const settleMs = marker.dispatched ? DISPATCH_SETTLE_MS : LEAVE_SETTLE_MS;
+						const remaining = Math.min(settleMs, settleMs - (Date.now() - marker.leftAt));
+						if (remaining <= 0) {
+							if (!marker.dispatched) break;
+							// A dispatched request may have reached the server. Only a member can retry it.
+							if (state === 'signed-in') {
+								const expected = generation();
+								const everywhere = marker.path === '/v1/session/revoke-all';
+								pushToast(everywhere
+									? 'You’re still signed in. To retry, choose Sign out everywhere in Account security.'
+									: 'You’re still signed in. Try signing out again.', {
+									durationMs: 0,
+									alert: true,
+									action: everywhere ? {
+										label: 'Open Account security',
+										run: () => { if (generation() === expected) window.location.href = '/account/security'; }
+									} : {
+										label: 'Retry sign out',
+										run: () => {
+											void import('./sign-out.js').then(({ signOut }) => {
+												if (generation() === expected) return signOut();
+											});
+										}
+									}
+								});
+								clearBoth(marker.id);
+							}
+							return false;
+						}
 						await waitUnlessAborted(Math.min(LEAVE_POLL_MS, remaining), guard.signal);
 						if (aborted || !matches(marker)) {
 							if (marker.binding) {

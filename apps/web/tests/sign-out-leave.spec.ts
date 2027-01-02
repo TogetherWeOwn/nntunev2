@@ -15,6 +15,7 @@ class Site {
 	/** Who is still signed in, and every sign-out with who it was for. */
 	signedIn = new Set(['A', 'B']);
 	outs: string[] = [];
+	signOutRequests = 0;
 	/** How long an edit waits for its answer. */
 	slow = 0;
 	/** How long a sign-out response is held back (still sending Set-Cookie clear when it returns). */
@@ -151,8 +152,10 @@ class Site {
 			? json({ error: 'check your email and try again' }, this.magicFailStatus)
 			: json({ ok: true, email: `${this.magicUser.toLowerCase()}@example.test` }, 200, { 'set-cookie': `sid=${this.magicUser}; Path=/; HttpOnly` });
 		const who = /(?:^|; )sid=(\w)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
+		const isSignOut = method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname);
+		if (isSignOut) this.signOutRequests++;
 		if (!this.signedIn.has(who)) return json({ code: 'unauthorized', message: 'x', retryable: false }, 401);
-		if (method === 'POST' && /^\/v1\/session\/(logout|revoke-all)$/.test(pathname)) {
+		if (isSignOut) {
 			if (this.dropLogout) return void res.destroy();
 			const gate = this.logoutGate;
 			if (gate) {
@@ -161,12 +164,15 @@ class Site {
 			}
 			if (this.logoutFailStatus > 0) return json({ code: 'internal', message: 'boom', retryable: true }, this.logoutFailStatus);
 			this.outs.push(`${who} ${pathname.split('/').at(-1)}`);
+			const sessions = pathname.endsWith('/revoke-all') && who === 'A' && this.signedIn.has('C')
+				? ['A', 'C']
+				: [who];
 			if (this.logoutProcessSlow > 0) await new Promise<void>((done) => {
 				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutProcessSlow);
 				timer.unref?.();
 				this.timers.add(timer);
 			});
-			this.signedIn.delete(who);
+			for (const session of sessions) this.signedIn.delete(session);
 			if (this.logoutSlow > 0) await new Promise<void>((done) => {
 				const timer = setTimeout(() => { this.timers.delete(timer); done(); }, this.logoutSlow);
 				timer.unref?.();
@@ -422,6 +428,55 @@ for (const button of ['the account menu', 'Sign out everywhere'] as const) {
 	}
 }
 
+for (const failure of ['HTTP 500', 'connection reset'] as const) {
+	test(`sign-out ${failure} warns after reload and lets the member retry`, async ({ context, site }) => {
+		const button = 'the account menu';
+		const page = await edit(context, site, button, 1, 1500);
+		site.logoutFailStatus = failure === 'HTTP 500' ? 500 : 0;
+		site.dropLogout = failure === 'connection reset';
+		await pressAndWait(page, button);
+		await expect(page.getByText('Could not sign out. Please try again.')).toBeVisible();
+		// Chromium can retry the connection itself before fetch reports a reset.
+		const failedAttempts = site.signOutRequests;
+		expect(failedAttempts).toBeGreaterThan(0);
+
+		await page.clock.install();
+		await page.reload();
+		await page.clock.fastForward(30_000);
+		await expect(page.getByRole('alert')).toContainText('You’re still signed in.');
+		expect(site.signedIn.has('A')).toBe(true);
+		expect(site.signOutRequests).toBe(failedAttempts);
+
+		site.logoutFailStatus = 0;
+		site.dropLogout = false;
+		await page.getByRole('button', { name: 'Retry sign out' }).click();
+		await expect(page).toHaveURL(/\/login$/);
+		expect(site.outs).toEqual(['A logout']);
+		expect(site.signOutRequests).toBe(failedAttempts + 1);
+	});
+}
+
+test('reloading during a 7200 ms sign-out preserves a replacement sign-in in the same browser', async ({ context, site }) => {
+	const button = 'Sign out everywhere';
+	const page = await edit(context, site, button, 2, 1500);
+	site.logoutProcessSlow = 7200;
+	page.on('dialog', (dialog) => void dialog.accept());
+	await pressAndWait(page, button);
+	await expect.poll(() => site.outs).toEqual(['A revoke-all']);
+	await page.reload();
+
+	const signIn = await context.newPage();
+	await signIn.goto(`${site.origin}/auth/magic?token=b`);
+	await signIn.getByRole('button', { name: /sign in with this link/i }).click();
+	await expect(signIn).toHaveURL(/\/library$/);
+	await expect.poll(() => site.signedIn.has('A'), { timeout: 12_000 }).toBe(false);
+	expect((await context.request.get(`${site.origin}/v1/me/playlists`)).status()).toBe(200);
+	expect((await context.cookies(site.origin)).find(({ name }) => name === 'sid')?.value).toBe('B');
+	expect(site.outs).toEqual(['A revoke-all']);
+	expect(site.signOutRequests).toBe(1);
+	await expect(signIn.getByText('You’re still signed in.', { exact: false })).toHaveCount(0);
+});
+
 for (const button of buttons) {
 	const { press, sent } = BUTTONS[button];
 
@@ -457,6 +512,28 @@ for (const button of buttons) {
 		await page.waitForURL('**/login', { timeout: 15_000 });
 		expect([site.songs(), site.outs]).toEqual([2, [sent]]);
 	});
+
+	for (const action of ['reload', 'close'] as const) {
+		test(`${button}: ${action} after dispatch during a 7200 ms sign-out sends one request`, async ({ context, site }) => {
+			const page = await edit(context, site, button, 2, 1500);
+			site.logoutProcessSlow = 7200;
+			page.on('dialog', (dialog) => void dialog.accept());
+			await pressAndWait(page, button);
+			await expect.poll(() => site.outs).toEqual([sent]);
+			expect(site.signedIn.has('A')).toBe(true);
+			site.signedIn.add('C'); // A signs in again on a phone.
+			if (action === 'reload') await page.reload();
+			else await page.close();
+
+			await expect.poll(() => site.signedIn.has('A'), { timeout: 12_000 }).toBe(false);
+			expect(site.outs).toEqual([sent]);
+			if (action === 'reload') await expect(page).toHaveURL(/\/login$/, { timeout: 10_000 });
+			else await expectSignedOutPage(await context.newPage(), site.origin);
+			expect(site.outs).toEqual([sent]);
+			expect(site.signOutRequests).toBe(1);
+			expect(site.signedIn.has('C')).toBe(true);
+		});
+	}
 
 	test(`${button}: reload during a slow 3500 ms sign-out sends only one request`, async ({ context, site }) => {
 		const page = await edit(context, site, button, 2, 1500);

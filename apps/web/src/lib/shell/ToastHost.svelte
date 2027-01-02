@@ -23,7 +23,7 @@
 {#snippet items()}
 	{#each toasts as toast (toast.id)}
 		<div {@attach (node) => node.scrollIntoView({ block: 'nearest' })} class="nt-toast" data-testid="toast">
-			{#if toast.message}<span>{toast.message}</span>{/if}
+			{#if toast.message}<span role={toast.alert ? 'alert' : undefined}>{toast.message}</span>{/if}
 			{#if toast.requestId}<ErrorReference reference={toast.requestId} />{/if}
 			{#if toast.action}
 				<button type="button" onclick={() => onToastAction(toast)}>{toast.action.label}</button>

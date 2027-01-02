@@ -2232,10 +2232,13 @@ export async function afterEdits(
 		postCancel();
 		const genNow = generation();
 		if (answered && canTell && !markerWriteFailed && currentSignIn && genNow) {
-			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: genNow, leftAt: Date.now(), ...bindingField() });
+			writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: genNow, leftAt: Date.now(), dispatched: true, ...bindingField() });
 		}
 		return fetch(url, init).then((response) => {
-			if (answered && (response.ok || response.status === 401)) clearPendingSignOut(watchId);
+			if (answered) {
+				if (response.ok || response.status === 401) clearPendingSignOut(watchId);
+				else sendRejected = response.status >= 500;
+			}
 			return response;
 		}, (error) => {
 			if (answered && isTransportFailure(error)) sendRejected = true;
@@ -2338,20 +2341,14 @@ export async function afterEdits(
 			postCancel();
 			const rotated = sendRejected && !stale && !authPending() ? generation() : null;
 			if (answered && canTell && !markerWriteFailed && currentSignIn && rotated &&
-				writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: rotated, leftAt: Date.now(), ...bindingField() })) {
+				writePendingSignOut({ id: watchId, path, from: currentSignIn, gen: rotated, leftAt: Date.now(), dispatched: true, ...bindingField() })) {
 				holdLive = true;
-				const cleanup = () => {
-					clearTimeout(graceTimer);
-					window.removeEventListener?.('pagehide', onAbortLeave, true);
-					clearPendingSignOut(watchId);
-					releaseLiveLock();
-				};
 				const onAbortLeave = () => {
 					clearTimeout(graceTimer);
 					window.removeEventListener?.('pagehide', onAbortLeave, true);
 					releaseLiveLock();
 				};
-				const graceTimer = setTimeout(cleanup, SEND_ABORT_GRACE_MS);
+				const graceTimer = setTimeout(onAbortLeave, SEND_ABORT_GRACE_MS);
 				window.addEventListener?.('pagehide', onAbortLeave, true);
 			} else {
 				clearPendingSignOut(watchId);
