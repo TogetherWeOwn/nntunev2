@@ -25,6 +25,17 @@ const ONLY_ARTIST_SQL: &str = "SELECT a.mbid::text AS mbid, a.name FROM public.m
        HAVING count(DISTINCT r.artist_mbid) = 1 \
          AND bool_or(coalesce(g.secondary_types, 0) & 387 = 0))";
 
+const PACKED_ONLY_ARTIST_SQL: &str = "
+    SELECT a.mbid::text AS mbid, a.name
+    FROM mb_pruned.mb_artist_lookup(ARRAY(
+        SELECT min(c.artist_mbid::text)::uuid
+        FROM mb_pruned.mb_credits_for_recording($1::text::uuid) c
+        LEFT JOIN public.mb_release_group_info g ON g.release_group_mbid = c.release_group_mbid
+        WHERE c.artist_mbid <> ALL($2::text[]::uuid[])
+        HAVING count(DISTINCT c.artist_mbid) = 1
+           AND bool_or(coalesce(g.secondary_types, 0) & 387 = 0)
+    )) a";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreditedArtist {
     pub mbid: String,
@@ -71,8 +82,9 @@ impl Credit {
         recording: &str,
     ) -> Result<Option<Self>, tokio_postgres::Error> {
         let placeholders = &crate::mixes::PLACEHOLDER_ARTISTS[..];
-        db.query_typed_opt(
+        db.query_mirror_opt(
             ONLY_ARTIST_SQL,
+            PACKED_ONLY_ARTIST_SQL,
             &[(&recording, Type::TEXT), (&placeholders, Type::TEXT_ARRAY)],
         )
         .await?
