@@ -1526,7 +1526,7 @@ class MirrorPostgresTest(unittest.TestCase):
         self.sql(f"""INSERT INTO {loaded[0]} SELECT mbid, 0, mbid, 'Red', '' FROM public.mb_recording;
             INSERT INTO {loaded[1]} VALUES ('88888888-8888-4888-8888-888888888888', 'Red Bar');
             INSERT INTO public.mb_release_barcode VALUES ('55555555-5555-4555-8555-555555555555', '{1:014}');
-            GRANT SELECT, MAINTAIN ON public.mb_release_barcode TO {migrator};
+            GRANT SELECT ON public.mb_release_barcode TO {migrator};
             GRANT SELECT ON {", ".join(loaded)} TO {api};
             GRANT TRIGGER, UPDATE ON {deploy.CHECKPOINT} TO {migrator};
             GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(loaded)} TO {migrator}""")
@@ -1559,6 +1559,10 @@ class MirrorPostgresTest(unittest.TestCase):
                     build()
                 self.assertEqual((self.sql(packed_schema), self.sql(schema)), ("", planned))
                 self.sql(f"GRANT {right} ON {table} TO {migrator}")
+        with self.assertRaisesRegex(deploy.Refused, "compact_barcode_rights_missing"):
+            build()
+        self.assertEqual(self.sql(packed_schema), "")
+        self.sql(f"GRANT MAINTAIN ON public.mb_release_barcode TO {migrator}")
         build()
         self.assertEqual(self.sql(schema), planned)  # Or mirror-plan would refuse while a packed copy exists.
         with self.subTest("the packed copy's function on another table"):
@@ -1599,9 +1603,30 @@ class MirrorPostgresTest(unittest.TestCase):
                 refused("psql_failed", deploy.activate_compact, replay, api)
                 self.sql(f"DROP POLICY api_only ON {table}; ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
 
+        owner = self.role["partial"]
+        self.sql(f"""ALTER ROLE {owner} LOGIN PASSWORD 'synthetic-fixture-only';
+            ALTER TABLE public.mb_release_barcode OWNER TO {owner};
+            GRANT SELECT ON public.mb_release TO {owner}""")
+
+        def barcode(code: int, *, active: bool):
+            source = work / "barcodes.tsv"
+            source.write_text(f"55555555-5555-4555-8555-555555555555\t{code:014}\n")
+            self.assertEqual(self.sql(f"SELECT has_schema_privilege('{owner}', 'mb_pruned', 'USAGE')"), "f")
+            result = subprocess.run([sys.executable, "-I", str(Path(deploy.__file__).with_name("release_barcode_load.py")),
+                                     "load", str(source), "--pause", "0"], env={**self.env, "PGUSER": owner},
+                                    capture_output=True, text=True, timeout=30)
+            if active:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("packed barcode load requires write access", result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            return self.sql("SELECT barcode FROM public.mb_release_barcode")
+
+        self.assertEqual(barcode(2, active=False), f"{2:014}")
         for _ in range(2):  # A retry converges on the same grants.
             deploy.activate_compact(coordinator, replay, api)
             self.assertEqual(packed(), "t|" + " ".join(sorted((replay, api, other))))
+        self.assertEqual(barcode(3, active=True), f"{2:014}")  # The public upsert rolled back too.
         for reader in (api, other):
             self.assertEqual(self.sql(f"""SET ROLE {reader};
                 SELECT name FROM mb_pruned.mb_artist_like('%First%');
@@ -1630,6 +1655,7 @@ class MirrorPostgresTest(unittest.TestCase):
         self.assertEqual(shown("mb_pruned"), f"{recording}|New\nNew")
         deploy.undo_compact(coordinator)
         self.assertEqual(packed(), "f|")
+        self.assertEqual(barcode(4, active=False), f"{4:014}")
         self.assertEqual(shown("public"), f"{recording}|New\nNew")  # Before any packet, replay has nothing to hand back.
         for table in loaded:
             overlay = table.replace("public.mb_", "mb_pruned.delta_")

@@ -31,17 +31,38 @@ PACKED = UPSERT.format(layout="mb_pruned", releases="mb_pruned.mb_release_lookup
 # A compact build copies the row table under a lock, so look for its copy only after writing the rows.
 # The checkpoint's lock comes before the barcodes' own, in the order replay takes them.
 UPSERT_SQL = f"""\\.
-SELECT to_regclass('public.mb_release_barcode') IS NULL
-   AND to_regclass('mb_pruned.mb_release_barcode') IS NOT NULL AS rows_retired \\gset
-\\if :rows_retired
-\\else
+SELECT to_regclass('public.mb_release_barcode') IS NOT NULL AS have_rows \\gset
+\\if :have_rows
 {ROWS}
 \\endif
-SELECT to_regclass('mb_pruned.mb_release_barcode') IS NOT NULL AS compact \\gset
-\\if :compact
-SELECT FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
-{PACKED}
-\\endif
+-- Share COMPACT_GRANT_LOCK with staging_replay_deploy.py so activation and undo
+-- cannot change the marker or schema grants underneath this decision.
+SELECT pg_advisory_xact_lock_shared(392204, 164);
+DO $load$
+DECLARE
+    writable boolean;
+    active boolean;
+BEGIN
+    -- Qualified to_regclass raises 42501 when undo has revoked schema USAGE.
+    SELECT has_schema_privilege(n.oid, 'USAGE')
+       AND has_table_privilege(c.oid, 'SELECT')
+       AND has_table_privilege(c.oid, 'INSERT')
+       AND has_table_privilege(c.oid, 'UPDATE')
+    INTO writable
+    FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+    WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_release_barcode';
+
+    SELECT EXISTS (SELECT FROM pg_catalog.pg_class
+                   WHERE relnamespace = to_regnamespace('mb_pruned') AND relname = 'mb_cutover_active')
+    INTO active;
+    IF writable THEN
+        PERFORM FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
+        {PACKED}
+    ELSIF active OR to_regclass('public.mb_release_barcode') IS NULL THEN
+        RAISE EXCEPTION 'packed barcode load requires write access to mb_pruned.mb_release_barcode';
+    END IF;
+END
+$load$;
 COMMIT;
 """
 
