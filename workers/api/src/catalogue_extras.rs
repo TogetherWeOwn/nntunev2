@@ -394,15 +394,13 @@ async fn about(db: &impl PgQuery, mbid: &str) -> Result<Option<Value>, Error> {
             }))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let links = links
-        .iter()
-        .map(|r| {
-            Ok(json!({
-                "kind": r.try_get::<_, String>("kind")?,
-                "url": r.try_get::<_, String>("url")?,
-            }))
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
+    let mut kept = Vec::new();
+    for row in links {
+        let url: String = row.try_get("url")?;
+        if crate::catalogue_artist_extras::artist_url(&url) {
+            kept.push(json!({ "kind": row.try_get::<_, String>("kind")?, "url": url }));
+        }
+    }
     let begin = partial_date(row.try_get("begin_date")?, row.try_get("begin_prec")?);
     let end = partial_date(row.try_get("end_date")?, row.try_get("end_prec")?);
     Ok(Some(json!({
@@ -412,7 +410,7 @@ async fn about(db: &impl PgQuery, mbid: &str) -> Result<Option<Value>, Error> {
         "life_span": {"begin": begin, "end": end, "ended": row.try_get::<_, bool>("ended")?},
         "aliases": aliases,
         "genres": name_refs(&genres)?,
-        "links": links,
+        "links": kept,
     })))
 }
 

@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
+import { hideNoSongs } from '../helpers/hidden-list.js';
 
 export const title = 'Fixture Video Track';
 const linked = {
@@ -40,6 +41,7 @@ export async function openNowPlaying(page: Page, enabled = false) {
 		}
 		return route.abort();
 	});
+	await hideNoSongs(page);
 	await page.route('**/api/library', (route) => route.fulfill({
 		json: [linked, { id: 'video-unlinked', title: 'Unlinked Track', artist: linked.artist, streamUrl: linked.streamUrl }]
 	}));

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import {
+		ARTWORK_FALLBACK_ALT,
 		ARTWORK_PLACEHOLDER_SRC,
 		nextArtworkSrcAfterError,
 		resetFailedArtworkSrcOnChange,
@@ -20,7 +21,7 @@
 
 	let {
 		src = null,
-		alt = '',
+		alt,
 		fallbackSrc = ARTWORK_PLACEHOLDER_SRC,
 		class: className = '',
 		sizes,
@@ -35,6 +36,7 @@
 	let lastResolvedSrc = $state<string | null>(null);
 	let shownSrc = $derived(failedSrc === resolved.src ? fallbackSrc : resolved.src);
 	let isFallback = $derived(shownSrc === fallbackSrc);
+	let shownAlt = $derived(isFallback && resolved.alt === '' ? ARTWORK_FALLBACK_ALT : resolved.alt);
 	let srcset = $derived(sizes && !isFallback ? artSrcset(shownSrc) : undefined);
 	let tinted = $derived(color !== null && !isFallback);
 	let loadedSrc = $state<string | null>(null);
@@ -63,15 +65,15 @@
 </script>
 
 {#if fallbackFailed}
-	<span class={className} role="img" aria-label={resolved.alt} data-testid="track-artwork-fallback">
-		{resolved.alt}
+	<span class={className} role="img" aria-label={shownAlt} data-testid="track-artwork-fallback">
+		{shownAlt}
 	</span>
 {:else}
 	<img
 		src={shownSrc}
 		{srcset}
 		sizes={srcset ? sizes : undefined}
-		alt={resolved.alt}
+		alt={shownAlt}
 		class={[className, loadedSrc === shownSrc && 'loaded', tinted && 'tinted']}
 		style:background-color={tinted ? color : undefined}
 		loading={eager ? 'eager' : 'lazy'}

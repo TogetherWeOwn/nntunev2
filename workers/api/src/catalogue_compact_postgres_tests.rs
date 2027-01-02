@@ -150,7 +150,7 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
     for id in RELEASES {
         note!(id, store.catalogue_release(id).await.unwrap());
         note!(id, release_on(&mirror, id).await.unwrap());
-        let target = resolve_target_on(&mirror, TargetKind::Release, id).await;
+        let target = resolve_target_on(&mirror, TargetKind::Release, id, None).await;
         note!(id, target.unwrap());
     }
     for id in RELEASES {
@@ -158,9 +158,49 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
     }
     for id in RECORDINGS {
         note!(id, store.mb_duration_for(Some(id)).await.unwrap());
-        let target = resolve_target_on(&mirror, TargetKind::Recording, id).await;
-        note!(id, target.unwrap());
+        let target = resolve_target_on(&mirror, TargetKind::Recording, id, None)
+            .await
+            .unwrap();
+        if id == RECORDINGS[0] {
+            assert_eq!(
+                target.as_ref().map(|target| target.title.as_str()),
+                Some("Track")
+            );
+        }
+        note!(id, target);
     }
+    for medium_no in [None, Some(2), Some(3)] {
+        let place = medium_no.map(|medium_no| crate::member_playlists::Place {
+            medium_no,
+            track_no: 1,
+        });
+        let target = crate::track_requests::resolve_selection_on(
+            &mirror,
+            TargetKind::Recording,
+            RECORDINGS[0],
+            Some(RELEASES[1]),
+            place,
+        )
+        .await
+        .unwrap();
+        assert_eq!(target.is_some(), medium_no != Some(3));
+        if let Some(target) = &target {
+            assert_eq!(target.place, place);
+            assert_eq!(target.unique_place, None);
+        }
+        note!("repeated recording", target);
+    }
+    let repeated = store
+        .track_request_target(
+            TargetKind::Recording,
+            "10000000-0000-0000-0000-000000000009",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeated.artist_name.as_deref(), Some("Performer"));
     for query in [
         "album",
         "REISSUE",
@@ -174,6 +214,12 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
         "absent",
     ] {
         let hits = search_releases_on(&mut mirror, query).await.unwrap();
+        note!(query, hits);
+    }
+    for query in ["向日葵", "北極星"] {
+        let hits = search_releases_on(&mut mirror, query).await.unwrap();
+        assert_eq!(hits.len(), 20, "{query}");
+        assert_eq!(hits[0].title, "向日葵", "{query}");
         note!(query, hits);
     }
     let app = PgClient::new(app().await);
@@ -200,7 +246,7 @@ async fn performers(store: &PgStore) -> Vec<Option<String>> {
         "10000000-0000-0000-0000-000000000006",
         "10000000-0000-0000-0000-000000000008",
     ] {
-        let target = resolve_target_on(&mirror, TargetKind::Recording, id).await;
+        let target = resolve_target_on(&mirror, TargetKind::Recording, id, None).await;
         names.push(target.unwrap().and_then(|target| target.artist_name));
     }
     let art = catalogue_art::mirror_releases(store, &[COMPILATION.to_owned()]).await;
@@ -218,7 +264,10 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     let rows = read_all(&store).await;
     let row_performers = performers(&store).await;
     assert!(rows.iter().any(|(_, value)| value.contains("Red Bar")));
-    assert!(!rows.iter().any(|(_, value)| value.contains("radio edit")));
+
+    for expected in ["First pressing", "Printed version", "Track (radio edit)"] {
+        assert!(rows.iter().any(|(_, value)| value.contains(expected)));
+    }
 
     // A reader still on the row layout now fails instead of agreeing by accident.
     owner
@@ -238,14 +287,96 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     }
     assert_eq!(packed.len(), rows.len());
 
+    // A real permission error must survive while the marker is present, even
+    // when the ordinary statement would succeed.
+    let list = store.connect_mirror().await.unwrap();
+    let denied = list
+        .query_mirror("SELECT 1", "SELECT 1 FROM mb_artist", &[])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        denied.code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    assert!(list.compact_mirror());
+
+    // Hold separate packed readers for multi-row, optional, and transactional reads.
+    let reader = store.connect_mirror().await.unwrap();
+    let mut search = store.connect_mirror().await.unwrap();
+    assert!(reader.compact_mirror() && search.compact_mirror());
+    let release = release_on(&reader, RELEASES[0]).await.unwrap().unwrap();
+    let hits = search_releases_on(&mut search, "album").await.unwrap();
+    let mut tracks = store.connect_mirror().await.unwrap();
+    let mut detail = store.connect_mirror().await.unwrap();
+    assert!(tracks.compact_mirror() && detail.compact_mirror());
+    owner
+        .batch_execute(
+            "REFRESH MATERIALIZED VIEW mb_search_album;
+             REFRESH MATERIALIZED VIEW mb_search_track;
+             INSERT INTO mb_pruned.delta_recording_display_title VALUES
+                 ('10000000-0000-0000-0000-000000000001', 'Packed only', false)",
+        )
+        .await
+        .unwrap();
+    let target = resolve_target_on(&tracks, TargetKind::Recording, RECORDINGS[0], None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.title, "Packed only");
+    let library = store.catalogue_library(MEMBER).await.unwrap();
+    assert!(format!("{library:?}").contains("Packed only"));
+
     owner
         .batch_execute(
             "GRANT SELECT ON ALL TABLES IN SCHEMA public TO compact_reader;
              REVOKE ALL ON SCHEMA mb_pruned FROM compact_reader;
+             DELETE FROM mb_pruned.delta_recording_display_title
+                 WHERE recording_mbid = '10000000-0000-0000-0000-000000000001';
              DROP TABLE mb_pruned.mb_cutover_active",
         )
         .await
         .unwrap();
+    // Each stale client must abandon its failed snapshot before probing the
+    // marker. A probe inside the transaction would fail with 25P02.
+    let query = crate::catalogue_search::parse_search_query("q=Red&type=track").unwrap();
+    let found = tracks
+        .mirror_snapshot(async |tx| crate::catalogue_search::search_mirror(tx, &query, None).await)
+        .await
+        .unwrap();
+    assert!(found.tracks.iter().any(|hit| hit.title == "Red Bar"));
+    assert!(!tracks.compact_mirror());
+    let page = detail
+        .mirror_snapshot(async |tx| {
+            tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
+            crate::catalogue_detail::read(
+                tx,
+                crate::catalogue_detail::Kind::ReleaseGroup,
+                RELEASES[0],
+                None,
+            )
+            .await
+            .map_err(|_| StoreError)
+        })
+        .await
+        .unwrap();
+    assert!(page.is_some());
+    assert!(!detail.compact_mirror());
+
+    let rows_after = list
+        .query_mirror("SELECT 1", "SELECT 1 FROM mb_pruned.mb_cutover_active", &[])
+        .await
+        .unwrap();
+    assert_eq!(rows_after.len(), 1);
+    assert!(!list.compact_mirror());
+    assert_eq!(
+        release_on(&reader, RELEASES[0]).await.unwrap(),
+        Some(release)
+    );
+    assert_eq!(
+        search_releases_on(&mut search, "album").await.unwrap(),
+        hits
+    );
+    assert!(!reader.compact_mirror() && !search.compact_mirror());
     assert_eq!(read_all(&store).await, rows);
     assert_eq!(performers(&store).await, row_performers);
 

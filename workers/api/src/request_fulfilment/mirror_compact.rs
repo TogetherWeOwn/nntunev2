@@ -26,7 +26,7 @@ pub(super) const RECORDING_HINTS: &str = "
                  ORDER BY i.isrc LIMIT 20) AS isrcs,
            ARRAY(SELECT ean FROM (
                SELECT DISTINCT CASE WHEN b.barcode LIKE '0%' THEN substr(b.barcode, 2)
-                                    ELSE b.barcode END AS ean, b.release_mbid = rec.release_mbid AS own
+                                    ELSE b.barcode END AS ean, t.release_mbid = rec.release_mbid AS own
                FROM mb_pruned.mb_tracks_for_recording(rec.mbid) t
                JOIN mb_release_barcode b ON b.release_mbid = t.release_mbid
            ) found ORDER BY own DESC, ean LIMIT 12) AS barcodes
@@ -139,28 +139,46 @@ pub(super) const ALBUM_AT: &str = concat!(
         ORDER BY 1, rec.mbid LIMIT 2"
 );
 
+macro_rules! packed_edition {
+    () => {
+        "edition AS (
+    SELECT e.mbid, e.release_group_mbid, e.year,
+           (SELECT array_agg((medium_no, track_no, recording_mbid) ORDER BY medium_no, track_no)
+            FROM mb_pruned.mb_tracks_for_release(e.mbid)) AS tracks
+    FROM mb_pruned.mb_release_lookup(ARRAY[$2::text::uuid]) e
+)"
+    };
+}
+
+macro_rules! packed_pressing {
+    () => {
+        "r.release_group_mbid = e.release_group_mbid AND r.year = e.year
+    AND (SELECT array_agg((x.medium_no, x.track_no, x.recording_mbid) ORDER BY x.medium_no, x.track_no)
+         FROM mb_pruned.mb_tracks_for_release(r.mbid) x) = e.tracks"
+    };
+}
+
 pub(super) const BARCODE_AT: &str = concat!(
-    "
-    WITH group_releases AS (",
-    release_group!("$2"),
-    "), edition AS (
-        SELECT array_agg(recording_mbid ORDER BY medium_no, track_no) AS recordings
-        FROM mb_pruned.mb_tracks_for_release($2::text::uuid)
+    "WITH ",
+    packed_edition!(),
+    ", carriers AS (
+        SELECT r.mbid, COALESCE($1 AND (r.mbid = e.mbid OR (",
+    packed_pressing!(),
+    ")), false) AS pressing
+        FROM mb_release_barcode b
+        CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]) r
+        LEFT JOIN edition e ON true
+        WHERE b.barcode = $5 AND EXISTS (SELECT FROM mb_cc0_refresh_state s
+            WHERE (to_jsonb(s) ->> 'filled_sequence')::int8 = s.sequence)
     )
-    SELECT DISTINCT ON (1) CASE WHEN $1 THEN $2 ELSE r.mbid::text END AS release,
+    SELECT DISTINCT ON (1) CASE WHEN c.pressing THEN $2 ELSE c.mbid::text END AS release,
            rec.mbid::text AS recording
-    FROM mb_release_barcode b
-    CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]) r
-    CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(r.mbid) t
+    FROM carriers c
+    CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(c.mbid) t
     CROSS JOIN LATERAL mb_pruned.mb_recording_lookup(ARRAY[t.recording_mbid]) rec
-    WHERE b.barcode = $5
-      AND (($1 AND (r.mbid = $2::text::uuid OR (r.mbid IN (SELECT mbid FROM group_releases)
-             AND r.year = (SELECT year FROM mb_pruned.mb_release_lookup(ARRAY[$2::text::uuid]))
-             AND (SELECT array_agg(x.recording_mbid ORDER BY x.medium_no, x.track_no)
-                  FROM mb_pruned.mb_tracks_for_release(r.mbid) x) = (SELECT recordings FROM edition))))
-        OR (NOT $1 AND rec.mbid = $2::text::uuid))
+    WHERE ($1 OR rec.mbid = $2::text::uuid)
       AND t.medium_no = $3 AND t.track_no = $4
-      AND EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release(r.mbid) y
+      AND EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release(c.mbid) y
                   CROSS JOIN LATERAL mb_pruned.mb_recording_isrcs(y.recording_mbid))
       AND rec.duration_ms IS NOT NULL AND abs(rec.duration_ms::bigint - $6) <= $7
       AND ($8::text IS NULL
@@ -169,13 +187,16 @@ pub(super) const BARCODE_AT: &str = concat!(
     ORDER BY 1, rec.mbid LIMIT 2"
 );
 
-pub(super) const GROUP_BARCODE: &str = "
-    SELECT EXISTS (SELECT FROM mb_release_barcode b
-             CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]) r
-             WHERE b.barcode = $2 AND r.mbid <> $1::text::uuid AND r.release_group_mbid =
-               (SELECT release_group_mbid FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid])))
-           AND NOT EXISTS (SELECT FROM mb_release_barcode
-             WHERE release_mbid = $1::text::uuid AND barcode = $2) AS known";
+pub(super) const GROUP_BARCODE: &str = concat!(
+    "WITH ", packed_edition!(), " SELECT EXISTS (
+        SELECT FROM mb_release_barcode b
+        CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]) r
+        JOIN edition e ON e.release_group_mbid = r.release_group_mbid
+        WHERE b.barcode = $1 AND r.mbid <> e.mbid
+          AND (NOT EXISTS (SELECT FROM mb_release_barcode WHERE release_mbid = e.mbid AND barcode = $1)
+               OR NOT COALESCE(", packed_pressing!(), ", false))
+    ) AS known"
+);
 
 pub(super) const ALBUM_FILES: &str = concat!(
     "
@@ -192,16 +213,12 @@ pub(super) const ALBUM_FILES: &str = concat!(
         JOIN jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text)
           ON (e.medium_no, e.track_no) = (f.disc, f.track)
         WHERE f.isrc IN (SELECT mb_pruned.mb_recording_isrcs(e.recording_mbid))
+          AND NOT EXISTS (SELECT FROM mb_pruned.mb_isrc_recordings(ARRAY[f.isrc]) o
+                          WHERE o.recording_mbid <> e.recording_mbid)
     )
     SELECT h.release_mbid::text AS release, array_agg(h.disc ORDER BY h.disc, h.track) AS discs,
            array_agg(h.track ORDER BY h.disc, h.track) AS tracks,
-           h.release_mbid = $1::text::uuid OR COALESCE(
-             (SELECT year FROM mb_pruned.mb_release_lookup(ARRAY[h.release_mbid]))
-               = (SELECT year FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid]))
-             AND (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no)
-                  FROM mb_pruned.mb_tracks_for_release(h.release_mbid))
-               = (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no)
-                  FROM mb_pruned.mb_tracks_for_release($1::text::uuid)), false) AS same_edition
+           h.release_mbid = $1::text::uuid AS same_edition
     FROM hits h JOIN (SELECT release_mbid, count(*) AS n FROM expected GROUP BY 1) s
       USING (release_mbid)
     GROUP BY h.release_mbid, s.n
@@ -216,23 +233,47 @@ pub(super) const TRACKLIST: &str = "
                  ELSE (SELECT release_mbid FROM mb_pruned.mb_recording_lookup(ARRAY[$2::text::uuid])) END
         ]) r
     )
-    SELECT rel.mbid::text AS release, a.name AS artist_name, t.medium_no::int8 AS disc,
-           t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms
+    SELECT rel.mbid::text AS release, a.name AS album_artist, t.medium_no::int8 AS disc,
+           t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms,
+           coalesce(/* titles:begin */(SELECT t.title FROM mb_cc0_refresh_state s
+             WHERE s.singleton AND s.titles_sequence = s.sequence), /* titles:end */NULL) AS printed
     FROM rel CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(rel.mbid) t
     CROSS JOIN LATERAL mb_pruned.mb_recording_lookup(ARRAY[t.recording_mbid]) rec
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[rel.artist_mbid]) a ON true
     WHERE t.medium_no > 0 AND t.track_no > 0
-      AND NOT EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release(rel.mbid) x
-                      CROSS JOIN LATERAL mb_pruned.mb_recording_isrcs(x.recording_mbid))
+      AND ($3 OR NOT EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release(rel.mbid) x
+                      CROSS JOIN LATERAL mb_pruned.mb_recording_isrcs(x.recording_mbid)))
     ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
 pub(super) const ALBUM_POSITIONS: &str = "
     SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track
     FROM mb_pruned.mb_tracks_for_release($1::text::uuid) t
     WHERE t.medium_no > 0 AND t.track_no > 0
-      AND NOT EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release($1::text::uuid) x
-                      CROSS JOIN LATERAL mb_pruned.mb_recording_isrcs(x.recording_mbid))
     ORDER BY 1, 2 LIMIT 201";
+
+pub(super) const ELSEWHERE: &str = "
+    SELECT DISTINCT ON (rec.mbid) t.medium_no::int8 AS disc,
+           t.track_no::int8 AS track, rec.mbid::text AS recording, rec.title, rec.duration_ms, NULL AS printed
+    FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid]) r
+    CROSS JOIN LATERAL mb_pruned.mb_linked_releases(r.release_group_mbid, 'group') AS s(release_mbid)
+    CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(s.release_mbid) t
+    CROSS JOIN LATERAL mb_pruned.mb_recording_lookup(ARRAY[t.recording_mbid]) rec
+    WHERE s.release_mbid <> r.mbid AND t.medium_no > 0 AND t.track_no > 0
+      AND NOT EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release(r.mbid) o
+                      WHERE o.recording_mbid = t.recording_mbid)
+    ORDER BY rec.mbid, s.release_mbid, t.medium_no, t.track_no LIMIT 201";
+
+pub(super) const MISNAMED: &str = "
+    SELECT c.n AS n
+    FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS c(claim, code, of, n)
+    WHERE CASE c.claim
+        WHEN 'isrc' THEN EXISTS (SELECT FROM mb_pruned.mb_isrc_recordings(ARRAY[c.code]))
+            AND c.code NOT IN (SELECT mb_pruned.mb_recording_isrcs(c.of::uuid))
+        ELSE (EXISTS (SELECT FROM mb_release_barcode b WHERE b.release_mbid = c.of::uuid)
+            OR EXISTS (SELECT FROM mb_release_barcode b WHERE b.barcode = c.code))
+            AND NOT EXISTS (SELECT FROM mb_release_barcode b
+                WHERE b.release_mbid = c.of::uuid AND b.barcode = c.code)
+    END";
 
 #[cfg(any(
     all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
@@ -246,7 +287,7 @@ pub(super) const OCCURRENCE: &str = "
         FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) own WHERE $2 IS NULL
     )
     SELECT rel.mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
-           rec.title, a.name, rel.title
+           rec.title, a.name AS album_artist, rel.title
     FROM wanted w
     CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[w.mbid]) rel
     CROSS JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[rel.artist_mbid]) a
