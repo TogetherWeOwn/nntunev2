@@ -12,7 +12,7 @@
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { addTrack, currentTrack, selectTrack } from '#lib/player/queue.js';
-	import { shuffled } from '#lib/catalogue/play.js';
+	import { resumeTrack, shuffled } from '#lib/catalogue/play.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
@@ -145,7 +145,7 @@
 		{#if listing.loading}<p role="status" class="nt-visually-hidden">Loading new songs…</p>{/if}
 		<ActionRow
 			canPlay={shown.length > 0} playLabel="Play New on NNTune" playing={playing && inList}
-			onplay={() => (inList ? void player.media.playCurrent() : playAll())} onpause={() => player.media.pauseCurrent()}
+			onplay={() => (inList ? void resumeTrack(player, listing.account?.owner) : playAll())} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => playAll(shuffled(shown))}
 			menu={[
 				{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },

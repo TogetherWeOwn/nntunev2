@@ -1,6 +1,7 @@
 import { expect, type Page, type Request, type Route } from '@playwright/test';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import * as library from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 import { serveRangedAudio, test } from './helpers/private-music-fixture.js';
 
 const SECONDS = 120;
@@ -537,4 +538,99 @@ for (const [path, title] of [
 			await expect.poll(() => time(page)).toBeGreaterThan(0);
 		});
 	}
+}
+
+const daylistTitle = 'Harbor morning';
+const sessionFailure = 'We couldn’t verify your playback session. Try Play again.';
+
+async function queuePageSong(page: Page, title: string) {
+	await page.getByRole('main').getByRole('button', { name: `More options for ${title}`, exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
+}
+
+async function queueWithoutSession(page: Page, origin: string, collection: 'daylist' | 'album') {
+	await signIn(page, origin, []);
+	await page.route(`${origin}/v1/me/daylist*`, (route) => route.fulfill({
+		json: { slot: '2026-01-01-morning', part: 'morning', title: daylistTitle, subtitle: '', tracks: [song, radioSong], reason: null }
+	}));
+	await page.route(`${origin}/v1/release-groups/${album.mbid}*`, (route) => route.fulfill({ json: { album, tracks: [song, radioSong], versions: [] } }));
+	const check = `${origin}/v1/me/likes/session`;
+	const fail = (route: Route) => route.fulfill({ status: 503 });
+	await page.route(check, fail);
+	await page.goto(origin + (collection === 'daylist' ? '/daylist' : `/album/${album.mbid}`));
+	const failed = page.waitForResponse((response) => response.url() === check && response.status() === 503);
+	await queuePageSong(page, song.title);
+	await failed;
+	await expect(page.getByTestId('mini-player')).toContainText(song.title);
+	return () => page.unroute(check, fail);
+}
+
+for (const recovers of [true, false]) {
+	test(`Play on Daylist ${recovers ? 'recovers from a failed session read' : 'explains a persistent session failure'}`, async ({ page, origin }) => {
+		const recover = await queueWithoutSession(page, origin, 'daylist');
+		if (recovers) await recover();
+		await page.getByRole('main').getByRole('button', { name: `Play ${daylistTitle}`, exact: true }).click();
+		if (recovers) await expect.poll(() => time(page)).toBeGreaterThan(0);
+		else {
+			await expect(page.getByText(sessionFailure)).toBeVisible();
+			await expect(page.getByTestId('audio-player')).toHaveCount(0);
+		}
+	});
+}
+
+test('the player bar exposes Play only after the queued song has a verified session', async ({ page, origin }) => {
+	const recover = await queueWithoutSession(page, origin, 'daylist');
+	const play = page.getByTestId('player-bar').getByRole('button', { name: 'Play', exact: true });
+	await expect(play).toHaveCount(0);
+	await recover();
+	await queuePageSong(page, radioSong.title);
+	await play.click();
+	await expect.poll(() => time(page)).toBeGreaterThan(0);
+	await expect(nowPlaying(page)).toContainText(song.title);
+});
+
+test('Add to queue during a Play session retry keeps the original song playing', async ({ page, origin }) => {
+	const recover = await queueWithoutSession(page, origin, 'album');
+	await recover();
+	const held = Promise.withResolvers<Route>();
+	const checkUrl = `${origin}/v1/me/likes/session`;
+	await routeOnce(page, checkUrl, (route) => { held.resolve(route); });
+	await Promise.all([
+		page.waitForRequest(checkUrl, { timeout: 5000 }),
+		page.getByRole('main').getByRole('button', { name: `Play ${album.title}`, exact: true }).click()
+	]);
+	const check = await held.promise;
+	await queuePageSong(page, radioSong.title);
+	await library.openQueue(page);
+	await expect(page.getByTestId('queue-item')).toContainText([song.title, radioSong.title]);
+	await check.fallback();
+	await expect.poll(() => time(page)).toBeGreaterThan(0);
+	await expect(nowPlaying(page)).toContainText(song.title);
+});
+
+for (const [path, title] of [['/library/liked', 'Liked Songs'], ['/library/tracks', 'New on NNTune']]) {
+	test(`${title} only exposes queue actions after library session verification`, async ({ page, origin }) => {
+		await signIn(page, origin, [{ ...listedSong, like_target_id: mbid }]);
+		await page.route(`${origin}/v1/me/likes`, (route) => route.fulfill({
+			json: { session_binding: 'A'.repeat(43), items: [{ kind: 'track', target_id: mbid, created_at: 1700000000 }] }
+		}));
+		const check = `${origin}/v1/me/likes/session`;
+		const fail = (route: Route) => route.fulfill({ status: 503 });
+		await page.route(check, fail);
+		await page.goto(origin + path);
+		const main = page.getByRole('main');
+		const play = main.getByRole('button', { name: `Play ${title}`, exact: true });
+		const retry = main.getByRole('button', { name: /^(Retry|Try again)$/ });
+		await expect(retry).toBeVisible();
+		await expect(play).toHaveCount(0);
+		await expect(main.getByTestId('track-more')).toHaveCount(0);
+		await page.unroute(check, fail);
+		await retry.click();
+		await expect(play).toBeVisible();
+		await main.getByTestId('track-more').click();
+		await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
+		await expect(nowPlaying(page)).toContainText(song.title);
+		await play.click();
+		await expect.poll(() => time(page)).toBeGreaterThan(0);
+	});
 }
