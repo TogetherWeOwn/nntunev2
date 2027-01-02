@@ -367,10 +367,50 @@ for (const button of ['the account menu', 'Sign out everywhere'] as const) {
 			const page = await edit(context, site, button, 1, 0);
 			await fillLocalStorage(page, headroom);
 			page.on('dialog', (dialog) => void dialog.accept());
-			const startedAt = Date.now();
+			const warning = 'Some playlist changes couldn’t be confirmed. Try signing out again.';
+			const timing = await page.evaluateHandle(({ button, warning }) => {
+				const times = { start: null as number | null, seenAt: null as number | null };
+				if (button === 'the account menu') {
+					const onClick = (event: MouseEvent) => {
+						const item = event.target instanceof Element && event.target.closest('button[role="menuitem"]');
+						if (!item || item.textContent?.trim() !== 'Sign out') return;
+						times.start = performance.now();
+						document.removeEventListener('click', onClick, true);
+					};
+					document.addEventListener('click', onClick, true);
+				} else {
+					const confirm = window.confirm;
+					window.confirm = (message) => {
+						const accepted = confirm.call(window, message);
+						if (accepted && message === 'Sign out on every device?') {
+							times.start = performance.now();
+							window.confirm = confirm;
+						}
+						return accepted;
+					};
+				}
+
+				const recordWarning = () => {
+					const seenAt = performance.now();
+					const toasts = document.querySelectorAll('[data-testid="toast"] > span');
+					if (!Array.from(toasts).some((toast) => toast.textContent === warning)) return;
+					times.seenAt = seenAt;
+					observer.disconnect();
+				};
+				const observer = new MutationObserver(recordWarning);
+				observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+				recordWarning();
+				return times;
+			}, { button, warning });
+
 			await press(page);
-			await expect(page.getByText('Some playlist changes couldn’t be confirmed. Try signing out again.')).toBeVisible({ timeout: 8_000 });
-			expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4_800);
+			await expect(page.getByText(warning, { exact: true })).toBeVisible({ timeout: 8_000 });
+			const { start, seenAt } = await timing.jsonValue();
+			await timing.dispose();
+			if (start === null || seenAt === null) throw new Error('Missing sign-out confirmation or warning timestamp');
+			const elapsed = seenAt - start;
+			expect(elapsed, 'milliseconds from sign-out confirmation to warning').toBeGreaterThanOrEqual(4_900);
+			expect(elapsed, 'milliseconds from sign-out confirmation to warning').toBeLessThanOrEqual(8_000);
 			expect([site.songs(), site.outs]).toEqual([5, []]);
 			expect(site.signedIn.has('A')).toBe(true);
 			release();
