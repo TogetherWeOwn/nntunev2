@@ -69,14 +69,19 @@ crowded AS MATERIALIZED (
     WHERE (SELECT value FROM tagged) AND artist IS NOT NULL AND title <> ''
     GROUP BY title, artist, whole HAVING count(*) = 20),
 live_groups AS MATERIALIZED (
-    -- Find live groups by title prefix, artist and title, or tag. Deduplicate the
-    -- groups before reading their release counts and leave groups in the view to the view.
+    -- Exclude view rows before UNION deduplicates the live candidates. Keep the
+    -- ordinary title prefix unbounded and visible to the anti join planner.
+    SELECT g.mbid, g.name, g."type", g.artist_mbid
+    FROM public.mb_release_group g CROSS JOIN tagged t
+    WHERE NOT t.value AND $1 <> '' AND lower(left(g.name, 200)) COLLATE "C" LIKE $3 || '%'
+      AND ($4::text[] IS NULL OR g.mbid = ANY($4::text[]::uuid[]))
+      AND NOT EXISTS (SELECT FROM public.mb_search_album v WHERE v.mbid = g.mbid)
+    UNION
     SELECT g.mbid, g.name, g."type", g.artist_mbid
     FROM ((SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group CROSS JOIN tagged t
-           WHERE $1 <> '' AND lower(left(name, 200)) COLLATE "C" LIKE $3 || '%'
+           WHERE t.value AND $1 <> '' AND lower(left(name, 200)) COLLATE "C" LIKE $3 || '%'
              AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[]))
-           ORDER BY CASE WHEN t.value THEN lower(left(name, 200)) COLLATE "C" END
-           LIMIT CASE WHEN (SELECT value FROM tagged) THEN 300 END)
+           ORDER BY lower(left(name, 200)) COLLATE "C" LIMIT 300)
           UNION
           (SELECT mbid, name, "type", artist_mbid FROM public.mb_release_group
            WHERE $6::text IS NOT NULL AND lower(left(name, 200)) COLLATE "C" LIKE substr($6, 2, length($6) - 2) || '%'
@@ -188,16 +193,29 @@ cand AS (
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
        a.artist_mbid::text AS artist_mbid, h.artist_name AS artist
 FROM (SELECT c.mbid, c.name, c.artist_name,
-             -- An ASCII query at the start of the title followed by a space is a
-             -- complete trigram extent. The artist can only add trigrams, so it
-             -- cannot improve similarity over the title and word similarity is 1.
-             CASE WHEN $1 COLLATE "C" ~ '^[A-Za-z0-9 ]+$' AND starts_with(lower(c.name), lower($1) || ' ')
-                  THEN greatest(similarity(c.name, $1), 0.8::double precision)
-                  ELSE greatest(similarity(c.name, $1), similarity(c.search_text, $1),
-                                0.8 * word_similarity($1, c.search_text))
+             -- An unfinished ASCII word of k = 2 or 3 characters shares its first k
+             -- padded trigrams with the title. If the last pair never occurs again,
+             -- the query's final (space-padded) trigram is absent even in the artist.
+             -- Word similarity is exactly k/(k+1). The next letter and the first
+             -- word's ending add two distinct non-query trigrams, so both whole
+             -- similarities are <= k/(k+3) <= 0.8*k/(k+1). Keep pg_trgm's real
+             -- precision before weighting, and include only the prefix bonus.
+             CASE WHEN $1 COLLATE "C" ~ '^[A-Za-z0-9]{2,3}$' AND $3 = lower($1) AND lower('I') = 'i'
+                       AND lower(left(c.name, length($1))) = $3
+                       AND substr(c.name, length($1) + 1, 1) COLLATE "C" ~ '^[A-Za-z0-9]$'
+                       AND octet_length(c.search_text) = length(c.search_text)
+                       AND strpos(substr(lower(c.search_text COLLATE "C"), length($1)), right($3, 2)) = 0
+                  THEN 0.8 * (length($1)::real / (length($1) + 1)::real) + 0.35
+                  ELSE
+                    -- A complete leading word sequence already has word similarity 1.
+                    CASE WHEN $1 COLLATE "C" ~ '^[A-Za-z0-9 ]+$' AND starts_with(lower(c.name), lower($1) || ' ')
+                         THEN greatest(similarity(c.name, $1), 0.8::double precision)
+                         ELSE greatest(similarity(c.name, $1), similarity(c.search_text, $1),
+                                       0.8 * word_similarity($1, c.search_text))
+                    END
+                    + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END
+                    + CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END
              END
-             + CASE WHEN lower(c.name) LIKE $3 || '%' AND ($13::text IS NULL OR c.name ~* ('^' || $13)) THEN 0.35 ELSE 0 END
-             + CASE WHEN lower(c.name) LIKE $3 AND ($13::text IS NULL OR c.name ~* ('^' || $13 || '$')) THEN 0.5 ELSE 0 END
              + 0.3 * ln(1 + c.releases) AS score
       FROM cand c
       ORDER BY score DESC, c.name ASC, c.mbid ASC LIMIT $2) h

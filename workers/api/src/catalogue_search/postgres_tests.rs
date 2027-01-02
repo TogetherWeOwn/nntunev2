@@ -1027,6 +1027,17 @@ async fn ordinary_album_search_ranks_every_match_before_the_top_twenty() {
                 1980 + n % 40 AS year
          FROM (VALUES ('view', 'Zzviewrank'), ('live', 'Zzliverank'), ('pair', 'Zzpairrank')) k(kind, prefix)
          CROSS JOIN generate_series(1, 960) n;
+         -- Broad partial words tie on word similarity. A complete word later in
+         -- the title or artist can outrank them, even past the old prefix cap.
+         INSERT INTO album_rank_fixture
+         SELECT md5('music' || n)::uuid, md5('artist music' || n)::uuid,
+                CASE WHEN n = 959 THEN 'Mu Mus' ELSE 'Independent Artist' END,
+                CASE WHEN n = 960 THEN 'Music Z Mu Mus'
+                     WHEN n = 958 THEN 'Music Édition'
+                     WHEN n = 957 THEN 'Music Museum'
+                     ELSE 'Music Band ' || n || ' From a Long Collection of Studio Recordings and Other Works'
+                END, 2, 2001
+         FROM generate_series(1, 960) n;
          INSERT INTO public.mb_artist (mbid, name)
            SELECT DISTINCT artist_mbid, artist FROM album_rank_fixture;
          INSERT INTO public.mb_release_group (mbid, name, artist_mbid, type)
@@ -1046,7 +1057,13 @@ async fn ordinary_album_search_ranks_every_match_before_the_top_twenty() {
     .await
     .unwrap();
 
-    for text in ["zzviewrank", "zzliverank", "zzrank artist zzpairrank"] {
+    for text in [
+        "zzviewrank",
+        "zzliverank",
+        "zzrank artist zzpairrank",
+        "mu",
+        "mus",
+    ] {
         let expected: Vec<_> = tx
             .query(
                 "SELECT mbid::text, title, artist, artist_mbid::text, year::smallint, 'Album'::text
