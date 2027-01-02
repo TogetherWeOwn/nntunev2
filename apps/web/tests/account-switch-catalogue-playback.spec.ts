@@ -926,17 +926,15 @@ for (const how of ['missed', 'refused by storage'] as const) {
 	});
 }
 
-/** The page cannot list the browser's caches, as often as `cachesFail` says. */
+/** The page cannot list the browser's caches, until cache listing is restored. */
 const failCaches = () => {
 	const real = CacheStorage.prototype.keys;
 	CacheStorage.prototype.keys = function (this: CacheStorage) {
-		const left = Number(Reflect.get(window, 'cachesFail') ?? 0);
-		if (!left) return real.call(this);
-		Reflect.set(window, 'cachesFail', left - 1);
+		if (!Reflect.get(window, 'cachesFail')) return real.call(this);
 		return Promise.reject(new DOMException('no', 'UnknownError'));
 	};
 };
-const cachesFail = (page: Page, times: number) => page.evaluate((left) => { Reflect.set(window, 'cachesFail', left); }, times);
+const cachesFail = (page: Page, blocked: boolean) => page.evaluate((fail) => { Reflect.set(window, 'cachesFail', fail); }, blocked);
 
 for (const item of [HIDE, SONG_RADIO]) test(`${item} does nothing for the next listener when the browser could not list its caches, neither when the menu opened nor at the press`, async ({ context, page, origin }) => {
 	const { plays } = await serve(context, origin);
@@ -945,15 +943,25 @@ for (const item of [HIDE, SONG_RADIO]) test(`${item} does nothing for the next l
 	await signIn(page, origin, 'A');
 	await page.goto(origin + openPages.search[0]);
 	await expect(rows(page).first()).toContainText('A Search Song 1');
-	await cachesFail(page, 1_000);
+	await cachesFail(page, true);
 	await openMenu(page);
 	await expect(menuItem(page, item)).toBeVisible();
-	await page.waitForTimeout(500);
-	await cachesFail(page, 0);
+	// Keep cache listing broken in this tab while B signs in. Otherwise a background
+	// read can see B's cache marker and correctly close A's menu before the press.
 	await switchUnheard(context, page, origin, 'refused by storage');
-	await cachesFail(page, 2);
+	const retry = page.getByText('We couldn’t do that. Try again.', { exact: true });
+	await expect(retry).toBeHidden();
+	// Hide updates the row optimistically and can roll it back with the same toast.
+	const hidden = item === HIDE ? await rows(page).first().evaluateHandle((row) => {
+		const state = { shown: false };
+		new MutationObserver(() => {
+			state.shown ||= row.querySelector('button[aria-label^="Unhide "]') !== null;
+		}).observe(row, { childList: true, subtree: true });
+		return state;
+	}) : undefined;
 	await menuItem(page, item).click();
-	await page.waitForTimeout(1_500);
+	await expect(retry).toBeVisible();
+	if (hidden) expect(await hidden.evaluate(({ shown }) => shown)).toBe(false);
 	expect(sent).toEqual([]);
 	expect(plays).toEqual([]);
 	await expectNothingStarted(page);
@@ -1063,11 +1071,11 @@ for (const when of ['while the page asks for them', 'after the page has their li
 
 test('search without words comes back for the next listener when the browser could not say who is signed in after a late word', async ({ context, page, origin }) => {
 	const { home, tell } = await searchBeforeLateWords(context, page, origin);
-	await cachesFail(page, 1_000);
+	await cachesFail(page, true);
 	await tell();
 	await page.waitForTimeout(500);
 	await expect(main(page)).toContainText('Sign in to search');
-	await cachesFail(page, 0);
+	await cachesFail(page, false);
 	await expect(home).toBeVisible();
 	await expect(main(page)).not.toContainText('Sign in to search');
 });
