@@ -674,3 +674,27 @@ test('a protected resume after key expiry opens a fresh decoder', async () => {
 		destroy();
 	}
 });
+
+test.each([false, true])('same-turn Pause and Play carry through Next during a seek (stale pause: %s)', async (stale) => {
+	const { player, media, hosts, destroy } = await setup(true);
+	await media.playCurrent();
+	const first = playbacks()[0]!;
+	const seek = Promise.withResolvers<void>();
+	first.seek.mockImplementationOnce(() => seek.promise);
+	media.seek(media.attachmentVersion, 30);
+	await Promise.resolve();
+	expect(hosts[0]!.seeking).toBe(true);
+	media.pauseCurrent();
+	const resume = media.playCurrent();
+	if (stale) first.emit('state', 'paused');
+	await resume;
+	media.nextFromQueue('system');
+	await vi.waitFor(() => expect(player.selection.track?.id).toBe('second'));
+	seek.resolve();
+	first.emit('state', 'playing');
+	await Promise.resolve();
+	expect(playbacks()).toHaveLength(2);
+	expect(playbacks()[1]!.play).toHaveBeenCalledOnce();
+	expect(player.transportStatus).toBe('playing');
+	destroy();
+});
