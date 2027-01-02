@@ -3,7 +3,7 @@ use p256::{ecdh::diffie_hellman, NonZeroScalar};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::{lp, Epoch, Error, PieceSlot, PlayId, Result, Salt, TrackId, HKDF_INFO_LABEL};
+use crate::{lp, Epoch, Error, PieceSlot, PlayId, Result, Salt, TrackId, PROTOCOL_VERSION};
 
 /// An uncompressed SEC1 P-256 point (65 bytes, the form WebCrypto exports) that
 /// is on the curve and not the identity.
@@ -80,7 +80,15 @@ impl TransportKey {
     }
 
     pub fn derive(shared: &SharedSecret, binding: &Agreement<'_>) -> Result<Self> {
-        let mut info = HKDF_INFO_LABEL.to_vec();
+        Self::derive_for(PROTOCOL_VERSION, shared, binding)
+    }
+
+    pub fn derive_for(
+        protocol: u8,
+        shared: &SharedSecret,
+        binding: &Agreement<'_>,
+    ) -> Result<Self> {
+        let mut info = crate::label(protocol)?.to_vec();
         lp(&mut info, &binding.epoch.0.to_be_bytes());
         lp(&mut info, binding.track_id.0);
         lp(&mut info, &binding.client_pub.0);
@@ -105,7 +113,16 @@ impl PieceKey {
     }
 
     pub fn derive(transport: &TransportKey, slot: &PieceSlot<'_>, salt: &Salt) -> Result<Self> {
-        let mut info = HKDF_INFO_LABEL.to_vec();
+        Self::derive_for(PROTOCOL_VERSION, transport, slot, salt)
+    }
+
+    pub fn derive_for(
+        protocol: u8,
+        transport: &TransportKey,
+        slot: &PieceSlot<'_>,
+        salt: &Salt,
+    ) -> Result<Self> {
+        let mut info = crate::label(protocol)?.to_vec();
         lp(&mut info, slot.play_id.as_bytes());
         lp(&mut info, &slot.epoch.0.to_be_bytes());
         lp(&mut info, &slot.piece.0.to_be_bytes());

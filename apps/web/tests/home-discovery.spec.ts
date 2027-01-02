@@ -98,7 +98,7 @@ test('Home links saved items, albums and artists to their pages and falls back w
 	await expect(page.getByRole('region', { name: 'Recently played' }).getByRole('article')).toHaveCount(5);
 	const shelf = page.getByRole('region', { name: 'Albums in your library' });
 	await expect(shelf.getByRole('link', { name: albums[0]!.title })).toHaveAttribute('href', `/album/${albums[0]!.mbid}`);
-	await expect(shelf.getByRole('link', { name: albums.at(-1)!.title })).toHaveAttribute('href', `/library?album=${albums.at(-1)!.title.replaceAll(' ', '+')}`);
+	await expect(shelf.getByRole('link', { name: albums.at(-1)!.title })).toHaveAttribute('href', `/album/${albums.at(-1)!.release_mbid}`);
 	await expect(page.getByRole('region', { name: 'Artists in your library' }).getByRole('link', { name: artists[0]!.name })).toHaveAttribute('href', `/artist/${artists[0]!.mbid}`);
 });
 

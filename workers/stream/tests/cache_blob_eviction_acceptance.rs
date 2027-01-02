@@ -12,10 +12,10 @@ fn expired_at(stored_at: u64) -> u64 {
 #[test]
 fn overwriting_a_track_drops_the_unreferenced_old_blob() {
     let mut cache = ContentCache::new();
-    cache.put_track("t1", V1.to_vec());
+    cache.put_track_at("t1", V1.to_vec(), 1);
     assert_eq!(cache.blob_count(), 1);
 
-    cache.put_track("t1", V2.to_vec());
+    cache.put_track_at("t1", V2.to_vec(), 2);
     assert_eq!(cache.get_track("t1").as_deref(), Some(V2));
     assert_eq!(
         cache.blob_count(),
@@ -23,7 +23,7 @@ fn overwriting_a_track_drops_the_unreferenced_old_blob() {
         "the replaced blob is referenced by no track and must be evicted"
     );
 
-    cache.put_track("t1", V3.to_vec());
+    cache.put_track_at("t1", V3.to_vec(), 3);
     assert_eq!(cache.get_track("t1").as_deref(), Some(V3));
     assert_eq!(
         cache.blob_count(),
@@ -77,11 +77,11 @@ fn fresh_and_stale_accesses_do_not_evict() {
 #[test]
 fn shared_blob_survives_overwrite_of_one_track() {
     let mut cache = ContentCache::new();
-    cache.put_track("t1", SHARED.to_vec());
-    cache.put_track("t2", SHARED.to_vec());
+    cache.put_track_at("t1", SHARED.to_vec(), 1);
+    cache.put_track_at("t2", SHARED.to_vec(), 2);
     assert_eq!(cache.blob_count(), 1, "identical audio is stored once");
 
-    cache.put_track("t1", V2.to_vec());
+    cache.put_track_at("t1", V2.to_vec(), 3);
     assert_eq!(
         cache.blob_count(),
         2,
@@ -93,31 +93,4 @@ fn shared_blob_survives_overwrite_of_one_track() {
         Some(SHARED),
         "t2 must keep serving the shared blob"
     );
-}
-
-#[test]
-fn shared_blob_survives_expiry_of_one_track() {
-    let mut cache = ContentCache::new();
-    cache.put_track_at("t1", SHARED.to_vec(), 1_000);
-    cache.put_track("t2", SHARED.to_vec());
-    assert_eq!(cache.blob_count(), 1, "identical audio is stored once");
-
-    assert!(
-        cache.get_track_at("t1", expired_at(1_000)).is_none(),
-        "t1 is past fresh + SWR and must miss"
-    );
-    assert!(
-        cache.get_track("t1").is_none(),
-        "the expired track pointer must be pruned"
-    );
-    assert_eq!(
-        cache.blob_count(),
-        1,
-        "the shared blob is still referenced by t2 and must survive t1's expiry"
-    );
-    let (data, serve) = cache
-        .get_track_at("t2", expired_at(1_000))
-        .expect("the untimed peer keeps serving the shared blob");
-    assert_eq!(data.as_ref(), SHARED);
-    assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
 }

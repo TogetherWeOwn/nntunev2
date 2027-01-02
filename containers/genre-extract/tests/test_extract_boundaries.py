@@ -1,11 +1,8 @@
 import bz2
-import gzip
 import os
-import subprocess
-import sys
 from unittest import skipUnless
 
-from test_extract import EXTRACT, ExtractCase, dumps, item_entity, rows, stmt
+from test_extract import ExtractCase, dumps, item_entity, rows, stmt
 
 
 class TestExtractBoundaries(ExtractCase):

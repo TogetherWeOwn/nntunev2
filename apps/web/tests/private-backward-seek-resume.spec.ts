@@ -13,9 +13,9 @@ test('private playback resumes from a backward seek made while playing', async (
 	const fixture = await mockInvitedLibraryPlayback(page, origin, {
 		libraryItems: () => [track], playableTrackId: () => track.id, audio: tone.body
 	});
-	const grants: string[] = [];
+	const grants: unknown[] = [];
 	page.on('request', (request) => {
-		if (request.url() === origin + player.plays) grants.push(request.postDataJSON()?.track_id);
+		if (request.url() === origin + player.plays) grants.push(request.postDataJSON());
 	});
 	const transport = page.getByRole('region', { name: 'Player', exact: true });
 	const play = transport.getByRole('button', { name: 'Play', exact: true });
@@ -88,5 +88,8 @@ test('private playback resumes from a backward seek made while playing', async (
 	await expect(transport.getByTestId('library-now-playing')).toHaveText(track.title);
 	await expect(audio).toHaveJSProperty('currentSrc', source);
 	expect(await audio.evaluate((node, original) => node === original, native)).toBe(true);
-	expect(grants, 'The same track should reuse its original playback grant').toEqual([track.id]);
+	const [sessionId, playId] = source.split('/').slice(-2);
+	const start = { track_id: track.id, session_id: sessionId };
+	expect(grants, 'The same track should reuse its original playback grant')
+		.toStrictEqual([start, { ...start, play_id: playId }]);
 });

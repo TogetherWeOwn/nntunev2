@@ -1,14 +1,15 @@
 <script lang="ts">
 	import '../design/signed-in.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { navigating } from '$app/state';
 	import { ApiError } from '../api/client.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
-	import { observeAccountSession } from '../auth-fence.js';
+	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
-	import { enqueueNext, enqueueTracks, playAll, playId, playTracks, shuffled } from '../catalogue/play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, resumeTrack, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
@@ -16,6 +17,7 @@
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
@@ -23,9 +25,9 @@
 	import EmptyState from '../ui/EmptyState.svelte';
 	import { songRadio } from '../catalogue/radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
+	import { arrangeRows, rowsSummary, sortChoices, type PickedRow, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
-	import { playlistActions, playlistHref } from './playlist-menu.js';
+	import { leaving, playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
@@ -33,7 +35,7 @@
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	let { id }: { id: string } = $props();
-	type Status = { kind: 'loading' | 'ready' | 'signin' | 'missing' } | { kind: 'error'; reference?: string };
+	type Status = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; session: AccountSession } | { kind: 'error'; reference?: string };
 	let status = $state.raw<Status>({ kind: 'loading' });
 	let read = $state.raw<PlaylistRead | null>(null);
 	let resolved = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
@@ -66,7 +68,49 @@
 	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
-	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
+	let arrival: PromiseWithResolvers<void> | undefined;
+	let stoppedNavigation: Promise<void> | null;
+	const settle = () => { arrival?.resolve(); arrival = undefined; };
+	const stopped = () => {
+		// If a full page load is dismissed, SvelteKit keeps its navigation pending.
+		stoppedNavigation = navigating.complete;
+		settle();
+	};
+	let linkDispatch: Promise<void> | undefined;
+	function followLink(event: MouseEvent) {
+		if (!event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+		const link = (event.target as Element | null)?.closest<HTMLAnchorElement>('a[href]');
+		if (!link || link.origin !== location.origin || link.pathname === location.pathname || link.download
+			|| (link.target && link.target !== '_self')) return;
+
+		// SvelteKit defers link navigation until after paint, with a 100 ms fallback.
+		// Give it that turn to publish a navigation even if hover preloading already requested the page.
+		const dispatch = new Promise<void>((resolve) => {
+			const frame = requestAnimationFrame(() => { setTimeout(resolve, 0); });
+			setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 100);
+		});
+		linkDispatch = dispatch;
+		void dispatch.then(() => { if (linkDispatch === dispatch) linkDispatch = undefined; });
+	}
+	beforeNavigate(({ complete }) => {
+		void complete.catch(() => {
+			if (!navigating.complete || navigating.complete === complete) settle();
+		});
+	});
+	afterNavigate(settle);
+	onMount(() => {
+		leaving.wait = async () => {
+			if (linkDispatch) await linkDispatch;
+			const pending = navigating.complete;
+			if (arrival) return arrival.promise;
+			if (!pending || pending === stoppedNavigation) return;
+			// A newer click can arrive while the original request is still on the wire.
+			return (arrival = Promise.withResolvers<void>()).promise;
+		};
+		void memberPlaylists.load();
+		void tasteExclusions.load();
+		return () => { leaving.wait = undefined; settle(); };
+	});
 
 	$effect(() => {
 		const wanted = id;
@@ -75,7 +119,11 @@
 	});
 
 	$effect(() => {
-		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) untrack(() => attempt++);
+		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) {
+			// The store can clear before this view receives the same account change.
+			if (status.session.isCurrent()) untrack(() => attempt++);
+			else account.prepare();
+		}
 	});
 
 	$effect(() => {
@@ -93,7 +141,15 @@
 		} catch {}
 	}
 
+	/** Another tab can change the account while this playlist stays open. The press then plays nothing and opens the playlist for the new listener. */
+	function act(run: (session: AccountSession) => unknown) {
+		if (status.kind !== 'ready') return;
+		if (status.session.isCurrent()) void run(status.session);
+		else attempt++;
+	}
+
 	async function open(wanted: string) {
+		account.prepare();
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		status = { kind: 'loading' };
@@ -112,7 +168,7 @@
 			await readTracks(api, found.playlist.track_mbids, signal, cache);
 			if (signal.aborted) return;
 			resolved = new Map(cache);
-			status = { kind: 'ready' };
+			status = { kind: 'ready', session: owner };
 			if (found.own) void recommend();
 		} catch (cause) {
 			if (signal.aborted) return;
@@ -144,10 +200,10 @@
 		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to));
 	}
 
-	function playFrom(index: number) {
-		const chosen = tracksByKey.get(arranged[index]!.key)!;
+	function playFrom(row: PickedRow, session: AccountSession) {
+		const chosen = tracksByKey.get(row.key)!;
 		const queue = shown.filter((track): track is CatalogueTrack => track === chosen || preferences.allows(track));
-		return playTracks(player, queue, chosen);
+		return playTracks(player, queue, chosen, row.id, session);
 	}
 
 	async function copyLink() {
@@ -160,16 +216,18 @@
 	}
 
 	const out = $derived(own && tasteExclusions.has('playlist', id));
-	const radio = $derived<MenuAction[]>(playlist && playable.length
-		? [smartShuffleAction(player, playable), playlistRadioAction(player, playable.map((track) => track.mbid), playlist.name)] : []);
+	const radio = $derived<MenuAction[]>(playlist && playable.length && status.kind === 'ready'
+		? [smartShuffleAction(player, playable, status.session), playlistRadioAction(player, playable.map((track) => track.mbid), playlist.name, status.session)]
+			.map(({ label, run }) => ({ label, run: () => act(run) })) : []);
 	const menu = $derived<MenuAction[]>(playlist && own
-		? [...radio, ...playlistActions(playlist, () => void goto('/library'))]
-		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : [])]);
+		? [...radio, ...playlistActions(playlist)]
+		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', atOnce: true, run: () => void copyLink() }] : [])]);
 
 	const summary = $derived(rowsSummary(rows));
-	const visibility = $derived(own ? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
+	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
+<svelte:window onclick={followLink} onbeforeunload={stopped} />
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page playlist" id="main-content" aria-busy={status.kind === 'loading'}>
@@ -180,7 +238,7 @@
 		</section>
 	{:else if status.kind === 'signin'}
 		<section class="notice">
-			<p>Sign in to see this playlist. <a href="/login">Sign in</a> and we will bring you back.</p>
+			<p>Sign in to see this playlist. <SignInPrompt /></p>
 		</section>
 	{:else if status.kind === 'error'}
 		<section class="notice" role="alert">
@@ -210,17 +268,17 @@
 			{/snippet}
 		</CollectionHeader>
 		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
-		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
-			onplay={() => (inPlaylist ? void player.media.playCurrent() : void playAll(player, playable))}
+		<ActionRow {playing} canPlay={status.kind === 'ready' && playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
+			onplay={() => act((session) => (inPlaylist ? resumeTrack(player, session) : playAll(player, playable, undefined, session)))}
 			onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => void playAll(player, shuffled(playable))}
+			onshuffle={() => act((session) => playAll(player, shuffled(playable), undefined, session))}
 			bind:query bind:sort bind:view sorts={rows.length ? sortChoices(rows) : undefined} />
 		{#if status.kind === 'loading'}
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
-			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => playFrom(arranged.indexOf(row))}
-				onplaynext={(row) => enqueueNext(player, [tracksByKey.get(row.key)!])}
-				onqueue={(row) => enqueueTracks(player, [tracksByKey.get(row.key)!])}
+			<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => act((session) => playFrom(row, session))}
+				onplaynext={(row) => act((session) => enqueueNext(player, [tracksByKey.get(row.key)!], session))}
+				onqueue={(row) => act((session) => enqueueTracks(player, [tracksByKey.get(row.key)!], undefined, session))}
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
 				onmove={reorderable ? move : undefined}
 				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.mbid ?? row.id) }] : undefined} />
@@ -231,7 +289,7 @@
 		{/if}
 		{#if own && status.kind === 'ready'}
 			<RecommendedSongs tracks={recommended.filter(preferences.allows)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
-				onplay={(track) => void playTracks(player, [track], track)} />
+				onplay={(track) => act((session) => playSong(player, track, session))} />
 		{/if}
 	{:else}
 		<div role="status"><span class="nt-visually-hidden">Loading playlist</span>{#each { length: 3 } as _}<i class="skeleton row"></i>{/each}</div>
