@@ -3,7 +3,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
-	import { savedSongs } from '../library/playlist-rows.js';
+	import { rowSelection, savedSongs } from '../library/playlist-rows.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { CatalogueTrack } from './client.js';
 	import { playId } from './play.js';
@@ -25,6 +25,7 @@
 	{#each tracks as track, index (track.mbid)}
 		{@const playing = track.available && playId(track) === playingId}
 		{@const number = index + 1}
+		{@const song = rowSelection(track)}
 		<li class="row" class:playing aria-current={playing ? 'true' : undefined} use:contextMenu={(invoker, point) => openMenu(track, invoker, point)}>
 			<span class="index">
 				{#if track.available}
@@ -41,7 +42,7 @@
 				{#if track.artist}<span class="artist">{track.artist}</span>{/if}
 			</span>
 			<span class="action">
-				{#if !track.available}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />
+				{#if !track.available}<RequestButton kind="recording" mbid={track.mbid} release={song.releaseMbid} place={song.place} title={track.title} />
 				{:else}<button type="button" class="more" aria-haspopup="menu" aria-label={`More options for ${track.title}`} onclick={(event) => openMenu(track, event.currentTarget)}><Icon name="more-horizontal" size={18} /></button>{/if}
 			</span>
 			<span class="duration">{formatTrackDuration(track.duration_ms)}</span>

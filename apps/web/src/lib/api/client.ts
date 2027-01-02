@@ -570,15 +570,12 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 		(method === 'POST' && route === ADMIN_MEMBER_PLAN_END);
 }
 
-export const STREAMING_QUALITIES = ['auto', 'lossless', 'data_saver'] as const;
 export const GENDERS = ['woman', 'man', 'non_binary', 'something_else', 'prefer_not_to_say'] as const;
-export type StreamingQuality = (typeof STREAMING_QUALITIES)[number];
 export type Gender = (typeof GENDERS)[number];
 
 export interface MemberSettings {
 	show_unavailable: boolean;
 	tailored_recommendations: boolean;
-	streaming_quality: StreamingQuality;
 	mono_audio: boolean;
 	country: string | null;
 	birthday: string | null;
@@ -630,7 +627,7 @@ export type HiddenArtist = { id: string; name: string };
 export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] } & OfSignIn;
 
 export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
-	show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
+	show_unavailable: true, tailored_recommendations: true, mono_audio: false,
 	country: null, birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true
 };
 

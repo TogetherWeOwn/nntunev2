@@ -6,7 +6,7 @@
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
 	import { deriveOwned, listener, ownerOf, type Owned } from '../listener/index.svelte.js';
-	import { savedSongs } from '../library/playlist-rows.js';
+	import { rowSelection, savedSongs } from '../library/playlist-rows.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
@@ -20,7 +20,7 @@
 	import MixCover from './MixCover.svelte';
 	import { mixPlaylistName, mixTint } from './mixes.js';
 	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
-	import { playAll, playId, playTracks, shuffled, creditFields, type OwnedTrack } from './play.js';
+	import { playAll, playTracks, shuffled, creditFields, type OwnedTrack } from './play.js';
 	import { songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 
@@ -40,7 +40,7 @@
 	});
 
 	const row = (track: OwnedTrack): Owned<TrackRow> => deriveOwned(track, {
-		key: track.mbid, id: playId(track), recordingMbid: track.mbid, title: track.title, ...creditFields(track),
+		key: track.mbid, recordingMbid: track.mbid, ...rowSelection(track), title: track.title, ...creditFields(track),
 		album: track.release, ...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: track.art_url, durationMs: track.duration_ms, playable: track.available
 	});
@@ -87,7 +87,7 @@
 				<h2 id="mix-missing">Not on NNTune yet</h2>
 				<p>Ask for these and we’ll try to add them.</p>
 				<TrackTable onradio={songRadio(player)} rows={missingRows} label="Not on NNTune yet" onplay={() => {}}>
-					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} title={picked.title} />{/snippet}
+					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} release={picked.releaseMbid} place={picked.place} title={picked.title} />{/snippet}
 				</TrackTable>
 			</section>
 		{/if}
