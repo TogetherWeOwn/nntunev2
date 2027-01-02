@@ -69,13 +69,14 @@ test('clears the expired sleep timer if the decoder refuses to pause', async () 
 });
 
 test('rearming replaces the deadline; manual pause preserves the countdown until canceled', async () => {
-	const { player, audio, sleepTimer, state, playCurrent, pauseCurrent } = setup();
+	const { player, audio, attach, sleepTimer, state, playCurrent, pauseCurrent } = setup();
 	await playCurrent();
 	sleepTimer.start(duration(500), 'old');
 	sleepTimer.start(duration(3000), 'new');
 	expect(vi.getTimerCount()).toBe(1);
 	expect(state().remaining).toBe('0:03');
 	pauseCurrent();
+	expect(audio.paused).toBe(true);
 	vi.advanceTimersByTime(1000);
 	expect(state()).toEqual({ armed: true, remaining: '0:02', announcement: 'new' });
 	sleepTimer.cancel();
@@ -84,6 +85,13 @@ test('rearming replaces the deadline; manual pause preserves the countdown until
 	await playCurrent();
 	vi.advanceTimersByTime(3000);
 	expect(audio.pause).toHaveBeenCalledOnce();
+	expect(audio.paused).toBe(false);
+
+	player.replaceQueue(selectTrack(queue, 1));
+	const next = attach('/second');
+	await playCurrent();
+	sleepTimer.tick();
+	expect(next.paused).toBe(false);
 });
 
 test('a paused or retired decoder cannot consume a track end; a playable replacement inherits the timer', async () => {

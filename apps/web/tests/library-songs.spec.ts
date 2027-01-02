@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { hideNoSongs } from './helpers/hidden-list.js';
 
 const CONTEXT = 'library-songs-fixture';
 const BINDING = 'A'.repeat(43);
@@ -13,6 +14,7 @@ async function seed(page: Page, likes: unknown[] = []): Promise<void> {
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
 		sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
 	}, { context: CONTEXT, binding: BINDING });
+	await hideNoSongs(page);
 	await page.route('**/api/library', (route) => route.fulfill({ headers: { 'x-nntune-session-binding': BINDING }, json: songs }));
 	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: { session_binding: BINDING, items: likes } }));
 	await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: BINDING, items: [] } }));

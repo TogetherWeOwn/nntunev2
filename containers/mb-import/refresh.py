@@ -14,10 +14,14 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import IO
 
+import placement
 from etl import COPY_ENCODE, MAX_COPY_ROW, NULL, decode_copy_text, validate_timestamp
+from placement import SCHEMA_SEQUENCE, STATE, RefreshError
 
-TABLES = {
+TableLayout = tuple[str, tuple[int, ...], tuple[int, ...]]
+TABLES: dict[str, TableLayout] = {
     "artist": ("mbid name sort_name \"type\" country", (0,), (3, 4)),
     "release_group": ("mbid name artist_mbid \"type\"", (0,), (2, 3)),
     "release": ("mbid artist_mbid title release_type year caa_url release_group_mbid", (0,), (1, 3, 4, 5, 6)),
@@ -29,16 +33,10 @@ TABLES = {
     "recording_music_video": ("recording_a_mbid recording_b_mbid", (0, 1), ()),
     "recording_isrc": ("recording_mbid isrc", (0, 1), ()),
 }
-SCHEMA_SEQUENCE = 31
 LAG_LIMIT_SECONDS = 96 * 60 * 60
-STATE = "public.mb_cc0_refresh_state"
 SEARCH_VIEWS_INTERVAL = 24 * 60 * 60
 SEARCH_VIEWS = ["public.mb_search_artist", "public.mb_search_album", "public.mb_search_track"]
 SEARCH_VIEWS_TIMEOUT = 3300000
-
-
-class RefreshError(Exception):
-    pass
 
 
 class MirrorSqlError(RefreshError):
@@ -137,8 +135,8 @@ def keyed_rows(source, keys):
         yield key, row
 
 
-def write_delta(table, before, after, sql):
-    column_string, keys, _ = TABLES[table]
+def write_delta(table, before, after, sql, target_prefix="public.mb_", tables=TABLES):
+    column_string, keys, _ = tables[table]
     column_names = column_string.split()
     columns = ",".join(column_names)
     key = ",".join(column_names[i] for i in keys)
@@ -161,14 +159,14 @@ def write_delta(table, before, after, sql):
 
         for direction, rows in (("old", removed), ("new", added)):
             name = f"{direction}_{table}"
-            emit(sql, f"CREATE TEMP TABLE {name} (LIKE public.mb_{table} INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
+            emit(sql, f"CREATE TEMP TABLE {name} (LIKE {target_prefix}{table} INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
                  f"COPY {name} ({columns}) FROM STDIN;")
             rows.seek(0)
             shutil.copyfileobj(rows, sql)
             emit(sql, r"\.")
 
 
-def emit(sql, *lines):
+def emit(sql: IO[bytes], *lines: str):
     sql.write(("\n".join(lines) + "\n").encode())
 
 
@@ -204,6 +202,8 @@ def write_changes(sql, timestamp):
 
 
 def psql(*, statement=None, script=None, statement_timeout=300000):
+    if isinstance(statement, placement.DirectDrain):
+        return statement.run()
     try:
         command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"]
         if statement is not None:
@@ -241,11 +241,13 @@ def refresh_search_views(work):
     return True
 
 
-def apply(before, after, work):
+def apply(before: Snapshot, after: Snapshot, work):
     if after.sequence <= before.sequence or after.timestamp <= before.timestamp:
         raise RefreshError("snapshot must advance sequence and timestamp")
+    close, guard, finish = placement.claim(
+        "snapshot", (before.sequence, before.digest), (after.sequence, after.digest))
     with tempfile.TemporaryFile(dir=work) as sql:
-        emit(sql, "BEGIN;", "SET LOCAL search_path = pg_catalog, pg_temp;",
+        emit(sql, "BEGIN;", guard, "SET LOCAL search_path = pg_catalog, pg_temp;",
              "DO $$ BEGIN",
              f"IF NOT EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={before.sequence} "
              f"AND schema_sequence={before.schema} AND snapshot_sha256='{before.digest}' FOR UPDATE) THEN",
@@ -261,7 +263,9 @@ def apply(before, after, work):
         emit(sql, f"UPDATE {STATE} SET sequence={after.sequence},snapshot_sha256='{after.digest}',"
              f"published_at='{after.timestamp.isoformat()}' WHERE singleton;", "COMMIT;")
         sql.seek(0)
+        psql(statement=close)
         psql(script=sql)
+        psql(statement=finish)
 
 
 def cycle(spool, work):
@@ -274,6 +278,7 @@ def cycle(spool, work):
     before = Snapshot.read(spool / sequence)
     if before.digest != digest:
         raise RefreshError("mirror baseline checksum mismatch")
+    psql(statement=placement.recover("snapshot", before.sequence, before.digest))
     for path in sorted((path for path in spool.iterdir() if path.is_dir() and re.fullmatch(r"[1-9][0-9]{0,18}", path.name)
                         and int(path.name) > before.sequence), key=lambda path: int(path.name)):
         after = Snapshot.read(path)

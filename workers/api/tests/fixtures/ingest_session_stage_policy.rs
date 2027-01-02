@@ -57,3 +57,29 @@ fn production_fulfilment_needs_each_playback_pin_and_switch() {
         assert!(!admits(Some("true"), Some("1"), wrong, &root));
     }
 }
+
+#[test]
+fn only_a_deadline_after_an_accepted_login_is_busy() {
+    assert_eq!(
+        RoleConnectError::from_probe("deadline", "role_query"),
+        RoleConnectError::Busy
+    );
+    for (class, phase) in [
+        ("deadline", "hyperdrive_binding"),
+        ("deadline", "edge_connect"),
+        ("deadline", "postgres_startup_auth"),
+        ("missing_or_invalid_binding", "hyperdrive_binding"),
+        ("socket", "edge_connect"),
+        ("authentication", "postgres_startup_auth"),
+        ("postgres", "postgres_startup_auth"),
+        ("connection_closed", "role_query"),
+        ("database_mismatch", "role_query"),
+        ("user_mismatch", "role_query"),
+    ] {
+        assert_eq!(
+            RoleConnectError::from_probe(class, phase),
+            RoleConnectError::Setup,
+            "{class} at {phase}"
+        );
+    }
+}

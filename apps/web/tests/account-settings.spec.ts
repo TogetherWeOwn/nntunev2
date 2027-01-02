@@ -93,3 +93,31 @@ for (const width of [360, 700, 1280]) {
 		}
 	});
 }
+
+for (const [path, name, subject] of [
+	['/settings', 'Mono audio', 'this setting'],
+	['/settings', 'Show songs we don’t have yet', 'this setting'],
+	['/account/notifications', 'News about NNTune', 'this choice'],
+	['/account/privacy', 'Tailored recommendations', 'this setting'],
+	['/account/profile', 'Save', 'your profile']
+] as const) {
+	test(`${name} shows the refused save while settings cannot reload`, async ({ page }) => {
+		await mockAccount(page);
+		let refused = false;
+		await page.route('**/v1/me/settings', async (route) => {
+			if (route.request().method() === 'PUT') {
+				expect(await route.request().headerValue('x-nntune-session-binding')).toBeNull();
+				refused = true;
+				return route.fulfill({ status: 412, json: {} });
+			}
+			return refused ? route.fulfill({ status: 503, json: {} }) : route.fallback();
+		});
+		await page.goto(path);
+		const control = page.getByRole(name === 'Save' ? 'button' : 'switch', { name, exact: true });
+		await Promise.all([
+			page.waitForResponse((response) => response.url().endsWith('/v1/me/settings') && response.status() === 503),
+			control.click()
+		]);
+		await expect(page.getByText(`We couldn’t save ${subject}. Reload this page and try again.`, { exact: true })).toBeVisible();
+	});
+}

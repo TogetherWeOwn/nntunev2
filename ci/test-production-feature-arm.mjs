@@ -433,6 +433,7 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
     plain('PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT', 'f'.repeat(64)),
     { name: 'STREAM', type: 'service', service: 'nntune-stream' }, ...custody, secret('PRIVATE_LISTENING_COHORT'),
     plain('REQUEST_FULFILMENT_ENABLED', '1'), plain('REQUEST_FULFILMENT_SOURCE_AUDIO', '1'),
+    { name: 'READY_CHECK', type: 'service', service: 'nntune-api', environment: 'production' },
     { name: 'MB_DB', type: 'hyperdrive', id: '8'.repeat(32) },
     { name: 'REQUEST_FULFILMENT_INGEST_DB', type: 'hyperdrive', id: fulfilmentDb },
     ...['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY', 'MUSIC_SOURCE_CALLBACK', 'REQUEST_FULFILMENT_OWNER_ID',
@@ -442,18 +443,24 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
   const cf = (rows, cron) => (path, ...args) => path.endsWith('/schedules')
     ? { result: { schedules: cron ? [{ cron }] : [] } } : provider(rows, streamArmed)(path, ...args);
   await checkFeatureApi(cf(bindings, '*/5 * * * *'), settings, true);
+  for (const change of [{ service: 'nntune-stream' }, { entrypoint: 'Other' }]) {
+    const changed = bindings.map(row => row.name === 'READY_CHECK' ? { ...row, ...change } : row);
+    await assert.rejects(checkFeatureApi(cf(changed, '*/5 * * * *'), settings, true), /fulfilment arm differs/);
+  }
   await assert.rejects(checkFeatureApi(cf(bindings, '*/10 * * * *'), settings, true), /cron differs/);
-  for (const missing of ['MB_DB', 'REQUEST_FULFILMENT_INGEST_DB', 'REQUEST_FULFILMENT_INGEST_BEARER', 'MUSIC_SOURCE_CALLBACK']) {
+  for (const missing of ['MB_DB', 'READY_CHECK', 'REQUEST_FULFILMENT_INGEST_DB', 'REQUEST_FULFILMENT_INGEST_BEARER', 'MUSIC_SOURCE_CALLBACK']) {
     await assert.rejects(checkFeatureApi(cf(bindings.filter(row => row.name !== missing), '*/5 * * * *'),
       settings, true), /(?:arm|MusicBrainz binding) differs/);
   }
   const fixture = { ...settings, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'false', MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: 'true' };
   const fixtureBindings = [
-    ...bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY',
+    ...bindings.filter(row => !['READY_CHECK', 'REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY',
       'MUSIC_SOURCE_CALLBACK'].includes(row.name)),
     plain('MUSIC_P1_FIXTURE_ENABLED', '1'), secret('MUSIC_P1_FIXTURE_PLAN'),
   ];
   await checkFeatureApi(cf(fixtureBindings), fixture, true);
+  await assert.rejects(checkFeatureApi(cf([...fixtureBindings, bindings.find(row => row.name === 'READY_CHECK')]),
+    fixture, true), /fulfilment arm differs/);
   await assert.rejects(checkFeatureApi(cf(fixtureBindings.filter(row => row.name !== 'MUSIC_P1_FIXTURE_PLAN')),
     fixture, true), /fixture state differs/);
   await assert.rejects(checkFeatureApi(cf(fixtureBindings, '*/5 * * * *'), fixture, true), /cron differs/);

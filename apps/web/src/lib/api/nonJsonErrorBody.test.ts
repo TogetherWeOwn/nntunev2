@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
-import { parseErrorBody } from './errors.js';
-import { responseReference } from '#lib/shell/toasts.js';
+import { parseErrorBody, responseReference } from './errors.js';
 import { onPaywall } from '../billing/planLimit.js';
 
 const HTML_SENTINEL = '<html><body>gateway sentinel UNDECODABLE-BODY-7f3a</body></html>';

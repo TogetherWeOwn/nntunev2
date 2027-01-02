@@ -87,6 +87,7 @@ impl S3CompletionSender {
         let storage_pin = pin.version.ok_or(())?;
         let binding = S3Binding::from_pin(bucket, storage_pin.to_owned());
         let (key, query) = binding.read_request(pin.object_key).ok_or(())?;
+        let if_match = binding.if_match().map(|tag| ("if-match", tag));
         let (request, mut deadline) = self.prepare_request(
             SignedRequest {
                 configuration: pin.configuration,
@@ -96,7 +97,7 @@ impl S3CompletionSender {
                 query,
                 body: &[],
                 payload_hash: hex::encode(Sha256::digest([])),
-                operation_headers: &[],
+                operation_headers: if_match.as_slice(),
             },
             until,
         )?;
@@ -104,7 +105,8 @@ impl S3CompletionSender {
         let headers = response.headers();
         let version = headers.get("x-amz-version-id").map_err(|_| ())?;
         if version.as_deref().is_some_and(|id| {
-            !(valid_version(id) || id == "null" && matches!(binding, S3Binding::Kofra(_)))
+            !(valid_version(id)
+                || id == "null" && matches!(binding, S3Binding::Kofra(_) | S3Binding::R2Preview(_)))
         }) {
             return Err(());
         }

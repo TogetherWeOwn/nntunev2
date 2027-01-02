@@ -306,6 +306,7 @@ export function assertProductionSecretsShape(configText) {
   const root = {};
   const statements = joinTomlStatements(configText);
   let sessionService = false;
+  let versionMetadata = false;
   let current = [];
   for (let i = 0; i < statements.length; i += 1) {
     const trimmed = statements[i].trim();
@@ -314,6 +315,13 @@ export function assertProductionSecretsShape(configText) {
     if (header) {
       const segments = splitTomlKey(header[1]).filter((s) => s !== "");
       if (segments.length === 0) continue;
+      if (trimmed === "[env.production.version_metadata]" && !versionMetadata &&
+          statements[i + 1]?.trim() === 'binding = "WEB_VERSION"') {
+        versionMetadata = true;
+        current = segments;
+        i += 1;
+        continue;
+      }
       if (trimmed === "[[env.production.services]]" && !sessionService &&
           statements[i + 1]?.trim() === 'binding = "SESSION_API"' &&
           statements[i + 2]?.trim() === 'service = "nntune-api"') {

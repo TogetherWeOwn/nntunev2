@@ -78,9 +78,9 @@ class SchemaGateTests(unittest.TestCase):
         self.assertIn("aclexplode(c.relacl)", options["input"])
         self.assertIn("aclexplode(t.attacl)", options["input"])
         self.assertIn("a.grantee <> c.relowner", options["input"])
-        for options in (options, rows_options):
+        for call_options in (options, rows_options):
             import re
-            statements = re.sub(r"'[^']*'", "''", options["input"])
+            statements = re.sub(r"'[^']*'", "''", call_options["input"])
             for mutation in ("ALTER", "INSERT", "UPDATE", "DELETE", "DROP"):
                 self.assertNotIn(mutation, statements)
 
