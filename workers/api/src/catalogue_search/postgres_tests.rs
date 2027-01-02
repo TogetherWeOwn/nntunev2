@@ -831,6 +831,38 @@ async fn a_matching_edition_beats_an_opened_recording_whose_canonical_prints_els
     assert_eq!(sug[0].title, "#Zzsignal");
     assert_eq!(sug[0].art_url, art(&rel1));
 
+    // Only the edition carries the searched words.
+    tx.batch_execute("SAVEPOINT marked_edition").await.unwrap();
+    tx.execute(
+        "UPDATE public.mb_recording SET title = 'Different Name' WHERE mbid = md5('sig-t')::uuid",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE public.mb_track SET title = '#Zzsignal' WHERE release_mbid = $1::text::uuid",
+        &[&rel2],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    for typed in ["Zzsignal", "#Zzsignal"] {
+        let found = search(&tx, typed).await.tracks;
+        let sug = suggested(typed).await;
+        assert_eq!((found.len(), sug.len()), (1, 1), "{typed}");
+        assert_eq!(found[0].title, "#Zzsignal");
+        assert_eq!(found[0].release_mbid.as_deref(), Some(rel2.as_str()));
+        assert_eq!(found[0].position, Some((1, 1)));
+        assert_eq!(sug[0].title, "#Zzsignal");
+        assert_eq!(sug[0].art_url, art(&rel2));
+    }
+
+    tx.batch_execute("ROLLBACK TO SAVEPOINT marked_edition")
+        .await
+        .unwrap();
+
     // Display-alias recording `!!*` (`#Zzals`) with unrelated canonical title still picks the edition.
     tx.batch_execute(
         "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('als-a')::uuid, 'Als Artist');

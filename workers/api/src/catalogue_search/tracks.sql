@@ -48,6 +48,12 @@ labelled AS MATERIALIZED (
             AND ($19::text IS NULL OR l.name ~* ('^' || $19 || '$'))
           ORDER BY rl.release_mbid LIMIT 2000) held
     JOIN public.mb_release r ON r.mbid = held.release_mbid),
+-- Display aliases have only a recording key. Share the ordinary prefix scan and
+-- test one wildcard pattern per opening length before checking the actual marks.
+alias_prefixes AS MATERIALIZED (
+    SELECT d.recording_mbid, d.title FROM public.mb_recording_display_title d
+    WHERE lower(d.title) LIKE $3 || '%'
+       OR lower(d.title) LIKE ANY (ARRAY(SELECT DISTINCT pattern || '%' FROM marks))),
 opened AS MATERIALIZED (
     -- Titles behind a mark the query lacks or lost (#SELFIE, “Heroes”), plus display aliases.
     -- Full search keeps up to 300 per mark with whole titles first. Both paths score the
@@ -150,7 +156,7 @@ opened AS MATERIALIZED (
                OR (lower(pt.t) LIKE $3 || '%' AND ($14::text IS NULL OR pt.t ~* ('^' || $14))), /* titles:end */true),
            coalesce(/* titles:begin */pt.t IS NULL OR pt.marked, /* titles:end */true),
            coalesce(/* titles:begin *//* editions:begin */pt.t, /* editions:end *//* titles:end */NULL::text)
-    FROM public.mb_recording_display_title d
+    FROM alias_prefixes d
     JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
     /* titles:begin */ LEFT JOIN LATERAL (
         SELECT x.t,
@@ -212,12 +218,12 @@ starts AS MATERIALIZED (
              CASE WHEN NOT $21 THEN s.pop END DESC, CASE WHEN NOT $21 THEN s.mbid END
     LIMIT CASE WHEN NOT $21 THEN 300 END),
 cand AS (
-    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, edition
+    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, edition, NULL::int AS opening
     FROM starts
     UNION
-    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, edition FROM opened
+    SELECT mbid, title, artist_name, release_mbid, release_group_mbid, pop, search_text, edition, NULL FROM opened
     UNION
-    SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop, s.search_text, NULL
+    SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop, s.search_text, NULL, NULL
     FROM public.mb_search_track s
     WHERE (((SELECT count(*) FROM starts) < $2 AND NOT $21 AND position(' ' in $1) > 0 AND $1 <% s.search_text)
            OR (s.search_text ILIKE $11 AND ($14::text IS NULL OR s.search_text ~* $14)))
@@ -230,13 +236,13 @@ cand AS (
     SELECT a.mbid, coalesce(/* titles:begin */a.printed, /* titles:end */a.title),
            a.artist_name, a.release_mbid, a.release_group_mbid, a.pop,
            coalesce(/* titles:begin */a.printed, /* titles:end */a.title) || ' ' || coalesce(a.artist_name, ''),
-           coalesce(/* titles:begin *//* editions:begin */a.printed, /* editions:end *//* titles:end */NULL::text)
+           coalesce(/* titles:begin *//* editions:begin */a.printed, /* editions:end *//* titles:end */NULL::text), NULL
     FROM (SELECT s.mbid, d.title, s.artist_mbid, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop/* titles:begin */,
                  CASE WHEN $1 = '' AND $3 <> '' THEN (
                      SELECT to_jsonb(p) ->> 'title' FROM public.mb_track p
                      WHERE p.release_mbid = s.release_mbid AND p.recording_mbid = s.mbid
                      ORDER BY p.medium_no, p.track_no LIMIT 1) END AS printed /* titles:end */
-          FROM public.mb_recording_display_title d
+          FROM alias_prefixes d
           JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
           WHERE lower(d.title) LIKE $3 || '%'
             AND ($14::text IS NULL OR d.title ~* ('^' || $14))) a
@@ -248,7 +254,7 @@ cand AS (
       /* titles:begin */ AND ($1 <> '' OR $3 = '' OR a.printed IS NULL OR lower(a.printed) LIKE $3 || '%') /* titles:end */
     UNION
     SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop,
-           d.title || ' ' || coalesce(s.artist_name, ''), NULL
+           d.title || ' ' || coalesce(s.artist_name, ''), NULL, NULL
     FROM public.mb_recording_display_title d
     JOIN public.mb_search_track s ON s.mbid = d.recording_mbid
     WHERE (((SELECT count(*) FROM starts) < $2 AND NOT $21 AND position(' ' in $1) > 0
@@ -269,7 +275,7 @@ cand AS (
     -- scores at least, so a match that weighs under `least` - 1 cannot reach the page. 0.001 allows for rounding.
     -- "No 1" names tens of thousands of editions. Reading them all is one pass over the title index. Looking up the
     -- editions of the most released songs first took several times as long on a full copy of the mirror (#3489).
-    SELECT m.mbid, m.title, m.artist_name, m.release_mbid, m.release_group_mbid, m.pop, m.search_text, m.title
+    SELECT m.mbid, m.title, m.artist_name, m.release_mbid, m.release_group_mbid, m.pop, m.search_text, m.title, m.opening
     FROM (WITH bar AS MATERIALIZED (
               -- `least` is at most the lowest score in the best page of songs that start with the search. A title start adds
               -- 0.35 (0.85 when the title is the search whole), so an edition of a song with fewer releases than `prefixed`
@@ -318,14 +324,14 @@ cand AS (
                           GROUP BY f.mbid ORDER BY least DESC LIMIT $2) p
                       HAVING count(*) = $2) AS pop),
           matched AS MATERIALIZED (
-              SELECT e.mbid, e.title, e.artist_name, e.release_mbid, r.release_group_mbid, e.pop,
+              SELECT e.mbid, e.title, e.artist_name, e.release_mbid, r.release_group_mbid, e.pop, e.opening,
                      e.title || ' ' || coalesce(e.artist_name, '') AS search_text,
-                     CASE WHEN lower(e.title) LIKE $3 || '%' AND ($14::text IS NULL OR e.title ~* ('^' || $14)) THEN 0.35 ELSE 0 END
-                     + CASE WHEN lower(e.title) LIKE $3 AND ($14::text IS NULL OR e.title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END
+                     CASE WHEN e.opening IS NOT NULL OR lower(e.title) LIKE $3 || '%' AND ($14::text IS NULL OR e.title ~* ('^' || $14)) THEN 0.35 ELSE 0 END
+                     + CASE WHEN e.opening = 2 OR lower(e.title) LIKE $3 AND ($14::text IS NULL OR e.title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END
                      + 0.3 * ln(1 + e.pop) AS weight
-              FROM (SELECT * FROM near WHERE pop >= coalesce((SELECT pop FROM reach), 0)
+              FROM (SELECT *, NULL::int AS opening FROM near WHERE pop >= coalesce((SELECT pop FROM reach), 0)
                     UNION ALL
-                    SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+                    SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text, NULL
                     FROM public.mb_search_edition p JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
                     WHERE $11::text IS NULL AND ($1 <> '' OR (SELECT count(*) FROM top) NOT BETWEEN 1 AND 1000)
                       -- With no free text, only a track tag supplies an edition title to look up.
@@ -335,13 +341,32 @@ cand AS (
                            OR (s.pop >= coalesce((SELECT exact FROM bar), 0)
                                AND lower(p.title) LIKE $3 AND ($14::text IS NULL OR p.title ~* ('^' || $14 || '$'))))
                     UNION ALL
-                    SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM top s
+                    -- One index range per opening. Carry the boundary through both score bounds
+                    -- (2 whole title, 1 whole word, 0 prefix) without changing the printed title.
+                    SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text, p.opening
+                    FROM marks m
+                    CROSS JOIN LATERAL (
+                        SELECT w.release_mbid, w.recording_mbid, w.title,
+                               CASE WHEN m.exact IS NULL THEN
+                                   CASE WHEN substr(lower(w.title), length(m.low) + 1) !~ '[[:alnum:]]' THEN 2
+                                        WHEN substr(lower(w.title), length(m.low) + 1) !~ '^[[:alnum:]]' THEN 1 ELSE 0 END
+                                   WHEN w.title ~* (m.exact || '[^[:alnum:]]*$') THEN 2
+                                   WHEN w.title ~* (m.exact || '([^[:alnum:]]|$)') THEN 1 ELSE 0 END AS opening
+                        FROM public.mb_search_edition w
+                        WHERE lower(w.title) ~>=~ m.low AND lower(w.title) ~<~ (m.low || chr(1114111))
+                          AND lower(w.title) LIKE m.pattern || '%' AND (m.exact IS NULL OR w.title ~* m.exact)
+                        OFFSET 0) p
+                    JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
+                    WHERE $21 OR s.pop >= coalesce((SELECT prefixed FROM bar), 0)
+                       OR (p.opening = 2 AND s.pop >= coalesce((SELECT exact FROM bar), 0))
+                    UNION ALL
+                    SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text, NULL FROM top s
                     CROSS JOIN LATERAL (SELECT w.release_mbid, w.title FROM public.mb_search_edition w
                                         WHERE w.recording_mbid = s.mbid AND w.title ILIKE $7 OFFSET 0) w
                     WHERE $1 = '' AND (SELECT count(*) FROM top) <= 1000
                     UNION ALL
                     -- With tags, every match: a title that starts with the search is one that holds it.
-                    SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+                    SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text, NULL
                     FROM public.mb_search_edition w JOIN public.mb_search_track s ON s.mbid = w.recording_mbid
                     WHERE ($11::text IS NOT NULL AND (SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0 AND $1 <% w.title
                            AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array($3, ' ')) q(word)
@@ -381,15 +406,15 @@ cand AS (
     /* editions:end *//* titles:end */
     ),
 kept AS MATERIALIZED (
-    SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.edition, s.search_text,
-           CASE WHEN (lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14)))
+    SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.edition, s.search_text, s.opening,
+           CASE WHEN s.opening IS NOT NULL OR (lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14)))
                      OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE starting) THEN 0.35 ELSE 0 END AS starting,
-           CASE WHEN (lower(s.title) LIKE $3 AND ($14::text IS NULL OR s.title ~* ('^' || $14 || '$')))
+           CASE WHEN s.opening = 2 OR (lower(s.title) LIKE $3 AND ($14::text IS NULL OR s.title ~* ('^' || $14 || '$')))
                      OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE whole) THEN 0.5 ELSE 0 END AS whole,
            ($3 <> '' AND lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14))
             AND CASE WHEN $14::text IS NULL THEN substr(lower(s.title), length(regexp_replace($3, '\\(.)', '\1', 'g')) + 1) !~ '^[[:alnum:]]'
                      ELSE s.title ~* ('^' || $14 || '([^[:alnum:]]|$)') END)
-           OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE word_start) AS word_start,
+           OR coalesce(s.opening >= 1, false) OR (s.mbid, s.title) IN (SELECT mbid, title FROM opened WHERE word_start) AS word_start,
            0.3 * ln(1 + s.pop) AS weight
     FROM cand s
     WHERE ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
@@ -410,7 +435,7 @@ kept AS MATERIALIZED (
 scored AS (
     -- Apply the score bound across all candidates: a row goes when even a similarity of 1 would score it under a
     -- full page of others. A common word ("man man") brings 20,000 candidates, and most go here.
-    SELECT k.mbid, k.title, k.artist_name, k.release_mbid, k.edition, k.starting, k.whole, k.word_start,
+    SELECT k.mbid, k.title, k.artist_name, k.release_mbid, k.edition, k.opening, k.starting, k.whole, k.word_start,
            k.weight + CASE WHEN $1 = '' AND k.whole > 0 THEN 1 ELSE similarity(k.title, $1) END AS prefix_score,
            greatest(similarity(k.title, $1), similarity(k.search_text, $1),
                     0.8 * word_similarity($1, k.search_text))
@@ -451,7 +476,7 @@ FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.edition, CASE WHE
                      (c.whole > 0) DESC, c.word_start DESC,
                      (CASE WHEN $1 = '' THEN c.starting + c.whole
                            ELSE word_similarity($1, c.title) + c.starting + c.whole END) DESC,
-                     (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN (c.mbid, c.title) IN (SELECT mbid, title FROM opened WHERE marked)
+                     (CASE WHEN $1 ~ '^[^[:alnum:]]' THEN c.opening IS NOT NULL OR (c.mbid, c.title) IN (SELECT mbid, title FROM opened WHERE marked)
                            ELSE lower(c.title) LIKE $3 || '%' AND ($14::text IS NULL OR c.title ~* ('^' || $14)) END) DESC,
                      similarity(c.title, $1) DESC, c.score DESC, c.edition NULLS FIRST, c.release_mbid) b
       ORDER BY score DESC, b.title ASC, b.mbid ASC LIMIT $2) h
