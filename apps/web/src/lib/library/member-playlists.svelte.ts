@@ -527,7 +527,8 @@ function createMemberPlaylists() {
 		// edits until the cookie can be checked against their original session.
 		const original = cachedSessionBinding(previous.generation);
 		const at = epoch, timeout = AbortSignal.timeout(SESSION_PROBE_MS);
-		checking = Promise.resolve().then(async () => {
+		const isLatest = (): boolean => checking === probe;
+		const probe = Promise.resolve().then(async () => {
 			await signInSettled(timeout).catch(() => {});
 			if (timeout.aborted) return;
 			const owner = await account.capture();
@@ -551,7 +552,12 @@ function createMemberPlaylists() {
 			}
 			forget();
 			pushToast('Some playlist changes may not have been saved.');
-		}).finally(() => { checking = undefined; });
+		}).finally(() => {
+			// A probe can retire the account itself and still own the gate.
+			if (!isLatest()) return;
+			checking = undefined;
+		});
+		checking = probe;
 	});
 	// A failed capture has no observed session to retire on the next sign-in.
 	if (typeof window !== 'undefined') subscribeAuthFenceInvalidation(() => {
