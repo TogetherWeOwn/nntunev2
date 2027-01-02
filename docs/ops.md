@@ -397,11 +397,26 @@ fails closed while any other role holds a write grant on it, or on a
 missing, unlisted, sha-mismatched or double-applied migration. That
 comparison, not PR text, is the source of truth for what production has.
 
-Because every merge to `main` deploys production immediately, a migration
+A production deploy ships everything on `main` at once, so a migration
 must work for the release still serving while it runs and for a revert
 afterward. The `migration-rollback-safe` Check job enforces this before
 merge ([Production deploys](#production-deploys)): add a column or table
-first, drop or rename it only in a later release.
+first, drop or rename it only in a later release. That job compares a
+change with the `main` before it. A deploy can ship several merges, so it runs
+the same check again right before anything migrates. There it asks Cloudflare
+which commits serve and checks changed app migrations against each one.
+The [local replay](../.github/scripts/app_live_check.py) rebuilds the applied
+app schema from the verified ledger, then runs the pending app migrations in
+the same disposable PostgreSQL database. The replay role owns the public
+schema and can create schemas in that database. Mirror migrations have a
+separate check before the mirror release.
+
+Deploy the release that stopped using a column or table before you merge its drop.
+Otherwise the next deploy finds the old code still serving and refuses the drop. After a
+rollback, put the newer version live again and start a new run. In any other case the
+drop has to come out of its migration. `migrations-gate` refuses every edit of a
+migration on `main`, so this needs a reviewed change to the gate for that one file. That
+review runs the new code's inserts on the schema that keeps the column or table.
 
 Every actual runner database child session overrides caller `PGOPTIONS`
 with `search_path=public,pg_catalog`, `standard_conforming_strings=on`,
@@ -482,10 +497,11 @@ renumbering it, bypassing numbering/search-path rules, or relaxing hashes.
 
 A confirmed-unapplied byte-identical renumber needs a source-only record
 in the trusted checker, pinned to the repository, PR, reviewed Git parent,
-paths, digest and target. Both passes require exact Git lineage and an
-unchanged accepted prefix; neither accepts a new applied alias for the
-recorded identity, even in a different PR. Trigger a fresh PR event after
-the checker lands; rerunning a prior event tests its original integration commit. If the slot
+paths, digest and target. A PR that renumbers several files needs one record
+per file and rename, and each file is checked against its own records.
+Both passes require exact Git lineage and an unchanged accepted prefix;
+neither accepts a new applied alias for the recorded identity, even in a
+different PR. Trigger a fresh PR event after the checker lands; rerunning a prior event tests its original integration commit. If the slot
 changes, reconcile the new path with the checker owner before retrying.
 
 The secretless PR gate pins the tested integration commit and runs the
@@ -603,10 +619,10 @@ Production keeps `PRODUCTION_INVITES_REQUIRED=true` and issues the owner's
 email-bound invitation. The owner redeems it and enrolls a passkey.
 `production_migrate.py`'s database-admission-gated `migrate` path
 (`ensure_owner_invitation`) issues that invitation; the routine `apply`
-path the production deploy runs on every merge does not. If the owner is
+path the production deploy runs does not. If the owner is
 still a member after signup, this phase needs its own dispatch; now that
-`production-feature-arm.yml` is retired (every merge deploys production
-directly, [Production deploys](#production-deploys)), that dispatch has
+`production-feature-arm.yml` is retired (one workflow deploys production,
+[Production deploys](#production-deploys)), that dispatch has
 not been reconciled with the new single deploy job — resolve this with
 the deploy's owner before relying on the phases below. The phase refuses a ledger with
 pending migrations. Use the same backup, restore rehearsal, database
@@ -920,7 +936,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
-| Migration secret | `PLANETSCALE_MIGRATOR_URL_STAGING` | `PRODUCTION_MIGRATOR_URL`; the production deploy applies pending migrations on every merge ([Migrations](#migrations)) |
+| Migration secret | `PLANETSCALE_MIGRATOR_URL_STAGING` | `PRODUCTION_MIGRATOR_URL`; the production deploy applies pending migrations ([Migrations](#migrations)) |
 
 ## Binding parity check
 
@@ -1184,20 +1200,22 @@ Every preview arms the mint seam from
 [threat-model §14](security/threat-model.md#14-staging-only-emailed-code-retrieval-seam-post-apitest-codes),
 so an agent can act as a member with no passkey or mailbox. The site's
 `QA_AUTH_TOKEN` is generated at each deploy, lives only as a Worker secret and
-dies with the site; the preview Worker adds it to `POST /api/test-accounts`, so
-nobody holds it, and production never sets the seam flag; on `nntune.com` the
+dies with the site; the preview Worker adds it to `POST /api/test-accounts` and
+`POST /api/test-codes`, so nobody holds it, and production never sets the seam flag; on `nntune.com` the
 path answers like any unknown `/api/` path, a generic 401 without a session.
 Every request still needs the gateway header `X-NNTune-Test-Site-Key` (the
 first 43 hex characters of HMAC-SHA256 of `ts-nntunev2-pr<N>:<head sha>` under
 `TEST_SITE_KEY_SEED`, which changes on every push); without it the site
-answers 404.
+answers 404. The automated checks use a separate key derived the same way
+with `proof:` prefixed to the site and SHA. The gateway strips either key
+before forwarding the request. The API still checks the signed-in admin.
 
 **Browser proof in CI.** A same-repository PR that adds `e2e/preview/walk.mjs`
 gets a signed-in browser proof after `SMOKE PASS`, in the same `staging`
 Environment job. The module's default export receives
-`{ page, origin, shot, check }`: `shot('name')` saves a full-page PNG,
+`{ page, origin, shot, check, device }`: `shot('name')` saves a full-page PNG,
 `check('name', ok)` records a pass or fail, and names are lowercase letters,
-digits and hyphens. A walk that records nothing fails.
+digits and hyphens. `device()` opens a signed-out page in a browser of its own. A walk that records nothing fails.
 `e2e/scripts/preview-signed-in-shots.mjs` mints an `example.test` member, sets
 the session as the `__Host-nntune-session` cookie, and adds the gateway header
 by a request route only when the request origin is this PR's `-web` or `-app`
@@ -1239,22 +1257,88 @@ Previews also carry a small invented catalogue (not MusicBrainz data): artists
 `e0bd49e1-760f-58d3-920b-73e458d6fc58` (Preview Quartet: an album with
 regional pressings and a deluxe edition, another album, a single and an EP) and
 `e565a316-6b55-5ae2-be3e-c92638159115` (Sample Duo: an album and its remaster,
-and an EP), at `/artist/<mbid>`. Its tracks are never playable, because that
-needs private-playback storage and cohort access a minted member lacks, so
-playable-only filtering cannot be checked on a preview.
+and an EP), at `/artist/<mbid>`. Their tracks are never playable.
+
+### Playback on a preview
+
+One more album, `/album/0bbeff2d-9260-5630-a62f-a0621ca47991` (Test Tones),
+holds two 14-second CC0 tones that play.
+[`site_playback.py`](../.github/scripts/site_playback.py) seeds it with synthetic
+accounts. Only these get an API with playback (`SitePlayback`): a minted member has
+nothing to play and sees the preview as before.
+
+| Account | Role |
+| --- | --- |
+| `preview-owner@example.test` | Admin. Edits the devices per plan at `/admin/invite-policy`. |
+| `preview-listener@example.test` | Member on the Plus plan. |
+| `preview-bot@example.test` | Service account with three streams of its own, as a music bot has. |
+| `preview-smoke`, `preview-smoke-bot`, `preview-walk` | For the deploy's own checks, so that they never stop a song you play. |
+
+A preview has no encrypted music storage, so `SiteStream` in
+[`test_site_app.mjs`](../.github/scripts/test_site_app.mjs) stands in for the
+Stream Worker and serves the tones from the site's own bucket. The API still
+signs every grant, and each read asks it for a live lease as Stream does. The
+stand-in does not decrypt, meter or limit, and the preview does not run the
+Stream Worker, so check those elsewhere. Production has none of this: the script,
+the accounts and the secrets exist on preview sites only.
+
+Every deploy proves it after `SMOKE PASS`: the owner sets the plan to two
+devices, two tabs of one member read different songs, and one bot key reads
+different songs for two guilds, each byte for byte. The browser proof then plays
+the songs in two browsers, and checks Play here, Pause and Play in both directions.
+Both checks use Pro, reserved for automation on previews. The gateway shows
+only Pro to the checks and refuses their writes to any other plan. Manual
+preview sessions can view and edit Plus and Max only. Even if a check stops
+before restoring Pro, the listener’s Plus limit stays untouched. On a reused
+site the seed moves only the smoke and walk subscriptions from Plus to Pro.
+
+To try it by hand with the seed in the environment, open one window per device.
+Each signs in by itself, and needs no mailbox:
+
+```sh
+TEST_SITE_KEY_SEED=... node e2e/scripts/preview-signed-in-shots.mjs open --pr <N> \
+  --sha <preview head sha> --subdomain <subdomain> --as listener [--browser webkit]
+```
+
+`--as owner` opens the admin page. Change the Plus plan there, and the next song
+that a listener window starts counts the new limit.
+
+A bot needs three things, and its own configuration must keep them secret: the
+site's origin as its API base, the gateway header on every request, and a key.
+Sign in as `preview-bot@example.test` (`POST /v1/auth/magic/start`, then the
+`magic_token` of `POST /api/test-codes` to `POST /v1/auth/magic/finish`) and make
+the key with `POST /v1/credentials` and the scopes `library:read` and
+`stream:read`. It starts a song with `POST /v1/plays`
+(`{"track_id": "<recording mbid>", "session_id": "<guild>"}`) and reads the audio
+from `GET /play/<recording mbid>` with `Authorization: Bearer <grant>`. The reply
+has no `stream_url`: the API names only the two known Stream hosts. The
+recordings are `338817c4-eb11-50e0-b7b4-cfa24a523fcb` (Tone A) and
+`a407f4ec-7784-5a02-8da4-e190c57b271e` (Tone B). A push replaces the
+site key and the secrets, so after one the bot needs the new header and a new key.
 
 ## Production deploys
 
-Every merge to `main` deploys production. There is no gate, no board
-approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
-builds the api and stream Workers, then in one job applies pending
+A merge to `main` changes nothing in production. Start a deploy of the head of
+`main` once its `Check` is green:
+
+```sh
+gh workflow run deploy-production.yml --ref main
+```
+
+Nothing else starts it. `.github/scripts/release-gate.sh` stops the deploy job before
+it changes anything when `main` has moved on or its `Check` has not passed. Start a new
+run then; a rerun keeps the old commit. There is no staging deploy first.
+`.github/workflows/deploy-production.yml` builds the api and stream Workers, then in one job applies pending
 migrations, deploys Stream and the API, confirms both kept their secrets and serve
 the commit, applies the web Worker's query-string redaction, uploads and deploys
-the web Worker version at 100%, then confirms `https://nntune.com` serves the
-deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
-current `main`, for example after a variable change with no code change.
-There is no rollback automation: fix forward, or revert the offending commit
-on `main`, which deploys the previous code again through the same job.
+the web Worker version at 100% (the [protected player](#protected-player-on-production)
+first checks playback on 10% and restores the previous web version if that fails),
+then confirms `https://nntune.com` serves the deployed commit
+(`bin/smoke.mjs --expected-sha`). Start it again to redeploy current `main`,
+for example after a variable change with no code change.
+Outside that playback check, fix forward or revert the offending commit
+on `main`, then start a deploy of the result.
+[One release](#releases-that-old-pages-cannot-write-to) must not be reverted that way.
 Before reverting past one fulfilment job per edition,
 [switch fulfilment off and verify it stopped](track-requests.md#going-back-to-an-older-build).
 
@@ -1273,8 +1357,8 @@ Migrations apply in that same job through
 `.github/scripts/production_migrate.py` (reusing `apply_migration.py` and
 the read-only schema gate, now read against `nntunev2_production`): every
 pending `migrations/*.sql` file in manifest order, each recorded in
-`public.schema_migrations` in the same transaction as its effects. Because
-production deploys the moment a PR merges, a migration must work for the
+`public.schema_migrations` in the same transaction as its effects. A deploy ships everything on
+`main` at once, so a migration must work for the
 release still serving while it runs and for a revert afterward — add a
 column or table first, drop or rename it only in a later release. The
 `migration-rollback-safe` Check job (`.github/scripts/migration_rollback_safe.py`)
@@ -1293,7 +1377,7 @@ protection is a main-only branch policy. By purpose — read
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them. `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` defaults to `true` when unset; to roll back, set it to `false` and redeploy (the deploy then omits the Worker var, which the live-var guard allows). Reverting the default in code is equally safe |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
 | MusicBrainz mirror | secrets `MB_MIRROR_SSH_KEY` and `MB_MIRROR_SSH_KNOWN_HOSTS`, var `MB_MIRROR_SSH_HOST`, read only by `mb-mirror-release.yml` ([mirror releases](#musicbrainz-mirror-releases)) |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); live request fulfilment goes off only when its var is set to `false` in this Environment, not deleted ([going back](track-requests.md#going-back-to-an-older-build)); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); pausing live request fulfilment requires the deploy guard to confirm an explicit `false` in the `production` Environment ([switching it off](track-requests.md#switching-fulfilment-off)); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.
@@ -1306,6 +1390,48 @@ Production 5xx errors are watched through the manually dispatched
 [`production-worker-5xx-alert.yml`](../.github/workflows/production-worker-5xx-alert.yml)
 (`.github/scripts/worker_5xx_alerts.py`), armed and disarmed as its own
 phase, not by the production deploy itself.
+
+### Releases that old pages cannot write to
+
+The API refuses writes from web pages that do not send `x-nntune-page`
+([why](track-requests.md)). The deploy sends the API live first and the web app after it.
+In between, every page is an old page: it can read and sign in, but it cannot save or start
+a song. The order must stay, and the gap must be short.
+
+**Before you start the deploy**, check the web app on the commit you deploy. The job builds the
+web app only after the API is live. This needs no credentials and uploads nothing:
+
+```sh
+cd apps/web && pnpm install --frozen-lockfile && pnpm build
+npx wrangler versions upload --env production --var PUBLIC_BROWSER_PLAYBACK:1 \
+  --var PROTECTED_PLAYER:off --dry-run
+```
+
+Also wait until no other deploy is running, and have the next steps at hand.
+
+**If the API is live and the web app is not**, `https://nntune.com/api/build` still names the
+old commit. No press is stored for the wrong listener, but nobody can start a song or save.
+Finish the web app:
+
+1. If the log shows a `Worker Version ID`, the version is uploaded. Send it live from
+   `apps/web` with `npx wrangler versions deploy "<id>@100%" --env production --yes`.
+2. Otherwise run the failed job again (`gh run rerun <run> --failed`, within a day, while its
+   build artifacts exist). If `main` has moved, that run is refused: dispatch
+   `deploy-production.yml` on `main` instead. Migrations that are already recorded are skipped.
+3. If the web app does not build, fix it on `main`. An older web version does not help: it
+   can only read too.
+
+**To go back**, keep the web app and the page check, and take back only the rest of the API,
+in one commit on `main`. The deploy always sends out the API and the web app of the same
+commit, so a plain revert is wrong twice. It brings back an API that stores what old pages
+write for the next listener, and a web app that does not send the header.
+
+The same order holds for the `x-nntune-session-binding` that Hide, the account settings and the
+taste profile require. A page that sends `x-nntune-page` but not that binding gets `412` for
+those changes until it is reloaded, and everything else on it works. This requirement alone can
+go back with a plain revert: the API from before ignores the header, and either web app can
+save there. After that, a page that missed a sign-in can again store these choices for the next
+listener.
 
 ## MusicBrainz mirror releases
 
@@ -1367,7 +1493,11 @@ After a merge that changes the command, a mirror migration or the job code:
 2. Dispatch `rollback`.
 3. For a mirror migration, dispatch `mirror-plan`, have its approval merged,
    then dispatch `mirror-apply` (or `mirror-record`) on the new head with the
-   same plan. Follow the migration's own notes on backups and read windows, as
+   same plan. `mirror-apply` first asks Cloudflare which commit serves the API and the
+   MusicBrainz Worker, and stops when that code still uses a name that a mirror migration
+   on `main` drops or renames. Then deploy production and plan again. It also stops for a
+   version that no deploy marked with its commit.
+   Follow the migration's own notes on backups and read windows, as
    in [mirror slimming](../containers/mb-import/README.md#mirror-slimming-0065).
 4. Dispatch `plan`, then `apply` with its digest. A refused `apply` leaves the
    timer off and both checkpoints in place: fix the cause and plan again.
@@ -1389,7 +1519,8 @@ session of the replay role is still open on the mirror, that run refuses with
 `replay_still_writing` instead. `rollback` and every `apply` remove the grant.
 The import and the export refresh load titles from a dump without this gate, so
 neither runs against a mirror that replay keeps: over such a mirror `import.sh`
-exits 0 but keeps every row replay made newer, and the old checkpoint. To
+refuses a dump older than a stored link, and a newer dump exits 0 but keeps every
+row replay made newer, and the old checkpoint. To
 recover a mirror, restore a backup with a copy of the store at the same
 checkpoint, keeping the current pair to undo it. A release, `titles-clear` and
 the link backfill never move the checkpoint, so before `plan` read the current
@@ -1562,6 +1693,34 @@ seed and enables the timer. If it lists them again, retry as above.
    `plan` and `apply`. Kept job code names tracks again from a later export, as
    its notes describe.
 
+## Recording corrections
+
+When MusicBrainz merges or replaces a recording, the mirror drops its old id. A published track keeps that id, so its audio stops playing from the album, playlists and Liked Songs. [metadata_correction.py](../scripts/metadata_correction.py) moves such tracks to the recording that the mirror now lists for the same release and position. It moves playlist entries, likes and other track preferences, hidden songs and library membership with them. Files, track ids and listening history stay as they are.
+
+`NNTUNE_APP_DATABASE_URL` and `NNTUNE_MIRROR_DATABASE_URL` name the two databases. Without arguments the script is a dry run. It prints the corrections, the digest of that plan, and under `review` every track that it will not decide on. Nothing changes those tracks or what members saved from them:
+
+| `reason` | Meaning |
+| --- | --- |
+| `release_missing` | The mirror no longer has the release. `editions` lists releases with the same recordings at the same positions, which can be a remaster with other audio. |
+| `position_moved` | The release lists the recording at another position. |
+| `recording_still_listed` | The recording still exists, but this release no longer has it. |
+| `merge_disagrees` | The merge target is not what the release lists there. |
+| `position_missing` | The release has nothing at that position. |
+| `different_song` | The title or length differs, or a length is unknown. |
+| `copies_disagree` | Copies of one recording would move to different places. |
+
+`--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It waits up to five seconds for each table lock, then reads the mirror again. It refuses if the plan has changed. Playlist and preference writes can wait during the mirror read and until the transaction ends.
+
+Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Reordering a playlist counts as an edit. Rollback preserves the order and can leave entries pointing to the new recording while the audio is back on the old one. To line them up again, take a fresh dry run and apply its plan with a new receipt. Receipts hold account ids, so delete them when they are no longer needed.
+
+The receipt is written just before the commit, so an apply that was stopped can leave one that looks valid. Roll back only with the receipt of the apply that printed `applied`. After an apply that did not finish, start a new dry run. If it still lists the same corrections, nothing was applied: delete that receipt. If it no longer lists them, the commit went through and only its answer was lost: keep that receipt, because it is the one that undoes the apply.
+
+After an apply, run a dry run with `--receipt FILE` using that apply's receipt on the same app database. `late_saves` lists saved entries that still reference the receipt's old IDs for tracks still on their new recordings, including saves made from a page that was open during the apply. Each result names the table, both recording IDs and the entry's identifying keys. Treat this report like the receipt because it can contain account IDs. These entries are for operator review. The report does not change saves or add them to the apply plan.
+
+The report includes playlists saved in the old format that the web has yet to import (`member_library_items.track_ids`). Those playlists keep the old ID until reviewed. Requests are outside the correction and this report.
+
+A production run needs the owner's approval and a database role that can lock and write those tables.
+
 ## Turnstile
 
 Cloudflare Turnstile (free) can challenge sign-in starts (`register/start`, `login/start`,
@@ -1639,6 +1798,60 @@ The web upload passes the same value as the web Worker var `PROTECTED_PLAYER` (`
 unset; `wrangler.toml` holds no production vars). `admin` and `on` add `'wasm-unsafe-eval'` to
 the pages' `script-src` so the player can run WebAssembly; the session reply names the capability
 only to accounts the API admits.
+
+Before enabling protected playback, verify the zone has an enabled request
+header Transform Rule for `http.host eq "nntune.com"` that sets
+`Cloudflare-Workers-Version-Key` to the dynamic expression `ip.src`. The
+deploy token needs read access to that ruleset. The deploy checks the rule
+before migrations. Setting the header in the web Worker itself would be too
+late because Cloudflare has already selected a version by then.
+
+The protected deploy requires a dedicated, admitted member account. The
+production Environment secret `PRODUCTION_PLAYBACK_PROBE_SESSION` holds its
+current session cookie value. The variable `PRODUCTION_PLAYBACK_PROBE_TRACK`
+identifies a playable FLAC track with at least 22 seconds of continuous audio
+at the start. Use a dedicated account because each probe takes over its playback
+lease, records a play and consumes listening budget. Missing inputs stop the
+job before migrations. An expired session or an interactive challenge fails the probe.
+
+From one live web version, the deploy sends 10% to the candidate. The probe's
+Chromium page pins its requests with a version override. Chromium leaves that
+header off the audio worklet request, so the page fetches the worklet itself
+and starts it from those bytes. Anything but a `200` JavaScript response fails
+the probe. The probe checks the build SHA and the `WEB_VERSION` metadata ID on
+`/api/build` before and after playback. It checks the engine files against the
+build, requests a fresh session-bound member grant and plays three
+authenticated pieces from Stream through the API relay. Promotion requires
+audible output across piece boundaries for this run, candidate and commit.
+Synthetic upgrade and rollback tests cannot authorize it.
+
+The job checks the split again before changing traffic. On a confirmed 90/10
+split, missing, failed or stale proof (over 60 seconds old) restores the previous
+web version and fails the run. Stream and the API stay deployed. If a command
+fails or the shell receives a termination signal, it makes up to two recovery
+attempts. Each requires a fresh confirmation of this run's exact version IDs
+and 90/10 split before restoring the previous version. A completed promotion
+or another rollout is left alone. A hard runner stop can prevent cleanup.
+If recovery is unconfirmed, inspect production traffic and resolve any remaining
+split before retrying. The next protected deploy requires one version at 100%.
+
+Each protected build snapshots its own immutable chunks, engine files and
+engine manifests under the commit SHA, run ID and attempt. The Worker tag
+holds the commit SHA. The version message holds the SHA-256 digest of the
+complete file checksum list followed by the run ID and attempt. The next deploy requires
+an exact cache hit, that independent digest and every nonempty file intact,
+including the current and previous engines. Only immutable assets carry forward.
+The first switch from off has no protected snapshot to restore.
+
+GitHub drops a cache entry that nothing has read for seven days. The next deploy
+then stops before migrations, and so does every later one, fixes included. To
+recover, set the variable to `off` and redeploy, then set it back and redeploy:
+the first needs no snapshot and the second stores a new one.
+
+Before reverting to a commit without protocol negotiation, set the variable to
+`off` and let that deploy finish. Open tabs then move to the ordinary player at
+their next start. An older API refuses the `protocol` field with `400`, so after
+a revert alone their protected starts fail until they reload.
 
 To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the API var
 is not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as

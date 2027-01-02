@@ -390,7 +390,9 @@ pub(super) async fn check() -> Result<(), &'static str> {
     let Some(row) = applied.row else {
         return Err("fresh exact-target retry did not recover the target");
     };
-    if row.status != "active"
+    // The last absence case left this target canceled. Fresh invoice evidence
+    // can update its anchor and history without reopening the subscription.
+    if row.status != "canceled"
         || row.plan_id != "plus"
         || row.paid_through_unix != Some(END)
         || row.paid_invoice_id.as_deref() != Some("in_worker_provenance")
@@ -400,7 +402,7 @@ pub(super) async fn check() -> Result<(), &'static str> {
         || history[1]["user_id"] != USER
         || state(HOLDER, None).await? != released
     {
-        return Err("fresh exact-target retry did not recover state and history");
+        return Err("fresh exact-target retry changed terminal status or lost paid evidence");
     }
     check_existing_target_suppression(&store).await?;
     check_terminal_provenance(&store).await?;
@@ -774,7 +776,8 @@ async fn entitled_at(now: i64) -> Result<bool, &'static str> {
 }
 
 async fn check_existing_target_suppression(store: &PgStore) -> Result<(), &'static str> {
-    let holder = state(TARGET, None).await?;
+    // Start the suppression scenario with a live replacement.
+    let holder = state(TARGET, Some("active")).await?;
     let old = state(TERMINAL, None).await?;
     let terminal = remote(TERMINAL, "si_worker_terminal", "incomplete_expired", &[]);
     let close = fold(TERMINAL, old.row.clone(), &terminal)?;
@@ -844,8 +847,10 @@ async fn check_existing_target_suppression(store: &PgStore) -> Result<(), &'stat
         return Err("old target suppression replay changed committed state");
     }
 
+    // Unknown-status recording and recovery require a nonterminal archive.
+    let archive = state(TERMINAL, Some("unknown")).await?;
     let unknown = remote(TERMINAL, "si_worker_terminal", "trialing", &[]);
-    let observed = fold(TERMINAL, suppressed.row.clone(), &unknown)?;
+    let observed = fold(TERMINAL, archive.row, &unknown)?;
     if observed.explicit_stale
         || observed.read_plan.as_deref() != Some("free")
         || observed.fail_closed != Some(FailClosedReason::UnknownStatus)

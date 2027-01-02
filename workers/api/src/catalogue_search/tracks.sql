@@ -109,12 +109,13 @@ cand AS (
     UNION
     -- Only a recording search already holds: an edition never makes a small album findable. Each
     -- way in keeps its first 300 such rows: its start from the prefix index, by title; its words in
-    -- the order `<%` reads them, as "live" or "remastered" names a great many editions.
+    -- the order `<%` reads them, as "live" or "remastered" names a great many editions. Filters
+    -- without text name no edition, and an empty start would read every title.
     SELECT e.mbid, e.title, e.artist_name, e.release_mbid, r.release_group_mbid, e.pop,
            e.title || ' ' || coalesce(e.artist_name, ''), e.title
     FROM ((SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop
            FROM public.mb_search_edition p JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
-           WHERE lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14))
+           WHERE $3 <> '' AND lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14))
              AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
            ORDER BY lower(p.title) LIMIT 300)
           UNION

@@ -277,9 +277,18 @@ fn slots(page: &Value) -> Vec<(i64, i64, String, String, bool)> {
         .collect()
 }
 
-fn gaps(listed: &[Track], page: &Value) -> Vec<(i16, i16, String)> {
-    let gaps = off_page(listed, page).into_iter();
-    gaps.map(|t| (t.disc, t.number, t.mbid.clone())).collect()
+/// The positions of `release` that the hourly check misses.
+async fn gaps(
+    db: &Client,
+    release: &str,
+    listed: &[Track],
+    available: &Playable,
+) -> Vec<(i16, i16, String)> {
+    let page = catalogue_detail::read(db, Kind::ReleaseGroup, release, None).await;
+    let gaps = off_page(listed, page.unwrap().as_ref(), release, available).unwrap();
+    gaps.into_iter()
+        .map(|t| (t.disc, t.number, t.mbid.clone()))
+        .collect()
 }
 
 #[tokio::test]
@@ -306,25 +315,30 @@ async fn the_page_lists_the_requested_release_slot_by_slot_and_the_hourly_check_
             shown["album"]["art_url"],
             format!("/v1/releases/{release}/art")
         );
-        assert!(gaps(&list, &shown).is_empty(), "{release}");
+        assert!(
+            gaps(&db, release, &list, &all).await.is_empty(),
+            "{release}"
+        );
     }
 
     // Nothing published: the hourly check reports every position, repeats included.
     let two = listed(&db, TWO_DISCS).await;
     let a = id("c21");
     let nothing = Playable::default();
-    let shown = page(&db, TWO_DISCS, &nothing).await;
-    assert_eq!(gaps(&two, &shown), [(1, 1, a.clone()), (2, 1, a.clone())]);
+    assert_eq!(
+        gaps(&db, TWO_DISCS, &two, &nothing).await,
+        [(1, 1, a.clone()), (2, 1, a.clone())]
+    );
 
     // Both discs open with a recording titled "Intro": only the first is published.
     let swap = listed(&db, SWAP).await;
-    let shown = page(&db, SWAP, &published(&[(SWAP, 1, 1)])).await;
-    assert_eq!(gaps(&swap, &shown), [(2, 1, id("c32"))]);
+    let first = published(&[(SWAP, 1, 1)]);
+    assert_eq!(gaps(&db, SWAP, &swap, &first).await, [(2, 1, id("c32"))]);
 
     // An EP missing its third track.
     let ep = listed(&db, EP).await;
-    let shown = page(&db, EP, &published(&[(EP, 1, 1), (EP, 1, 2), (EP, 1, 4)])).await;
-    assert_eq!(gaps(&ep, &shown), [(1, 3, id("c13"))]);
+    let three = published(&[(EP, 1, 1), (EP, 1, 2), (EP, 1, 4)]);
+    assert_eq!(gaps(&db, EP, &ep, &three).await, [(1, 3, id("c13"))]);
 
     // The explicit edition's audio never fills the clean edition's page.
     let clean = listed(&db, CLEAN).await;
@@ -333,7 +347,7 @@ async fn the_page_lists_the_requested_release_slot_by_slot_and_the_hourly_check_
     let silent: Vec<_> = (clean.iter())
         .map(|t| (t.disc, t.number, t.mbid.clone()))
         .collect();
-    assert_eq!(gaps(&clean, &shown), silent);
+    assert_eq!(gaps(&db, CLEAN, &clean, &explicit_only).await, silent);
     assert_eq!(shown["tracks"][2]["other_version"], true);
 
     // One byte-identical "Shared" FLAC behind both editions: each release keeps its
@@ -705,14 +719,17 @@ async fn a_tied_code_leaves_the_request_waiting_and_a_clean_delivery_completes_i
     // Listeners: the clean page gains nothing, the explicit page keeps playing.
     let now_playable = playable(&desk, &prior);
     let clean_list = listed(&db, TIE_CLEAN).await;
-    let shown = page(&db, TIE_CLEAN, &now_playable).await;
     let every: Vec<_> = (clean_list.iter())
         .map(|t| (t.disc, t.number, t.mbid.clone()))
         .collect();
-    assert_eq!(gaps(&clean_list, &shown), every);
+    assert_eq!(
+        gaps(&db, TIE_CLEAN, &clean_list, &now_playable).await,
+        every
+    );
     let explicit_list = listed(&db, TIE_EXPLICIT).await;
-    let shown = page(&db, TIE_EXPLICIT, &now_playable).await;
-    assert!(gaps(&explicit_list, &shown).is_empty());
+    assert!(gaps(&db, TIE_EXPLICIT, &explicit_list, &now_playable)
+        .await
+        .is_empty());
 
     // A week on, Sonari carries the clean album under the clean take's own code.
     let clean = [
@@ -751,15 +768,17 @@ async fn a_tied_code_leaves_the_request_waiting_and_a_clean_delivery_completes_i
     assert_eq!(notices, 1);
     // Listeners: both editions now play in full.
     let now_playable = playable(&desk, &prior);
-    let shown = page(&db, TIE_CLEAN, &now_playable).await;
-    assert!(gaps(&clean_list, &shown).is_empty());
-    let shown = page(&db, TIE_EXPLICIT, &now_playable).await;
-    assert!(gaps(&explicit_list, &shown).is_empty());
+    assert!(gaps(&db, TIE_CLEAN, &clean_list, &now_playable)
+        .await
+        .is_empty());
+    assert!(gaps(&db, TIE_EXPLICIT, &explicit_list, &now_playable)
+        .await
+        .is_empty());
 }
 
 #[tokio::test]
 async fn a_release_request_never_completes_from_another_layout_and_a_retry_completes_it_once() {
-    let db = catalogue().await;
+    let mut db = catalogue().await;
     let (request, owner) = ("c1-two-discs", "c1-owner");
     db.batch_execute(&format!(
         "INSERT INTO users (id, email, created_at, role)
@@ -776,7 +795,7 @@ async fn a_release_request_never_completes_from_another_layout_and_a_retry_compl
     // The one-disc release already plays from an earlier upload.
     let earlier = ["c1-one-disc:01-01-c21.flac", "c1-one-disc:01-02-c21.flac"].map(String::from);
     desk.ingest.released.borrow_mut().extend(earlier.clone());
-    let status = async || -> String {
+    let status = async |db: &tokio_postgres::Client| -> String {
         let sql = "SELECT status FROM track_requests WHERE id = $1";
         db.query_one(sql, &[&request]).await.unwrap().get(0)
     };
@@ -810,14 +829,14 @@ async fn a_release_request_never_completes_from_another_layout_and_a_retry_compl
     let job = desk.store.get(request).await.unwrap().unwrap();
     let reason = "album_tracklist_mismatch".to_owned();
     assert_eq!(job.state, State::Failed { reason });
-    assert_eq!(status().await, "open");
+    assert_eq!(status(&db).await, "open");
 
     // Later Sonari carries the two-disc album, and the owner retries.
     let two_discs = [(1, 1, "Intro", intro), (2, 1, "Intro", intro)];
     offer(&mut desk.source, "alb-two-discs", "Layouts", &two_discs);
     desk.source.jobs.borrow_mut().clear();
     let t1 = t0 + 86_400;
-    let retried = super::retry_owner_request(&db, owner, request, job.version, t1 as u64).await;
+    let retried = super::retry_owner_request(&mut db, owner, request, job.version, t1 as u64).await;
     assert!(retried.unwrap());
     tick(&desk, t1).await;
     let two = [at(1, 1, "c21"), at(2, 1, "c21")];
@@ -840,7 +859,7 @@ async fn a_release_request_never_completes_from_another_layout_and_a_retry_compl
         format!("{request}:02-01-c21.flac"),
     ]);
     assert_eq!(*desk.ingest.released.borrow(), released);
-    assert_eq!(status().await, "fulfilled");
+    assert_eq!(status(&db).await, "fulfilled");
     let notices = "SELECT count(*) FROM track_request_notices WHERE request_id = $1";
     let notices: i64 = db.query_one(notices, &[&request]).await.unwrap().get(0);
     assert_eq!(notices, 1);
@@ -902,7 +921,7 @@ fn said(
 #[tokio::test]
 async fn an_approved_source_publishes_a_release_without_codes_only_from_files_that_prove_each_track(
 ) {
-    let db = catalogue().await;
+    let mut db = catalogue().await;
     let (request, owner) = ("c1-pair", "c1-pair-owner");
     db.batch_execute(&format!(
         "INSERT INTO users (id, email, created_at, role)
@@ -921,7 +940,7 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
     let tick = async |desk: &Desk, now: i64| {
         run_tick(desk, now).await.unwrap();
     };
-    let status = async || -> String {
+    let status = async |db: &tokio_postgres::Client| -> String {
         let sql = "SELECT status FROM track_requests WHERE id = $1";
         db.query_one(sql, &[&request]).await.unwrap().get(0)
     };
@@ -943,9 +962,9 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
         }
         desk.store.get(request).await.unwrap().unwrap()
     };
-    let retry = async |desk: &Desk, version: u64, now: i64| {
+    let retry = async |db: &mut tokio_postgres::Client, desk: &Desk, version: u64, now: i64| {
         desk.source.jobs.borrow_mut().clear();
-        let retried = super::retry_owner_request(&db, owner, request, version, now as u64).await;
+        let retried = super::retry_owner_request(db, owner, request, version, now as u64).await;
         assert!(retried.unwrap());
         tick(desk, now).await;
     };
@@ -993,7 +1012,7 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
     assert_eq!(job.state, mismatch);
 
     // Codes MusicBrainz has never seen, and another recording of Dusk's length.
-    retry(&desk, job.version, t0 + 1_000).await;
+    retry(&mut db, &desk, job.version, t0 + 1_000).await;
     let unknown = [
         said(
             &mut desk,
@@ -1014,7 +1033,7 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
     assert_eq!(job.state, mismatch);
 
     // Files that do not say what they are leave the request waiting.
-    retry(&desk, job.version, t0 + 2_000).await;
+    retry(&mut db, &desk, job.version, t0 + 2_000).await;
     let untitled = [
         said(&mut desk, (1, 1), "c-01-01.flac", None, (None, 200_000)),
         said(&mut desk, (1, 2), "c-01-02.flac", None, (None, 200_000)),
@@ -1023,7 +1042,7 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
     assert_eq!(job.state, waits);
 
     // A code MusicBrainz lists on the single "One" only nominates the file.
-    retry(&desk, job.version, t0 + 3_000).await;
+    retry(&mut db, &desk, job.version, t0 + 3_000).await;
     let listed = [
         said(
             &mut desk,
@@ -1047,11 +1066,11 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
     // the request stays open.
     assert!(desk.ingest.submitted.borrow().is_empty());
     assert_eq!(*desk.ingest.released.borrow(), earlier);
-    assert_eq!(status().await, "open");
+    assert_eq!(status(&db).await, "open");
 
     // Titles and lengths that fit, with samples nothing approved, only nominate
     // the files: tags and lengths can be copied.
-    retry(&desk, job.version, t0 + 4_000).await;
+    retry(&mut db, &desk, job.version, t0 + 4_000).await;
     let (dawn, dusk) = (decoded(1), decoded(2));
     let fitting = [
         said(
@@ -1092,7 +1111,7 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
             },
         ],
     );
-    retry(&desk, job.version, t0 + 5_000).await;
+    retry(&mut db, &desk, job.version, t0 + 5_000).await;
     let proven = [
         said(&mut desk, (1, 1), "f-01-01.flac", None, (None, 201_500)),
         said(&mut desk, (1, 2), "f-01-02.flac", None, (None, 198_600)),
@@ -1112,7 +1131,7 @@ async fn an_approved_source_publishes_a_release_without_codes_only_from_files_th
         format!("{request}:f-01-02.flac"),
     ]);
     assert_eq!(*desk.ingest.released.borrow(), released);
-    assert_eq!(status().await, "fulfilled");
+    assert_eq!(status(&db).await, "fulfilled");
     let notices = "SELECT count(*) FROM track_request_notices WHERE request_id = $1";
     let notices: i64 = db.query_one(notices, &[&request]).await.unwrap().get(0);
     assert_eq!(notices, 1);
@@ -1136,7 +1155,7 @@ async fn mirror_confirmed(confirmed: Option<i64>) -> PgMirror<Client> {
 #[tokio::test]
 async fn files_tagged_with_an_editions_printed_titles_complete_it_once_while_the_mirror_confirms_them(
 ) {
-    let db = catalogue().await;
+    let mut db = catalogue().await;
     let (request, owner) = ("c1-printed", "c1-printed-owner");
     db.batch_execute(&format!(
         "INSERT INTO users (id, email, created_at, role)
@@ -1212,7 +1231,7 @@ async fn files_tagged_with_an_editions_printed_titles_complete_it_once_while_the
         run += 1;
         desk.source.jobs.borrow_mut().clear();
         let now = (t0 + run * 1_000) as u64;
-        let retried = super::retry_owner_request(&db, owner, request, job.version, now).await;
+        let retried = super::retry_owner_request(&mut db, owner, request, job.version, now).await;
         assert!(retried.unwrap());
     }
 
