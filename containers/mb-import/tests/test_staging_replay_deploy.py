@@ -12,6 +12,8 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock, patch
@@ -20,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import live_replay
 import staging_replay_deploy as deploy
 import title_preflight
+from recording_credit_load import load as load_credits
+from recording_display_title_load import load as load_display_titles
 from refresh import TABLES
 
 INSTALLED = {deploy.SELF: Path(deploy.__file__).read_bytes()}
@@ -212,7 +216,7 @@ class StagingTest(unittest.TestCase):
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
             patch.object(deploy, "revision", return_value=read),
             patch.multiple(deploy, check_credentials=DEFAULT, mirror_entries=DEFAULT,
-                           unit_off=Mock(return_value=True), pending_titles=Mock(side_effect=lambda local: dict(titles)),
+                           unit_off=Mock(return_value=True), pending_titles=Mock(side_effect=lambda local, env: dict(titles)),
                            runtime_role=Mock(return_value="replay"), sql=Mock(side_effect=sql),
                            command=Mock(side_effect=lambda *args, **_: b"LoadState=not-found\n" if "--property=LoadState" in args
                                         else b""),
@@ -221,6 +225,7 @@ class StagingTest(unittest.TestCase):
                            mirror_plan=Mock(side_effect=lambda env, entries: pending),
                            # A granted cycle publishes titles and replays nothing, so the mirror stays put.
                            mirror_state=Mock(return_value="190900|31|a"),
+                           titles_confirmed=Mock(return_value=True),
                            titles_published=Mock(side_effect=lambda: store["published"])),
             patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install", side_effect=install),
             patch.object(deploy, "stop") as stop,
@@ -391,8 +396,9 @@ class StagingTest(unittest.TestCase):
                                                                              "PGDATABASE": "postgres", "PGUSER": role}),
                            mirror_state=Mock(side_effect=lambda env: host["mirror"]),
                            source_state=Mock(side_effect=lambda remote: host["store"]),
-                           pending_titles=Mock(side_effect=lambda local: None if host["titles"] == "published"
+                           pending_titles=Mock(side_effect=lambda local, env: None if host["titles"] == "published"
                                                else dict(titles)),
+                           titles_confirmed=Mock(return_value=True),
                            titles_published=Mock(side_effect=lambda: host["titles"] == "published"),
                            approved=Mock(return_value=True), capacity=Mock(return_value="a" * 40),
                            runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
@@ -434,6 +440,13 @@ class StagingTest(unittest.TestCase):
             host["start"] = "runs"
             release()
             self.assertEqual((host["timer"], host["enabled"][-1]), ("enabled", (caught_up, caught_up, 4)))
+            # The store already said published before this recheck. The mirror must now agree.
+            deploy.run(f"rollback {'a' * 40}")
+            deploy.pending_titles.side_effect = lambda local, env: dict(titles, checkpoint=local)
+            deploy.titles_confirmed.return_value = False
+            with self.assertRaisesRegex(deploy.Refused, "titles_not_published"):
+                release()
+            self.assertEqual(host["timer"], "disabled")
 
     def test_only_the_first_cycle_of_apply_holds_the_title_grant(self):
         code = Path(tempfile.mkdtemp())
@@ -689,9 +702,9 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
                 (3, 1, 1, 2, NULL);""")
         db.commit()
         local = "190900|31|digest"
-        def pending():
-            with patch.object(deploy, "WORK", work):
-                return deploy.pending_titles(local)
+        def pending(confirmed=False):
+            with patch.object(deploy, "WORK", work), patch.object(deploy, "titles_confirmed", return_value=confirmed):
+                return deploy.pending_titles(local, {})
         self.assertIsNone(pending(), "a store before format 3 has no titles to publish")
         db.executescript("CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);"
                          "INSERT INTO track_title VALUES (190899, 'untitled');")
@@ -712,8 +725,13 @@ line'), (2, 1, 1, 3, 'Shaved Women'),
                 pending()
         db.execute("UPDATE track_title SET state='published'")
         db.commit()
+        self.assertEqual(pending(), expected, "an older publication needs the same protected check")
+        self.assertIsNone(pending(confirmed=True))
+        db.execute("UPDATE track SET name=NULL WHERE id=3")
+        db.commit()
         db.close()
-        self.assertIsNone(pending())
+        with self.assertRaisesRegex(deploy.Refused, "track_titles_unnamed"):
+            pending()
 
     def test_titles_clear_waits_out_long_statements_and_a_retry_finishes_after_any_failure(self):
         root = Path(tempfile.mkdtemp())
@@ -1027,10 +1045,16 @@ os._exit(0)"""
         migrator = {"PGHOST": "mirror", "PGUSER": "migrator"}
         runtime = {"PGUSER": "replay"}
         receipt = deploy.compact_receipt(revision, False, checkpoint, checkpoint, migrator)
-        read = lambda path: Path(deploy.__file__).read_bytes() if path == deploy.SELF else b"fixture"
+        def read(path: str):
+            return Path(deploy.__file__).read_bytes() if path == deploy.SELF else b"fixture"
+
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
-        built = {}
+        built: dict[str, str] = {}
+
+        def artifact(_: dict[str, str], sha: str):
+            return built.setdefault("sha", sha) == sha
+
         with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db, db:
             db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
             db.executemany("INSERT INTO projection_link VALUES (?)", ((gid,) for gid in live_replay.LINKS))
@@ -1042,7 +1066,7 @@ os._exit(0)"""
             patch.object(deploy, "compact_status", return_value=(False, checkpoint, checkpoint)) as status,
             patch.object(deploy, "source_state", return_value=checkpoint),
             patch.object(deploy, "title_state", return_value="unchecked") as titles,
-            patch.object(deploy, "compact_artifact", side_effect=lambda _, sha: built.setdefault("sha", sha) == sha),
+            patch.object(deploy, "compact_artifact", side_effect=artifact),
             patch.object(deploy, "sql", side_effect=lambda _, query, **reader:
                          "t|t" if reader else "migrator" if "current_user" in query else "100"),
             patch.object(deploy, "runtime_role", return_value="replay"),
@@ -1413,8 +1437,7 @@ json.dump(state, open({str(db)!r}, "w"))
 
 @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
 class MirrorPostgresTest(unittest.TestCase):
-    """The release command's grants and title clear on a disposable mirror at 0105, alone and with the checkpoint
-    columns the next writer's migration adds (titles_sequence and revision)."""
+    """The release command's grants and title clear before and after confirmation and edition search."""
 
     def setUp(self):
         port = int(os.environ.get("PGPORT", "5432"))
@@ -1446,13 +1469,12 @@ class MirrorPostgresTest(unittest.TestCase):
             GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO {self.role['replay']};
             GRANT SELECT, UPDATE ON {deploy.CHECKPOINT} TO {self.role['replay']};""")
 
-    def sql(self, text, env=None):
+    def sql(self, text: str, env: dict[str, str] | None = None):
         return subprocess.run(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=text, env=env or self.env, text=True,
                               check=True, capture_output=True, timeout=30).stdout.strip()
 
     def add_writer_columns(self):
-        self.sql(f"ALTER TABLE {deploy.CHECKPOINT} ADD COLUMN revision bigint NOT NULL DEFAULT 0, "
-                 "ADD COLUMN titles_sequence bigint")
+        self.sql((Path(__file__).resolve().parents[3] / "migrations/0121_mb_title_confirmation.sql").read_text())
 
     def apply(self):
         """The readers' grant as every apply commits it, beside the replay role's grants."""
@@ -1497,7 +1519,7 @@ class MirrorPostgresTest(unittest.TestCase):
         self.assertEqual(self.readable(), {"replay"})
 
     def test_postgres_compact_activation_needs_the_named_api_login_to_read_it(self):
-        replay, api, other, group, migrator = map(self.role.get, ("replay", "api", "other", "readers", "worker"))
+        replay, api, other, group, migrator = (self.role[k] for k in ("replay", "api", "other", "readers", "worker"))
         database = f"ts-nntunev2-reader{os.getpid()}-db"
         rows = [f"public.mb_{name}" for name in deploy.TABLES]
         unread = ["public.mb_recording_url", "public.mb_recording_music_video"]
@@ -1507,17 +1529,56 @@ class MirrorPostgresTest(unittest.TestCase):
             GRANT SELECT ON {", ".join(row for row in rows if row not in unread)} TO {api};
             GRANT SELECT ON {", ".join(unread)} TO {group};
             CREATE EXTENSION roaringbitmap;""")
+        loaded = ("public.mb_recording_credit", "public.mb_recording_display_title")
+        migrations = Path(__file__).resolve().parents[3] / "migrations"
+        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql"):
+            # The grants copy those of a search view this fixture lacks.
+            self.sql((migrations / migration).read_text().partition("DO $$")[0])
+        self.sql(f"""INSERT INTO {loaded[0]} SELECT mbid, 0, mbid, 'Red', '' FROM public.mb_recording;
+            INSERT INTO {loaded[1]} VALUES ('88888888-8888-4888-8888-888888888888', 'Red Bar');
+            GRANT SELECT ON {", ".join(loaded)} TO {api};
+            GRANT TRIGGER, UPDATE ON {deploy.CHECKPOINT} TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(loaded)} TO {migrator}""")
         self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
         self.addCleanup(self.sql, f'DROP DATABASE "{database}" WITH (FORCE)', env=self.env)
         self.env = {**self.env, "PGDATABASE": database}
         self.sql(f'GRANT CREATE ON DATABASE "{database}" TO {migrator}')
         coordinator = {**self.env, "PGUSER": migrator}
-        build = f"\\set compact_build_sha {'c' * 64}\n"
-        for script in deploy.COMPACT_SQL:
-            self.sql(build + (Path(deploy.__file__).parent / script).read_text(), env=coordinator)
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
         self.enterContext(patch.object(deploy, "DEPLOY", work))
+        packed_schema = "SELECT to_regnamespace('mb_pruned')"
+
+        def build():
+            with (patch.object(deploy, "applier_locks", contextlib.nullcontext), patch.object(deploy, "quiet"),
+                  patch.object(deploy, "title_state", return_value="untitled"),
+                  patch.object(deploy, "compact_links", return_value=deploy.COMPACT_LINKS_SHA),
+                  patch.object(deploy, "source_state", return_value=self.remote),
+                  patch.object(deploy, "compact_status", side_effect=lambda _: (
+                      False, self.remote, self.remote if self.sql(packed_schema) else None)), patch("builtins.print")):
+                deploy.compact("compact-build", "a" * 40, None, lambda path: (migrations.parent / path).read_bytes(),
+                               coordinator, None)
+
+        with patch.object(deploy, "DISK_CAP", 2 * deploy.COMPACT_RELATION_CAP):
+            with self.assertRaisesRegex(deploy.Refused, "insufficient_disk_headroom"):
+                build()
+            self.assertFalse(self.sql(packed_schema))
+
+        schema = f"SET search_path = pg_catalog; SELECT {deploy.SCHEMA}"
+        planned = self.sql(schema)
+        for right, table in ((right, table) for table, rights in ((deploy.CHECKPOINT, ("TRIGGER", "UPDATE")),
+                             *((table, ("SELECT", "INSERT", "UPDATE", "DELETE")) for table in loaded)) for right in rights):
+            with self.subTest(f"a build without {right} on {table}"):
+                self.sql(f"REVOKE {right} ON {table} FROM {migrator}")
+                with self.assertRaisesRegex(deploy.Refused, "compact_recording_rights_missing"):
+                    build()
+                self.assertEqual((self.sql(packed_schema), self.sql(schema)), ("", planned))
+                self.sql(f"GRANT {right} ON {table} TO {migrator}")
+        build()
+        self.assertEqual(self.sql(schema), planned)  # Or mirror-plan would refuse while a packed copy exists.
+        with self.subTest("the packed copy's function on another table"):
+            self.assertNotEqual(self.sql(f"""BEGIN; CREATE TRIGGER recordings_return AFTER UPDATE ON public.mb_recording
+                FOR EACH ROW EXECUTE FUNCTION mb_pruned.mb_recordings_return(); {schema}; ROLLBACK;"""), planned)
 
         def packed():
             """Whether the API would switch layout, and who may use the packed one."""
@@ -1527,7 +1588,7 @@ class MirrorPostgresTest(unittest.TestCase):
                  FROM aclexplode(n.nspacl) x WHERE x.grantee <> n.nspowner)
                 FROM pg_namespace n WHERE nspname = 'mb_pruned'""")
 
-        def refused(reason, step, *args):
+        def refused(reason: str, step, *args: str):
             with self.assertRaisesRegex(deploy.Refused, reason):
                 step(coordinator, *args)
             self.assertEqual(packed(), "f|")
@@ -1546,6 +1607,12 @@ class MirrorPostgresTest(unittest.TestCase):
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = kind + 10 WHERE kind = {kind}")
                 refused("psql_failed", deploy.activate_compact, replay, api)
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = {kind} WHERE kind = {kind + 10}")
+        for table in loaded:
+            with self.subTest(hidden=table):  # From the packed view's owner alone, so its own look would miss nothing.
+                self.sql(f"""ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+                    CREATE POLICY api_only ON {table} TO {api} USING (true)""")
+                refused("psql_failed", deploy.activate_compact, replay, api)
+                self.sql(f"DROP POLICY api_only ON {table}; ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
         self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
         refused("psql_failed", deploy.activate_compact, replay, api)
         self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
@@ -1558,8 +1625,122 @@ class MirrorPostgresTest(unittest.TestCase):
                 SELECT name FROM mb_pruned.mb_artist_like('%First%');
                 SELECT mbid FROM mb_pruned.mb_release_like('%A release%') r(mbid)"""),
                 "First Artist\n55555555-5555-4555-8555-555555555555")
+        for reader in (api, other, replay):
+            self.assertEqual(self.sql(f"SET ROLE {reader}; SELECT title FROM mb_pruned.mb_recording_display_title"), "Red Bar")
+            for table in (f"{kind}_recording_{name}" for kind in ("mb", "delta") for name in ("credit", "display_title")):
+                self.assertEqual(self.sql(f"""SELECT has_table_privilege('{reader}', 'mb_pruned.{table}', 'SELECT'),
+                    has_table_privilege('{reader}', 'mb_pruned.{table}', 'INSERT, UPDATE, DELETE')"""), "t|f")
+
+        def load(name: str):
+            """One credit and one display title in place of all there are, except the credits of other recordings."""
+            source = work / "loaded.tsv"
+            with patch.dict(os.environ, coordinator, clear=True):
+                source.write_text(f"{recording}\t0\t{recording}\t{name}\t\n")
+                load_credits(source, 1, 0)
+                source.write_text(f"{recording}\t{name}\n")
+                load_display_titles(source, True, 1, 0)
+
+        def shown(layout):
+            return self.sql(f"""SET ROLE {api}; TABLE {layout}.mb_recording_display_title;
+                SELECT credited_name FROM {layout}.mb_recording_credit WHERE recording_mbid = '{recording}'""")
+        recording = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        load("New")
+        self.assertEqual(shown("mb_pruned"), f"{recording}|New\nNew")
         deploy.undo_compact(coordinator)
         self.assertEqual(packed(), "f|")
+        self.assertEqual(shown("public"), f"{recording}|New\nNew")  # Before any packet, replay has nothing to hand back.
+
+        def until(reached: str, running: Callable[[], bool]):
+            limit = time.monotonic() + 30
+            while self.sql(reached) != "t":
+                self.assertTrue(running(), "it ended too early")
+                self.assertLess(time.monotonic(), limit)
+                time.sleep(0.05)
+
+        @contextlib.contextmanager
+        def held(table: str, mode: str):
+            with subprocess.Popen(["psql", "-Xq"], stdin=subprocess.PIPE, env=self.env, text=True) as holder:
+                try:
+                    assert holder.stdin is not None
+                    holder.stdin.write(f"BEGIN; LOCK TABLE {table} IN {mode} MODE;\n")
+                    holder.stdin.flush()
+                    until(f"SELECT EXISTS (SELECT FROM pg_locks WHERE relation = '{table}'::regclass AND granted "
+                          f"AND mode = '{mode.title().replace(' ', '')}Lock')", lambda: holder.poll() is None)
+                    yield
+                finally:
+                    holder.kill()
+
+        def waits(work: Future[None] | Future[str], lock: str):
+            until(f"SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND {lock})", lambda: not work.done())
+
+        for table, packet in ((t, p) for p in (False, True) for t in loaded):
+            overlay = table.replace("public.mb_", "mb_pruned.delta_")
+            name = f"{overlay} {packet}"
+            with self.subTest(loading=overlay, packet=packet), ThreadPoolExecutor() as pool:
+                deploy.activate_compact(coordinator, replay, api)
+                if packet:
+                    self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = sequence + 1")
+                # An undo gives up after 5 s. A full chunk can take longer than that.
+                replaying: Future[str] | None = None
+                with held(overlay, "SHARE"):
+                    loading = pool.submit(load, name)
+                    waits(loading, f"relation = '{overlay}'::regclass")
+                    deploy.undo_compact(coordinator)
+                    if packet:  # Replay hands the rows the overlay here, so it has to wait for what the chunk adds.
+                        replaying = pool.submit(self.sql, f"UPDATE {deploy.CHECKPOINT} SET sequence = sequence + 1")
+                        waits(replaying, "locktype = 'transactionid'")
+                loading.result()
+                if replaying is not None:
+                    replaying.result()
+                self.assertEqual(shown("public"), f"{recording}|{name}\n{name}")
+        with self.subTest("a load while a switch compares the layouts"), ThreadPoolExecutor() as pool:
+            with held("mb_pruned.mb_title_trigrams", "ACCESS EXCLUSIVE"):
+                switching = pool.submit(deploy.activate_compact, coordinator, replay, api)
+                waits(switching, "relation = 'mb_pruned.mb_title_trigrams'::regclass")
+                loading = pool.submit(load, "Switch")
+                waits(loading, "locktype = 'advisory'")
+            switching.result()
+            loading.result()
+            deploy.undo_compact(coordinator)
+            self.assertEqual(shown("public"), f"{recording}|Switch\nSwitch")
+        self.sql(f"TRUNCATE {', '.join(loaded)}")
+        deploy.activate_compact(coordinator, replay, api)  # Healthy before the first load of either.
+
+    def test_edition_search_follows_confirmation_and_search_reader_grants(self):
+        migrations = Path(__file__).resolve().parents[3] / "migrations"
+        self.sql((migrations / "0077_mb_search_views.sql").read_text())
+        self.add_writer_columns()
+        role = self.role
+        self.sql(f"""GRANT SELECT ON mb_track TO {role['readers']}, {role['api']}, {role['partial']};
+            GRANT SELECT ON mb_search_track TO {role['readers']};
+            GRANT {role['readers']} TO {role['worker']};
+            GRANT SELECT (mbid) ON mb_search_track TO {role['partial']};
+            UPDATE mb_cc0_refresh_state SET titles_sequence = sequence;
+            UPDATE mb_track SET title = (SELECT string_agg(md5(i::text), '') FROM generate_series(1,250) i)
+                WHERE title IS NOT NULL;""")
+        self.apply()
+        migration = (migrations / "0122_mb_search_edition.sql").read_text()
+        self.sql(migration)
+
+        def search(reader):
+            return self.sql(f"SET ROLE {role[reader]}; SELECT length(title) FROM mb_search_edition")
+
+        def reads(reader):
+            return self.sql(f"SELECT has_table_privilege('{role[reader]}', 'mb_search_edition', 'SELECT')") == "t"
+
+        self.assertEqual(search("worker"), "8000")
+        self.assertFalse(reads("api"))
+        self.sql(f"GRANT SELECT ON mb_search_track TO {role['api']}")
+        self.apply()
+        self.assertEqual({name for name in role if reads(name)}, {"readers", "worker", "api"})
+        self.sql(migration)
+        self.assertEqual(self.sql("SELECT revision FROM mb_cc0_refresh_state"), "1")
+        self.sql("UPDATE mb_cc0_refresh_state SET sequence=sequence+1")
+        self.assertEqual(search("api"), "")
+        self.sql("UPDATE mb_cc0_refresh_state SET titles_sequence=sequence")
+        self.assertEqual(search("api"), "8000")
+        self.sql("UPDATE mb_cc0_refresh_state SET titles_sequence=NULL")
+        self.assertEqual(search("api"), "")
 
     def test_postgres_titles_clear_withdraws_the_confirmation_with_the_titles_or_neither(self):
         root = Path(tempfile.mkdtemp())

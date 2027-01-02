@@ -1672,10 +1672,12 @@ async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
             .iter()
             .map(version)
             .collect();
+        // Two releases alike in title, year and songs are still two editions.
         assert_eq!(
             versions,
             [
-                (2000.into(), serde_json::json!(["DE", "US"]), 1.into()),
+                (2000.into(), serde_json::json!(["DE"]), 1.into()),
+                (2000.into(), serde_json::json!(["US"]), 1.into()),
                 (2008.into(), serde_json::json!([]), 1.into()),
                 (2020.into(), serde_json::json!([]), 2.into()),
             ],
@@ -1806,28 +1808,42 @@ async fn artist_page_groups_pressings_but_keeps_distinct_editions() {
     assert_eq!(crowded.len(), 500);
     assert_eq!(crowded[498][1], NEWER);
     assert_eq!(crowded[499][1], PRESSING);
-    // A published copy, by recording and the release it was published under (`None` when unknown).
-    let opened = async |recording: &str, release: Option<&str>| -> Vec<serde_json::Value> {
+    let opened = async |recording: &str, release: Option<&str>, position: Option<(i16, i16)>| {
         let audio = Audio {
             release: release.map(str::to_owned),
             track_id: None,
+            position,
         };
         let playable = Playable::from_iter([(recording.to_owned(), audio)]);
         cards(Some(&playable), false)
             .await
             .iter()
             .map(|card| card[1].clone())
-            .collect()
+            .collect::<Vec<_>>()
     };
-    assert_eq!(opened(BONUS, Some(DELUXE)).await, [DELUXE]);
-    assert_eq!(opened(BONUS, Some(TWIN)).await, [DELUXE]);
-    assert_eq!(opened(BONUS, Some(REORDERED)).await, [REORDERED]);
-    // The compilation can use an outside copy, but the original cannot borrow from its deluxe.
-    assert_eq!(opened(RECORDING, Some(DELUXE)).await, [HITS, DELUXE]);
-    assert_eq!(opened(RECORDING, Some(RELEASE)).await, [HITS, PRESSING]);
-    assert_eq!(opened(RECORDING, Some(UNDATED)).await, [HITS, UNDATED]);
-    // A copy from outside the album plays on every edition of it.
-    assert_eq!(opened(RECORDING, None).await, [HITS, DELUXE, PRESSING]);
+    let first = Some((1, 1));
+    let second = Some((1, 2));
+    // The card links the pressing and position that play, even when the order differs.
+    assert_eq!(opened(BONUS, Some(DELUXE), second).await, [DELUXE]);
+    assert_eq!(opened(BONUS, Some(TWIN), second).await, [TWIN]);
+    assert_eq!(opened(BONUS, Some(REORDERED), first).await, [REORDERED]);
+    assert_eq!(opened(RECORDING, Some(DELUXE), first).await, [DELUXE]);
+    assert_eq!(opened(RECORDING, Some(RELEASE), first).await, [RELEASE]);
+    assert_eq!(opened(RECORDING, Some(UNDATED), first).await, [UNDATED]);
+    // A recording elsewhere on the release or on another pressing is insufficient.
+    for (release, position) in [
+        (Some(DELUXE), None),
+        (Some(DELUXE), second),
+        (Some(DELUXE), Some((2, 1))),
+        (Some(OTHER_RELEASE), first),
+        (None, first),
+        (None, None),
+    ] {
+        assert!(
+            opened(RECORDING, release, position).await.is_empty(),
+            "{release:?} {position:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1867,7 +1883,7 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
             false,
             &[1, 2, 4],
         ),
-        (0x21, 0x2, "Demo Tape", 1990, "", false, &[21]),
+        (0x21, 0x2, "Demo Tape", 1990, "", false, &[21, 21]),
         (0x31, 0x3, "Live Night", 2001, "", false, &[31]),
         (0x41, 0x4, "Odd Release", 2005, "GB", true, &[41]),
         (0x51, 0x5, "Worldwide", 2015, "XW", true, &[51]),
@@ -1922,21 +1938,23 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
             &Default::default(),
         )
     };
-    for (case, song, release) in [
-        ("only on the deluxe", 3, 0x14),
-        ("shared, held on the deluxe", 1, 0x14),
-        ("shared, held on the original", 1, 0x11),
-        ("shared, held on the remaster", 1, 0x13),
-        ("unlabelled tour edition", 4, 0x15),
-        ("demo", 21, 0x21),
-        ("live without a barcode", 31, 0x31),
-        ("type Other", 41, 0x41),
-        ("album without a barcode or country", 61, 0x61),
+    for (case, song, release, track) in [
+        ("only on the deluxe", 3, 0x14, 3),
+        ("shared, held on the deluxe", 1, 0x14, 1),
+        ("shared, held on the original", 1, 0x11, 1),
+        ("shared, held on the remaster", 1, 0x13, 1),
+        ("unlabelled tour edition", 4, 0x15, 3),
+        ("demo, first occurrence only", 21, 0x21, 1),
+        ("demo, second occurrence only", 21, 0x21, 2),
+        ("live without a barcode", 31, 0x31, 1),
+        ("type Other", 41, 0x41, 1),
+        ("album without a barcode or country", 61, 0x61, 1),
     ] {
         let (song, release) = (id(0xf000 + song), id(release));
         let audio = Audio {
             release: Some(release.clone()),
             track_id: None,
+            position: Some((1, track)),
         };
         let playable = Playable::from_iter([(song.clone(), audio)]);
         let artist = read(Kind::Artist, SNAPSHOT_ARTIST, &playable).await;
@@ -1945,7 +1963,12 @@ async fn artist_page_keeps_a_card_for_every_release_that_plays() {
         assert_eq!(cards, [release.as_str()], "{case}");
         let album = read(Kind::ReleaseGroup, &release, &playable).await;
         assert_eq!(album["album"]["release_mbid"], release, "{case}");
-        assert_eq!(album["tracks"][0]["mbid"], song, "{case}");
+        // One exact copy opens a card but never plays both occurrences.
+        let tracks = album["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1, "{case}");
+        assert_eq!(tracks[0]["mbid"], song, "{case}");
+        assert_eq!(tracks[0]["medium_no"], 1, "{case}");
+        assert_eq!(tracks[0]["track_no"], track, "{case}");
     }
 }
 
@@ -1965,7 +1988,7 @@ async fn share_card_reads_one_mirror_row_per_kind() {
                  ('{RELEASE}', 'Album (Deluxe)', 2005, '{SNAPSHOT_ARTIST}', '{GROUP}'),
                  ('{EARLY}', 'Album', 1999, '{SNAPSHOT_ARTIST}', '{GROUP}');
              INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234), ('{LORN}', 'Loose', 1);
-             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{EARLY}', '{RECORDING}', 1, 1);"
+             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{EARLY}', '{RECORDING}', 1, 1), ('{RELEASE}', '{RECORDING}', 2, 1), ('{EARLY}', '{LORN}', 1, 2);"
         ))
         .await
         .unwrap();
@@ -1977,10 +2000,29 @@ async fn share_card_reads_one_mirror_row_per_kind() {
             .unwrap()
             .map(|share| serde_json::to_value(share).unwrap())
     };
+    for id in [
+        RECORDING.to_string(),
+        format!("{RECORDING}?release={RELEASE}"),
+        format!("{RECORDING}?release={EARLY}&disc=1&track=2"),
+        format!("{RECORDING}?release={GROUP}&disc=1&track=1"),
+    ] {
+        assert!(read("track", &id).await.is_none(), "{id}");
+    }
+    let repeat = read(
+        "track",
+        &format!("{RECORDING}?release={RELEASE}&disc=2&track=1"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repeat["place"]["medium_no"], 2);
+    assert_eq!(repeat["album"], "Album (Deluxe)");
     assert_eq!(
-        read("track", RECORDING).await.unwrap(),
+        read("track", &format!("{RECORDING}?release={EARLY}"))
+            .await
+            .unwrap(),
         serde_json::json!({
             "kind": "track", "mbid": RECORDING, "title": "Song", "artist": "Artist",
+            "release_mbid": EARLY, "place": {"medium_no":1, "track_no":1},
             "album": "Album", "year": 1999, "art_url": format!("/v1/art/release/{EARLY}/500"),
         })
     );
@@ -1998,12 +2040,9 @@ async fn share_card_reads_one_mirror_row_per_kind() {
             "album": null, "year": null, "art_url": format!("/v1/art/artist/{SNAPSHOT_ARTIST}/500"),
         })
     );
-    let loose = read("track", LORN).await.unwrap();
-    assert_eq!(
-        (&loose["artist"], &loose["album"]),
-        (&serde_json::Value::Null, &serde_json::Value::Null)
-    );
-    assert_eq!(loose["art_url"], "/v1/art/placeholder");
+    let unique = read("track", LORN).await.unwrap();
+    assert_eq!(unique["release_mbid"], EARLY);
+    assert_eq!(unique["place"]["track_no"], 2);
     assert!(read("track", GROUP).await.is_none());
     assert!(read("album", RECORDING).await.is_none());
     assert!(read("artist", RECORDING).await.is_none());
@@ -2113,7 +2152,12 @@ fn keyset_ids(n: u32) -> (String, String) {
 
 /// Temp tables are per-session, so every read reseeds new connections.
 async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
+    keyset_store_with(rows, "").await
+}
+
+async fn keyset_store_with(rows: &[(&str, u32, u32)], mirror_sql: &str) -> impl Store {
     let (app, mirror) = (client(false).await, mirror_client().await);
+    mirror.batch_execute(mirror_sql).await.unwrap();
     for (owner, position, recording) in rows {
         let release = keyset_ids(*position).0;
         let recording = keyset_ids(*recording).1;
@@ -2221,6 +2265,32 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
         .await
         .unwrap();
     assert_eq!(absent, None);
+    // An id MusicBrainz merged away reads as the recording it merged into, one hop only, while
+    // the mirror vouches for its redirects (`filled_sequence`); without them it reads as absent, as above.
+    let (merged, onward) = (keyset_ids(98).1, keyset_ids(97).1);
+    let (old, older) = (merged.clone(), onward.clone());
+    let redirects = move |filled: &str| {
+        format!(
+            "CREATE TEMP TABLE mb_recording_redirect (old_mbid uuid PRIMARY KEY, recording_mbid uuid NOT NULL);
+             INSERT INTO mb_recording_redirect VALUES ('{old}', '{}'), ('{older}', '{old}');
+             CREATE TEMP TABLE mb_cc0_refresh_state (singleton boolean PRIMARY KEY, sequence bigint, filled_sequence bigint);
+             INSERT INTO mb_cc0_refresh_state VALUES (true, 7, {filled});",
+            keyset_ids(12).1
+        )
+    };
+    let read = |mbid: String, filled: &'static str| {
+        let redirects = redirects(filled);
+        let rows = &rows;
+        async move {
+            let store = keyset_store_with(rows, &redirects).await;
+            let found = store.mirror_track(&mbid).await.unwrap();
+            found.map(|row| (row.recording_mbid, row.release_mbid))
+        }
+    };
+    let survivor = (keyset_ids(12).1, keyset_ids(12).0);
+    assert_eq!(read(merged.clone(), "7").await, Some(survivor));
+    assert_eq!(read(onward, "7").await, None);
+    assert_eq!(read(merged, "NULL").await, None);
 }
 
 async fn credits_mirror() -> Client {
@@ -3523,7 +3593,7 @@ async fn track_request_reads(
     );
     let (store, attempts) = fresh().await;
     let target = store
-        .track_request_target(TargetKind::Recording, RECORDING)
+        .track_request_target(TargetKind::Recording, RECORDING, None, None)
         .await
         .ok();
     let target = (
@@ -3615,7 +3685,10 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
     let result: Result<_, String> = async {
         let first = request(&member, "recording").await?;
         let second = request(&member, "recording").await?;
-        let third = request(&member, "release").await?;
+        let third = request(&member, "recording").await?;
+        // Only fulfilment can prove all positions of a release. A library
+        // row naming the release must leave its status and revision alone.
+        let release = request(&member, "release").await?;
         let unavailable = request(&member, "recording").await?;
         let others = request(&other, "recording").await?;
         let fenced = request(&deleting, "recording").await?;
@@ -3627,7 +3700,7 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
             .await
             .map_err(|e| e.to_string())?;
 
-        share(&[&others, &fenced]).await?;
+        share(&[&others, &fenced, &release]).await?;
         let none = sweep(&member).await?;
         share(&[&first]).await?;
         let one = sweep(&member).await?;
@@ -3637,7 +3710,15 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
         let counts = (none, one, several, repeated, sweep(&deleting).await?);
 
         let mut statuses = Vec::new();
-        for id in [&first, &second, &third, &unavailable, &others, &fenced] {
+        for id in [
+            &first,
+            &second,
+            &third,
+            &release,
+            &unavailable,
+            &others,
+            &fenced,
+        ] {
             let row = observer
                 .query_one(
                     "SELECT status, revision FROM public.track_requests WHERE id = $1",
@@ -3674,6 +3755,7 @@ async fn member_sweep_counts_the_requests_it_fulfilled() {
             fulfilled(),
             fulfilled(),
             fulfilled(),
+            open(),
             open(),
             open(),
             open()

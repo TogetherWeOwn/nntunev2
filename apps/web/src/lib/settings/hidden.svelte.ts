@@ -1,9 +1,11 @@
-import { ApiError, isOtherSignIn, ownChoices, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
+import { ApiError, isOtherSignIn, needsReload, ownChoices, reloadAfterSwitch, type HiddenArtist, type HiddenTrack } from '../api/client.js';
 import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 import type { RecordingId } from '../catalogue/ids.js';
 import { recordingOf, type Track } from '../player/queue.js';
 import { pushToast } from '../shell/toasts.js';
 
+/** False if it failed, `reload` if the request named no sign-in, and undefined if the listener who pressed has gone while it waited. */
+export type Saved = boolean | 'reload' | undefined;
 export type HideTarget = { recordingMbid?: RecordingId | null; artistMbid?: string | null };
 
 type Kind = 'track' | 'artist';
@@ -53,7 +55,7 @@ function createHidden() {
 		return (pending ??= (async () => {
 			const run = epoch;
 			try {
-				const list = await own.read((api) => api.getHidden());
+				const list = await own.read((api) => api.getHidden(), true);
 				if (run !== epoch) return;
 				// The list can be from before what the server took since it was asked for.
 				const all = (kind: Kind, rows: readonly Row[]) => new Map([...[...rows].reverse().map((row) => [row.id, row] as const), ...stored[kind]]);
@@ -84,8 +86,7 @@ function createHidden() {
 		return loaded;
 	}
 
-	/** False if it failed, and undefined if the listener who pressed has gone while it waited. */
-	async function change(kind: Kind, id: string, next: Row | null, asker?: AccountSession): Promise<boolean | undefined> {
+	async function change(kind: Kind, id: string, next: Row | null, asker?: AccountSession): Promise<Saved> {
 		const key = id.toLowerCase();
 		const presser = own.press(asker);
 		const run = epoch;
@@ -111,10 +112,12 @@ function createHidden() {
 				stored[kind].delete(key);
 				stored[kind].set(key, next);
 				settle();
+				if (presser.retryList && wanted && !pending) await load();
 			}
 			return true;
 		} catch (cause) {
 			if (run === epoch) settle();
+			if (needsReload(cause)) return 'reload';
 			return isOtherSignIn(cause) || await presser.tells(run === epoch) ? false : undefined;
 		}
 	}
@@ -191,7 +194,9 @@ export const queueTrackMenuActions = (
 	return hiddenMenuActions({ recordingMbid: recordingOf(track), title, artist, artistMbid });
 };
 
-const say = (saved: Promise<boolean | undefined>) => void saved.then((done) => { if (done === false) pushToast('We couldn’t do that. Try again.'); });
+const say = (saved: Promise<Saved>) => void saved.then((done) => {
+	if (done === false || done === 'reload') pushToast(`We couldn’t do that. ${done ? 'Reload this page and try' : 'Try'} again.`);
+});
 
 /** For a button that shows a hidden song again, or a song of a hidden artist. */
 export const showAgain = (target: HideTarget) =>

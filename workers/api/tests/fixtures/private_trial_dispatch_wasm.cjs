@@ -17,6 +17,13 @@ const {
 // the completion cases open their separate fixture writer.
 require('./programmatic_ingest_dispatch_wasm.cjs')(dispatch);
 require('./programmatic_completion_wasm.cjs')(completeProgrammatic);
+require('./owner_album_upload_wasm.cjs')(dispatch, () => {
+  // The fixture creates its own database and role, so it runs only on the disposable server.
+  assert.equal(process.env.GITHUB_ACTIONS, 'true');
+  assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
+  assert.equal(process.env.DATABASE_URL, 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci');
+  return { port: 5432, connect };
+});
 
 const origin = 'https://staging.nntune.com';
 const byteLimit = 177175;

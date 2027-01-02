@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { mount, onMount, unmount } from 'svelte';
+	import { mount, onMount, unmount, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import Icon from '../design/Icon.svelte';
@@ -44,9 +44,15 @@
 	let input = $state<HTMLInputElement>();
 	const compact = $derived(prefs.view === 'compact');
 	const grid = $derived(prefs.view === 'grid');
-	const library = $derived<LibraryItem[]>([...saved.items, ...memberPlaylists.playlists.map(playlistItem)]);
-	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter, prefs.sort, opened, query));
+	const playlistState = $derived(memberPlaylists.state);
+	const loaded = $derived(playlistState.kind === 'loaded' ? playlistState : { playlists: [], folders: [] });
+	const library = $derived<LibraryItem[]>([...saved.items, ...loaded.playlists.map(playlistItem)]);
+	const groups = $derived(groupLibrary(loaded.folders, library, filter, prefs.sort, opened, query));
 	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
+
+	$effect(() => {
+		if (memberPlaylists.state.kind === 'idle') untrack(() => void memberPlaylists.load());
+	});
 
 	/** Not `latest()`, because importing that here puts `/login` over its first-load limit. */
 	let turn = 0;
@@ -94,27 +100,41 @@
 		menu = null;
 	}
 
-	afterNavigate(({ to }) => {
+	afterNavigate(({ from, to }) => {
+		if (from && from.url.pathname !== to?.url.pathname) resetDialogs();
 		refresh();
 		if (to) noteVisit(to.url.pathname);
 	});
 	// The rail is display:none below 800px and a modal inside it never shows, so the dialogs live on the body.
 	const asking = $derived(playlistDialogs.request !== null);
+	// Browser tests can observe a row action while the dialog module is still loading.
+	const fixtureDialogRequest = $derived.by(() => {
+		if (import.meta.env.MODE !== 'browser-fixtures') return undefined;
+		const request = playlistDialogs.request;
+		return request && 'id' in request ? `${request.kind}:${request.id}` : undefined;
+	});
 	let dismissFailure = () => {};
+	let dialogGeneration = 0;
+	function resetDialogs() {
+		dialogGeneration++;
+		playlistDialogs.close();
+		dismissFailure();
+	}
+
 	$effect(() => {
 		if (!asking) return;
 		dismissFailure();
+		const generation = dialogGeneration;
 		let host: ReturnType<typeof mount> | undefined;
-		let stale = false;
 		void import('../library/PlaylistDialogs.svelte').then(({ default: PlaylistDialogs }) => {
-			if (!stale) host = mount(PlaylistDialogs, { target: document.body });
+			if (generation === dialogGeneration) host = mount(PlaylistDialogs, { target: document.body });
 		}, () => {
-			if (stale) return;
+			if (generation !== dialogGeneration) return;
 			playlistDialogs.close();
 			dismissFailure = pushToast('We couldn’t open that. Try again, or reload the page.');
 		});
 		return () => {
-			stale = true;
+			dialogGeneration++;
 			if (host) void unmount(host);
 		};
 	});
@@ -127,7 +147,7 @@
 		window.addEventListener('storage', onStorage);
 		return () => {
 			window.removeEventListener('storage', onStorage);
-			playlistDialogs.close();
+			resetDialogs();
 		};
 	});
 </script>
@@ -142,7 +162,7 @@
 	}}
 />
 
-<div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
+<div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar" data-fixture-dialog-request={fixtureDialogRequest}>
 	<div class="head">
 		<a class="title" href="/library" aria-label="Your Library overview" aria-current={matchesBoundary(page.url.pathname, '/library') ? 'page' : undefined}>
 			<Icon name="library" size={22} /><span>Your Library</span>
@@ -265,7 +285,19 @@
 		</li>
 	{/snippet}
 
-	{#if !library.length && !memberPlaylists.folders.length}
+	{#if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
+		<p class="none" role="status">Loading playlists…</p>
+	{:else if playlistState.kind === 'failed'}
+		<div class="empty">
+			<h3>{playlistState.reason === 'auth' ? 'Sign in to see your playlists' : 'Playlists didn’t load'}</h3>
+			<p>{playlistState.reason === 'auth' ? 'Your session ended. Sign in again to load your library.' : 'Something went wrong while loading your playlists.'}</p>
+			{#if playlistState.reason === 'auth'}
+				<a class="pill" href="/login">Log in</a>
+			{:else}
+				<button type="button" class="pill" onclick={() => void memberPlaylists.load()}>Reload playlists</button>
+			{/if}
+		</div>
+	{:else if !library.length && !playlistState.folders.length}
 		<div class="empty">
 			<h3>Create your first playlist</h3>
 			<p>It’s easy, we’ll help you. Albums and artists you save show up here too.</p>

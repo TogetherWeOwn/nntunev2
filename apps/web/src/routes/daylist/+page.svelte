@@ -4,7 +4,7 @@
 	import { ApiClient, ApiError, holdOwner } from '#lib/api/client.js';
 	import { AUTH_LOCK, captureAuthFence, subscribeAuthFenceInvalidation, type AccountSession } from '#lib/auth-fence.js';
 	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
-	import { enqueueNext, enqueueTracks, isHiddenTrack, playAll, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
+	import { enqueueNext, enqueueTracks, isHiddenTrack, playAll, playId, playTracks, resumeTrack, shuffled } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import { latest } from '#lib/latest.js';
@@ -145,7 +145,7 @@
 		</CollectionHeader>
 		<ActionRow
 			{playing} playLabel={`Play ${daylist.title}`}
-			onplay={() => act((session) => (inList ? player.media.playCurrent() : playAll(player, tracks, undefined, session)))} onpause={() => player.media.pauseCurrent()}
+			onplay={() => act((session) => (inList ? resumeTrack(player, session) : playAll(player, tracks, undefined, session)))} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => act((session) => playAll(player, shuffled(tracks), undefined, session))}
 			saved={playlistId !== null} saveLabel={playlistId ? 'Saved as a playlist' : 'Save as playlist'} onsave={() => act((session) => !playlistId && saveAsPlaylist(daylist, session))}
 			menu={[{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, tracks, undefined, session)) }]}

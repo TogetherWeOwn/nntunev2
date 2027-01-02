@@ -135,9 +135,12 @@ node --no-warnings run.mjs --candidate --out results/prototype.jsonl
 node --no-warnings run.mjs --candidate --lead-ms 100
 node --no-warnings run.mjs --mbps 10 --first-byte-ms 260
 node --no-warnings run.mjs --candidate --mbps 10 --first-byte-ms 260
+node --no-warnings run.mjs --check-speed
 node --no-warnings run.mjs --admit-ms 20
 node --no-warnings run.mjs --mbps 3 --listen-ms 45000
 ```
+
+The speed check plays both CD tracks in full at 1.5× and 2× and fails on clock refusals, playback errors, or stalls.
 
 Repeat runs print the same numbers, because one virtual clock drives the timers, the network and the audio thread. `results/` holds every jump, including the browser's own player in `default-player.jsonl`.
 

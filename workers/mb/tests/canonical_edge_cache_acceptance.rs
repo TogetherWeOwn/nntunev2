@@ -113,6 +113,7 @@ impl MbRepo for CountingRepo {
     async fn release_recordings(
         &self,
         _release_mbid: &str,
+        _titles: nntune_mb::TrackTitles,
     ) -> Result<Option<Vec<Recording>>, RepoError> {
         Ok(None)
     }

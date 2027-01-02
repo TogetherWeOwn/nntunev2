@@ -524,6 +524,7 @@ impl Session {
         let mut skip = 0u64;
         if let Some(seek) = self.seek {
             if start + duration <= seek.sample {
+                self.decoded_end = start + duration;
                 self.stats.frames_discarded += 1;
                 return Unit::Discarded;
             }

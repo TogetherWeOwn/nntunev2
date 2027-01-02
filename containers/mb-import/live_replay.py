@@ -2,12 +2,17 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
+import placement
 from compact_replay import STATE as COMPACT_STATE, packed, write_compact_changes
+from live_feed import Packet
+from live_projection import Projection
 from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes, title_rows
 from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
@@ -17,26 +22,30 @@ MAX_BACKFILL = 2 << 30
 GRANT = Path(__file__).with_name("title-release.json")
 
 
-def local_state(db):
+def local_state(db: sqlite3.Connection) -> tuple[tuple[int, str], datetime, bytes]:
     rows = db.execute("SELECT seq,digest,timestamp,sql FROM state LIMIT 2").fetchall()
     if len(rows) != 1:
         raise RefreshError("source_checkpoint_missing")
-    sequence, digest, timestamp, sql = rows[0]
+    sequence, digest, timestamp, sql = cast(tuple[int, str, str, bytes], rows[0])
     return (sequence, digest), datetime.fromisoformat(timestamp), sql
 
 
 def mirror_state(compact=False):
     state = COMPACT_STATE if compact else STATE
-    fields = psql(statement=f"SELECT sequence,schema_sequence,snapshot_sha256 FROM {state} WHERE singleton").split("|")
-    if len(fields) != 3:
+    # Require title confirmation support on either mirror before staging a packet.
+    result = psql(statement=f"SELECT sequence,schema_sequence,snapshot_sha256,revision,titles_sequence "
+                            f"FROM {state} WHERE singleton")
+    fields = result.split("|") if result else []
+    if len(fields) != 5:
         raise RefreshError("mirror_checkpoint_missing")
-    sequence, schema, digest = fields
+    sequence, schema, digest = fields[:3]
     if schema != str(SCHEMA_SEQUENCE):
         raise RefreshError("schema_sequence_change")
     return int(sequence), digest
 
 
-def prepare_mirror_sql(previous, packet, before, after, work, compact=False):
+def prepare_mirror_sql(previous: tuple[int, str], packet: Packet, before: Projection, after: Projection,
+                       work: Path, compact=False, titled=False):
     state, target_prefix = STATE, "public.mb_"
     if compact:
         state, target_prefix = COMPACT_STATE, "mb_pruned.delta_"
@@ -61,15 +70,18 @@ def prepare_mirror_sql(previous, packet, before, after, work, compact=False):
                 write_compact_changes(sql)
             else:
                 write_changes(sql, packet.timestamp)
+        # A delta can carry existing confirmation forward. Only a full comparison can establish it.
+        titles = f"CASE WHEN titles_sequence={old_seq} THEN {packet.sequence} END" if titled else "NULL"
+        confirmation = f",revision=revision+1,titles_sequence={titles}"
         emit(sql, f"UPDATE {state} SET sequence={packet.sequence},snapshot_sha256='{packet.digest}',"
-             f"published_at='{packet.timestamp.isoformat()}' WHERE singleton;", "COMMIT;")
+             f"published_at='{packet.timestamp.isoformat()}'{confirmation} WHERE singleton;", "COMMIT;")
         if sql.tell() > MAX_OUTBOX:
             raise RefreshError("mirror_delta_too_large")
         sql.seek(0)
         return sql.read()
 
 
-def stage_packet(db, packet, work, compact=False):
+def stage_packet(db: sqlite3.Connection, packet: Packet, work: Path, compact=False):
     # A layout built without edition titles would fail every publish after the store had moved.
     if compact and psql(statement="SELECT count(*) FROM pg_catalog.pg_attribute WHERE attname = 'title' "
                                   "AND attrelid = to_regclass('mb_pruned.delta_track')") != "1":
@@ -81,7 +93,8 @@ def stage_packet(db, packet, work, compact=False):
             return False
         if packet.sequence != previous[0] + 1 or packet.timestamp <= timestamp:
             raise RefreshError("sequence_gap")
-        if db.execute("SELECT state FROM track_title").fetchone()[0] == "unchecked":
+        titles = cast(str, db.execute("SELECT state FROM track_title").fetchone()[0])
+        if titles == "unchecked":
             raise RefreshError("track_titles_unchecked")
         db.execute("DELETE FROM dirty")
         db.execute("SAVEPOINT candidate")
@@ -97,38 +110,48 @@ def stage_packet(db, packet, work, compact=False):
         for change in packet.changes:
             mutate(db, change)
         after = project(db, owners, packet.timestamp)
-        sql = prepare_mirror_sql(previous, packet, before, after, work, compact)
+        sql = prepare_mirror_sql(previous, packet, before, after, work, compact, titles == "published")
         db.execute("UPDATE state SET seq=?,digest=?,timestamp=?,sql=?",
                    (packet.sequence, packet.digest, packet.timestamp.isoformat(), sql))
     return True
 
 
-def publish(db, work, compact=False):
+def publish(db: sqlite3.Connection, work: Path, compact=False):
     state = COMPACT_STATE if compact else STATE
     local, timestamp, sql = local_state(db)
     remote = mirror_state(compact)
     if local == remote:
+        if sql:
+            psql(statement=placement.recover("packet", *local, compact=compact))
         return local[0], timestamp
     if local[0] != remote[0] + 1 or not sql:
         raise RefreshError("checkpoint_diverged")
+    # Validate the layout before closing admission, including for previously staged outboxes.
+    if not sql.startswith(b"BEGIN;\n"):
+        raise RefreshError("invalid_mirror_transaction")
     if f"UPDATE {state} SET sequence=".encode() not in sql.splitlines()[-2]:
         raise RefreshError("outbox_mirror_layout_changed")
+    close, guard, finish = placement.claim("packet", remote, local, compact=compact)
     with tempfile.TemporaryFile(dir=work) as script:
-        script.write(sql)
+        emit(script, "BEGIN;", guard)
+        script.write(sql[len(b"BEGIN;\n"):])
         script.seek(0)
+        psql(statement=close)
         psql(script=script)
     if mirror_state(compact) != local:
         raise RefreshError("checkpoint_diverged")
+    psql(statement=finish)
     return local[0], timestamp
 
 
-def published_links(db):
+def published_links(db: sqlite3.Connection) -> tuple[str, ...]:
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projection_link'").fetchone() is None:
         return LEGACY_LINKS
-    return tuple(gid for (gid,) in db.execute("SELECT gid FROM projection_link"))
+    rows = cast(list[tuple[str]], db.execute("SELECT gid FROM projection_link").fetchall())
+    return tuple(gid for (gid,) in rows)
 
 
-def backfill_links(db, work):
+def backfill_links(db: sqlite3.Connection, work: Path):
     published = published_links(db)
     if set(published) - set(LINKS):
         raise RefreshError("link_allowlist_narrowed")
@@ -141,7 +164,8 @@ def backfill_links(db, work):
     # Fence off older replay builds before the mirror can hold backfilled rows.
     # EXTRA also syncs the journal unlink, so power loss cannot undo the fence.
     db.execute("PRAGMA synchronous=EXTRA")
-    db.execute(f"PRAGMA user_version={max(LINK_FORMAT, db.execute('PRAGMA user_version').fetchone()[0])}")
+    version = cast(int, db.execute("PRAGMA user_version").fetchone()[0])
+    db.execute(f"PRAGMA user_version={max(LINK_FORMAT, version)}")
     db.execute("PRAGMA synchronous=FULL")
     rows = 0
     with tempfile.TemporaryFile(dir=work) as sql:
@@ -170,7 +194,7 @@ def backfill_links(db, work):
                  "RAISE EXCEPTION 'mirror differs from the link backfill'; END IF; END $$;",
                  f"INSERT INTO public.mb_{table} ({','.join(columns)},updated_at) SELECT {','.join(columns)},"
                  f"'{timestamp.isoformat()}' FROM new_{table} ON CONFLICT ({key}) DO NOTHING;")
-        emit(sql, "COMMIT;")
+        emit(sql, f"UPDATE {STATE} SET revision=revision+1 WHERE singleton;", "COMMIT;")
         sql.seek(0)
         psql(script=sql)
     with db:
@@ -199,9 +223,9 @@ def releasing():
     return grant() is not None
 
 
-def backfill_titles(db, work):
-    state = db.execute("SELECT state FROM track_title").fetchone()[0]
-    if state == "published":
+def backfill_titles(db: sqlite3.Connection, work: Path) -> int:
+    state = cast(str, db.execute("SELECT state FROM track_title").fetchone()[0])
+    if state == "published" and not releasing():
         return 0
     if state == "unchecked":
         # Replay projects no titles before `published`, so it runs only over a mirror without any. Another session
@@ -218,7 +242,7 @@ def backfill_titles(db, work):
                 db.execute("UPDATE track_title SET state='untitled'")
             state = "untitled"
     if db.execute("SELECT 1 FROM track WHERE name IS NULL LIMIT 1").fetchone():
-        if state == "unchecked":
+        if state != "untitled":
             raise RefreshError("track_titles_unnamed")
         return 0
     # Only the first cycle of a protected apply holds a grant; every other run keeps the titles back.
@@ -247,23 +271,30 @@ def backfill_titles(db, work):
                 raise RefreshError("title_backfill_too_large")
         if [content.hexdigest(), rows, size] != [granted["title_digest"], granted["titles"], granted["title_bytes"]]:
             return 0
+        # A published store is being rechecked. Even a missing title is a mismatch, never a repair.
+        differs = "IS DISTINCT FROM" if state == "published" else "<>"
         emit(sql, r"\.", "DO $$ BEGIN",
              f"IF EXISTS (SELECT FROM new_track new LEFT JOIN public.mb_track live USING ({key}) WHERE "
-             "live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title <> new.title) OR EXISTS ("
+             f"live.recording_mbid IS DISTINCT FROM new.recording_mbid OR live.title {differs} new.title) OR EXISTS ("
              f"SELECT FROM public.mb_track live LEFT JOIN new_track new USING ({key}) "
              "WHERE live.title IS NOT NULL AND new.title IS NULL) THEN",
              "RAISE EXCEPTION 'mirror differs from the title backfill'; END IF; END $$;",
-             f"UPDATE public.mb_track live SET title=new.title, updated_at='{timestamp.isoformat()}' FROM new_track new "
-             "WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
-             "AND live.track_no=new.track_no AND live.title IS NULL;",
+             # A retry with matching titles and confirmation leaves the cache revision alone.
+             f"WITH named AS (UPDATE public.mb_track live SET title=new.title, updated_at='{timestamp.isoformat()}' "
+             "FROM new_track new WHERE live.release_mbid=new.release_mbid AND live.medium_no=new.medium_no "
+             "AND live.track_no=new.track_no AND live.title IS NULL RETURNING 1) "
+             f"UPDATE {STATE} SET titles_sequence=sequence,revision=revision+1 WHERE singleton "
+             "AND (titles_sequence IS DISTINCT FROM sequence OR EXISTS (SELECT FROM named));",
              "COMMIT;")
         # A publish cut short may still have committed. Unless a later run finds the mirror without titles, replay
         # stops (track_titles_unchecked) until a granted run retries it, rather than stage packets whose renames
         # the mirror's titles would miss.
-        with db:
-            db.execute("UPDATE track_title SET state='unchecked'")
+        if state != "published":
+            with db:
+                db.execute("UPDATE track_title SET state='unchecked'")
         sql.seek(0)
         psql(script=sql)
-    with db:
-        db.execute("UPDATE track_title SET state='published'")
+    if state != "published":
+        with db:
+            db.execute("UPDATE track_title SET state='published'")
     return rows

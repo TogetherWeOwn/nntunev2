@@ -9,6 +9,8 @@ import re
 import subprocess
 import sys
 import urllib.parse
+from collections.abc import Iterable, Sequence
+from typing import NotRequired, TypedDict
 
 import migration_history
 
@@ -219,7 +221,18 @@ def transaction_body(body: str) -> str:
     return body
 
 
-def load_manifest(manifest_path):
+class MigrationFile(TypedDict):
+    file: str
+    sha256: str
+
+
+class MigrationEntry(MigrationFile):
+    target: str
+    renamed_from: NotRequired[list[MigrationFile]]
+    source_rename_history: NotRequired[list[dict[str, str]]]
+
+
+def load_manifest(manifest_path) -> list[MigrationEntry]:
     try:
         return migration_history.parse_manifest(migration_history.read_input(manifest_path))
     except migration_history.HistoryError as exc:
@@ -233,14 +246,14 @@ def validate_entries(entries):
         raise ApplyError(f"invalid manifest: {exc}") from exc
 
 
-def entry_identity(entry):
+def entry_identity(entry: MigrationEntry) -> list[tuple[str, str]]:
     identity = [(entry["file"], entry["sha256"])]
     identity += [(alias["file"], alias["sha256"])
                  for alias in entry.get("renamed_from", [])]
     return identity
 
 
-def resolve_entry(entries, filename, sha256):
+def resolve_entry(entries: list[MigrationEntry], filename, sha256):
     validate_entries(entries)
     for index, entry in enumerate(entries):
         identity = entry_identity(entry)
@@ -317,12 +330,17 @@ def history_names_for(entries, identity):
     return tuple(sorted(found))
 
 
-def guard_sql(identity, expected_database, priors=(), history_names=()):
-    def pairs_of(pairs):
-        return " OR ".join(
-            f"(file OPERATOR(pg_catalog.=) {quote_literal(name)} "
-            f"AND sha256 OPERATOR(pg_catalog.=) '{sha}')" for name, sha in pairs)
+def pairs_of(pairs: Iterable[tuple[str, str]]) -> str:
+    return " OR ".join(
+        f"(file OPERATOR(pg_catalog.=) {quote_literal(name)} "
+        f"AND sha256 OPERATOR(pg_catalog.=) '{sha}')" for name, sha in pairs) or "false"
 
+
+def guard_sql(identity: Sequence[tuple[str, str]], expected_database,
+              priors: Sequence[Sequence[tuple[str, str]]] = (), history_names=(),
+              *, known: Iterable[tuple[str, str]]):
+    """Transaction B's guard, run under the runner's lock. `known` is every (file, sha256) the manifest lists, of
+    either target: a recorded row outside it was written by another history, so this file is not applied over it."""
     permitted = list(identity) + [pair for prior in priors for pair in prior]
     denied = sorted({name for pairs in (identity, *priors) for name, _sha in pairs}
                     | set(history_names))
@@ -351,6 +369,10 @@ BEGIN
                  AND NOT ({pairs_of(permitted)})) THEN
         RAISE EXCEPTION '{CONFLICTING_HISTORY}';
     END IF;
+    IF EXISTS (SELECT 1 FROM public.schema_migrations
+               WHERE NOT ({pairs_of(known)})) THEN
+        RAISE EXCEPTION '{CONFLICTING_HISTORY}';
+    END IF;
     {duplicate_checks.strip()}
     IF EXISTS (SELECT 1 FROM public.schema_migrations
                WHERE {pairs_of(identity)}) THEN
@@ -365,7 +387,9 @@ $guard$;"""
 
 
 def compose(file_path, manifest_path, applied_by, record_only=False,
-            *, expect_database):
+            *, expect_database, precondition: str = ""):
+    """Transaction B for one file. A caller's precondition runs after the guard, under the same lock, before the
+    file's SQL: the staging installer checks there what only it knows (its manifest order and schema pins)."""
     validate_expected_database(expect_database)
     path = pathlib.Path(file_path)
     filename = path.name
@@ -388,7 +412,10 @@ def compose(file_path, manifest_path, applied_by, record_only=False,
         body = transaction_body(contents.decode("utf-8"))
     except UnicodeError as exc:
         raise ApplyError("migration must be valid UTF-8") from exc
-    parts = [guard_sql(identity, expect_database, priors, history_names)]
+    known = [pair for entry in entries for pair in entry_identity(entry)]
+    parts = [guard_sql(identity, expect_database, priors, history_names, known=known)]
+    if precondition:
+        parts.append(precondition)
     if not record_only:
         parts.append(body.rstrip() + "\n")
     parts.append(insert_sql(filename, sha256, applied_by, on_conflict=False))

@@ -3,12 +3,17 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Type;
 
-use crate::{handlers::StoreError, postgres::PgQuery};
+use crate::{
+    handlers::StoreError,
+    postgres::{MirrorQuery, PgQuery},
+};
 
 const CREDITS_SQL: &str = "SELECT recording_mbid::text AS recording, artist_mbid::text AS mbid, \
      credited_name AS name, join_phrase \
      FROM public.mb_recording_credit \
      WHERE recording_mbid = ANY($1::text[]::uuid[]) ORDER BY recording_mbid, position";
+
+const PACKED_CREDITS_SQL: &str = include_str!("compact_credits.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreditedArtist {
@@ -75,12 +80,21 @@ impl FromIterator<(String, CreditedArtist)> for Credits {
 }
 
 impl Credits {
+    /// The credits the mirror holds for `recordings`. While it has withdrawn its fill (a packet
+    /// waits for the fill's reconcile, or a rolled-back replay stopped keeping it) they may be
+    /// stale, so none are read and each recording shows its release artist.
     pub async fn read(db: &impl PgQuery, recordings: &[&str]) -> Result<Self, StoreError> {
-        if recordings.is_empty() {
+        if recordings.is_empty()
+            || crate::catalogue::filled(db).await == crate::catalogue::Filled::Withdrawn
+        {
             return Ok(Self::default());
         }
         let rows = db
-            .query_typed(CREDITS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
+            .query_mirror(
+                CREDITS_SQL,
+                PACKED_CREDITS_SQL,
+                &[(&recordings, Type::TEXT_ARRAY)],
+            )
             .await
             .map_err(|_| StoreError)?;
         rows.iter()
@@ -288,7 +302,9 @@ mod postgres_tests {
         let shown = || async {
             let rows = tx
                 .query(
-                    crate::catalogue::release_tracks_statement(),
+                    crate::catalogue::release_tracks_statement(
+                        crate::catalogue::TrackTitles::Printed,
+                    ),
                     &[&COMPILATION, &100_i64],
                 )
                 .await

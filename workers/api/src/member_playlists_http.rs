@@ -51,6 +51,19 @@ struct TracksBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AddTracksBody {
+    track_mbids: Vec<String>,
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndoEnhanceBody {
+    request_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImportBody {
     /// The sign-in whose playlists these are. The browser can have the cookie of another one by the time it sends them.
     /// It is in the body and not in a header, because an API that does not know it then refuses the request.
@@ -237,7 +250,28 @@ fn command<'a>(
         }
         ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
         ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
-        ("POST", Tracks(id)) => (200, Command::AddTracks(id, track_list(req)?)),
+        ("POST", Tracks(id)) => {
+            let body: AddTracksBody = json_body(req)?;
+            let tracks = lower_mbids(body.track_mbids)
+                .ok_or_else(|| validation_failed("invalid track_mbids"))?;
+            match body.request_key {
+                Some(key) if is_mbid(&key) && (1..=10).contains(&tracks.len()) => {
+                    (200, Command::Enhance(id, key.to_ascii_lowercase(), tracks))
+                }
+                Some(_) => return invalid("invalid enhance batch"),
+                None => (200, Command::AddTracks(id, tracks)),
+            }
+        }
+        ("DELETE", Tracks(id)) => {
+            let body: UndoEnhanceBody = json_body(req)?;
+            if !is_mbid(&body.request_key) {
+                return invalid("invalid request_key");
+            }
+            (
+                200,
+                Command::UndoEnhance(id, body.request_key.to_ascii_lowercase()),
+            )
+        }
         ("PUT", Order(id)) => (
             204,
             Command::Reorder(id, track_list(req)?, order_from(query)?),
@@ -521,7 +555,7 @@ where
             if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
                 track.title.clone_from(title);
                 track.duration_ms = *duration_ms;
-                track.release = Some(release.clone());
+                track.release.clone_from(release);
             }
         }
     }

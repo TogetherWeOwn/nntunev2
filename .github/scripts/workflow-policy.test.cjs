@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
-const { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { basename, join, matchesGlob, normalize } = require("node:path");
 const { test } = require("node:test");
@@ -418,6 +418,60 @@ test("a deploy asks production before it changes anything", () => {
   }
 });
 
+test("the production Environment fulfilment switch reaches both rendering and the shutdown check", (t) => {
+  const workflowConfig = parse(workflow("deploy-production.yml"));
+  const deploy = workflowConfig.jobs.deploy;
+  const key = "REQUEST_FULFILMENT_PRODUCTION_ENABLED";
+  assert.equal(deploy.environment.name, "production");
+  for (const env of [workflowConfig.env, deploy.env]) {
+    assert.ok(!JSON.stringify(env ?? {}).includes(key), "resolve the switch only after the job starts");
+  }
+  const api = deploy.steps.find((step) => step.id === "deploy-api");
+  const grants = deploy.steps.find((step) => step.run?.includes("request_fulfilment_database.py production"));
+  assert.equal(api.env[key], '${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED }}');
+  assert.equal(grants.if, "steps.deploy-api.outputs.fulfilment-enabled == 'true'");
+
+  const cwd = mkdtempSync(join(tmpdir(), "production-fulfilment-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const worker of ["api", "stream"]) mkdirSync(join(cwd, "workers", worker), { recursive: true });
+  const output = join(cwd, "output");
+  const stub = `
+python3() {
+  case "$2 $3 \${5-}" in
+    'ci/production-launch-config.py api '*|'ci/production_worker_state.py check nntune-api')
+      printf '%s: ' "$2" >&2
+      printenv ${key} >&2
+      ;;
+  esac
+}
+timeout() { :; }
+`;
+  for (const value of ["false", "true"]) {
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-c", stub + api.run], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        RUNNER_TEMP: cwd,
+        GITHUB_OUTPUT: output,
+        DEPLOY_SHA: "test",
+        PRODUCTION_API_HYPERDRIVE_ID: "",
+        PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: "",
+        PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: "",
+        PRODUCTION_MB_HYPERDRIVE_ID: "",
+        PRODUCTION_REQUEST_FULFILMENT_DB_ID: "",
+        MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: "false",
+        PRODUCTION_ACTIONS_ENVIRONMENTS_READ_TOKEN: "",
+        [key]: value,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, `ci/production-launch-config.py: ${value}\nci/production_worker_state.py: ${value}\n`);
+    assert.equal(readFileSync(output, "utf8"), value === "true" ? "fulfilment-enabled=true\n" : "");
+  }
+});
+
 test("ci.yml: a finding of the migrations gate fails the job", () => {
   const all = steps(jobs(workflow("ci.yml"))["migrations-gate"]).filter((step) => step.includes("migrations_gate.py --root"));
   assert.equal(all.length, 1);
@@ -439,6 +493,133 @@ test("every job that checks out code does not keep the token unless it pushes", 
 });
 
 const REPO_ROOT = join(__dirname, "..", "..");
+
+function maskRustLiteralsAndComments(source) {
+  const tokens = /\/\/[^\n]*|\/\*|\b(?:br|cr|r)(#*)"|"(?:\\[\s\S]|[^"\\])*"|'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|.)|[^'\\\n])'/gu;
+  const postgresUrls = new Set();
+  let code = "";
+  let cursor = 0;
+  for (let token; (token = tokens.exec(source));) {
+    const [opening, hashes] = token;
+    let placeholder = "";
+    if (opening === "/*") {
+      const delimiters = /\/\*|\*\//g;
+      delimiters.lastIndex = tokens.lastIndex;
+      let depth = 1;
+      for (let delimiter; depth && (delimiter = delimiters.exec(source));) {
+        depth += delimiter[0] === "/*" ? 1 : -1;
+      }
+      tokens.lastIndex = depth ? source.length : delimiters.lastIndex;
+    } else if (hashes !== undefined || opening.startsWith('"')) {
+      let value = opening.slice(1, -1);
+      if (hashes !== undefined) {
+        const closing = source.indexOf('"' + hashes, tokens.lastIndex);
+        value = source.slice(tokens.lastIndex, closing < 0 ? source.length : closing);
+        tokens.lastIndex = closing < 0 ? source.length : closing + 1 + hashes.length;
+      }
+      if (value === "NNTUNE_TEST_DATABASE_URL" && /^(?:r|")/.test(opening)) {
+        postgresUrls.add(token.index);
+      }
+      placeholder = '"';
+    }
+    // Keep offsets and line breaks so diagnostics still point to the source.
+    code += source.slice(cursor, token.index) + placeholder
+      + source.slice(token.index + placeholder.length, tokens.lastIndex).replace(/[^\n]/g, " ");
+    cursor = tokens.lastIndex;
+  }
+  return { code: code + source.slice(cursor), postgresUrls };
+}
+
+function* topLevelRustTokens(code, blockStart, tokens) {
+  tokens.lastIndex = blockStart;
+  let depth = 1;
+  for (let token; depth && (token = tokens.exec(code));) {
+    if ("([{".includes(token[0])) depth += 1;
+    else if (")]}".includes(token[0])) depth -= 1;
+    else if (depth === 1) yield token;
+  }
+}
+
+function matchReturnsOnMissingUrl(code, armStart) {
+  const armTokens = /[()[\]{}]|\b(?:Err|None)\b/g;
+  const returnTokens = /[()[\]{}]|\breturn\b/g;
+  const missingUrlArm = /(?:Err\s*\(\s*_\s*\)|None)\s*=>\s*(return\b|\{)/y;
+  for (const token of topLevelRustTokens(code, armStart, armTokens)) {
+    missingUrlArm.lastIndex = token.index;
+    const arm = missingUrlArm.exec(code);
+    if (!arm) continue;
+    if (arm[1] === "return") return true;
+    if (!topLevelRustTokens(code, missingUrlArm.lastIndex, returnTokens).next().done) return true;
+  }
+  return false;
+}
+
+// A conditional binding can skip database assertions or switch to an in-memory fixture.
+function conditionalPostgresUrls(source) {
+  const { code, postgresUrls } = maskRustLiteralsAndComments(source);
+  const pattern = /\b(?:let\s+(?:(?:Ok|Err|Some)\s*\([^)]*\)|None)\s*=\s*|(?<match>match)\s+)(?:(?:::)?std\s*::\s*)?(?:env\s*::\s*)?var(?:_os)?\s*\(\s*(?<arg>")\s*,?\s*\)/dg;
+  const matchBody = /\s*(?:\.\s*ok\s*\(\s*\)\s*)?\{/y;
+  const violations = [];
+  for (const match of code.matchAll(pattern)) {
+    if (!postgresUrls.has(match.indices.groups.arg[0])) continue;
+    if (match.groups.match) {
+      matchBody.lastIndex = match.index + match[0].length;
+      if (!matchBody.test(code) || !matchReturnsOnMissingUrl(code, matchBody.lastIndex)) continue;
+    }
+    violations.push(source.slice(0, match.index).split("\n").length);
+  }
+  return violations;
+}
+
+test("PostgreSQL URL policy rejects conditional bindings in Rust tests", () => {
+  const url = 'std::env::var("NNTUNE_TEST_DATABASE_URL")';
+  assert.deepEqual(conditionalPostgresUrls('fn test() {\n  let Ok(url) =\n  ' + url + ' else { return };\n}'), [2]);
+  assert.deepEqual(conditionalPostgresUrls('if let Some(url) = env::var_os(r#"NNTUNE_TEST_DATABASE_URL"#) {}'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('if let Err(_) = ' + url + ' { return; }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('let Some(url) = ' + url + '.ok() else { return };'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('if let Err(_) = ' + url + ' { eprintln!("missing"); return; }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('let Ok(url) = ' + url + ' else { eprintln!("missing"); return; };'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('let url = ' + url + '.expect("disposable PostgreSQL URL");'), []);
+  assert.deepEqual(conditionalPostgresUrls('let Ok(url) = env::var("OTHER_TEST_URL") else { return };'), []);
+});
+
+test("PostgreSQL URL policy rejects match arms that return when the URL is missing", () => {
+  const url = 'std::env::var("NNTUNE_TEST_DATABASE_URL")';
+  assert.deepEqual(conditionalPostgresUrls('let url = match ' + url + ' {\n  Ok(url) => { url }\n  Err(_) => return,\n};'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + '.ok() { Some(url) => url, None => { return; } }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => url, Err(_) => { eprintln!("missing"); return; } }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => { let _ = stringify!(Err(_) => return); url }, Err(_) => panic!() }'), []);
+  for (const macro of ["stringify!(Err(_) => return)", "stringify![Err(_) => return]"]) {
+    assert.deepEqual(conditionalPostgresUrls(`match ${url} { Ok(url) => ${macro}, Err(_) => panic!() }`), []);
+  }
+  assert.deepEqual(conditionalPostgresUrls(String.raw`match ${url} { Ok(url) => url, Err(_) => { let _ = ('}', '\''); return; } }`), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => url, Err(_) => { let _ = stringify!(return); panic!() } }'), []);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => url, Err(_) => panic!("missing URL") }'), []);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' {\n  Ok(url) => match check(url) { Ok(checked) => checked, Err(_) => return },\n  Err(_) => panic!("missing URL"),\n}'), []);
+});
+
+test("PostgreSQL URL policy ignores comments and strings that describe conditional guards", () => {
+  const guard = 'let Ok(url) = std::env::var("NNTUNE_TEST_DATABASE_URL") else { return };';
+  for (const source of [
+    '// ' + guard,
+    '/* before /* nested */ ' + guard + ' */',
+    'let example = ' + JSON.stringify(guard) + ';',
+    'let example = r##" ' + guard + ' "# "##;',
+  ]) {
+    assert.deepEqual(conditionalPostgresUrls(source), [], source);
+    assert.deepEqual(conditionalPostgresUrls(source + '\n/* real code follows */ ' + guard), [2], source);
+  }
+});
+
+test("Rust tests require NNTUNE_TEST_DATABASE_URL instead of conditionally binding it", () => {
+  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs"], { cwd: REPO_ROOT, encoding: "utf8" })
+    .split("\0").filter(Boolean);
+  const violations = files.flatMap((file) =>
+    conditionalPostgresUrls(readFileSync(join(REPO_ROOT, file), "utf8")).map((line) => file + ":" + line),
+  );
+  assert.deepEqual(violations, [], "Require the disposable PostgreSQL URL with expect or assert before running database tests.");
+});
+
 const PINNED_RUST = /^\d+\.\d+\.\d+(?:-[a-z0-9_]+-[a-z0-9_-]+)?$/;
 const RUST_TOOLCHAIN_ACTION =
   /^(?:dtolnay\/rust-toolchain|actions-rs\/toolchain|actions-rust-lang\/setup-rust-toolchain|moonrepo\/setup-rust)(?:@|$)/i;
@@ -1053,6 +1234,7 @@ for (const { file, text } of actions) {
 }
 
 const TEST_SCRIPT = /(^|\/)(test[-_][^/]*|[^/]*([._]test|_wasm))\.(py|sh|[cm]?js)$/;
+const TS_TEST_SCRIPT = /\.test\.[cm]?ts$/;
 // Named like a test, but no test.
 const NOT_TESTS = [
   ".github/scripts/vendor/test_site_sweep/test_site_selftest.py", // creates a live test site, so a person starts it
@@ -1121,7 +1303,8 @@ function neverRun(files, commands, read) {
     }));
   };
 
-  const left = new Set(files.filter((file) => /\.(py|sh|[cm]?js)$/.test(file) && !file.startsWith("apps/web/"))); // Vitest finds its own
+  // Vitest discovers its own tests in apps/web.
+  const left = new Set(files.filter((file) => !file.startsWith("apps/web/") && (/\.(py|sh|[cm]?js)$/.test(file) || TS_TEST_SCRIPT.test(file))));
   let found = [
     ...commands.flatMap((text) => namedIn(text)),
     ...files.filter((file) => file.endsWith(".rs")).flatMap((file) => namedIn(read(file), file)),
@@ -1129,7 +1312,7 @@ function neverRun(files, commands, read) {
   // A lint names its own test to leave it out, and starts nothing.
   const started = (file) => namedIn(read(file), file).filter((name) => ![`test_${basename(file)}`, `test-${basename(file)}`].includes(basename(name)));
   while (found.length) found = found.filter((file) => left.delete(file)).flatMap(started);
-  return [...left].filter((file) => TEST_SCRIPT.test(file) && !NOT_TESTS.includes(file));
+  return [...left].filter((file) => (TEST_SCRIPT.test(file) || TS_TEST_SCRIPT.test(file)) && !NOT_TESTS.includes(file));
 }
 
 test("every way CI starts a test script is recognised", () => {
@@ -1166,6 +1349,25 @@ test("a job or step that is switched off starts no test", () => {
   for (const on of ["true", "github.event.pull_request.draft == false", "${{ steps.a.outputs.hit == 'false' }}", "'!false'", "false || always()"]) {
     assert.deepEqual(missed(job(on, on)), [], on);
   }
+});
+
+test("CI detects missing TypeScript Node tests alongside JavaScript tests", () => {
+  const tests = [
+    "verification/example/model.test.ts",
+    "verification/example/module.test.mts",
+    "verification/example/common.test.cts",
+    "verification/example/benchmark.test.mjs",
+  ];
+  const files = [...tests, "apps/web/src/library.test.ts", "verification/example/browser.spec.ts", "verification/example/model.ts"];
+  const missed = (workflow) => neverRun(files, commandsOf(parse(workflow)), () => "");
+  const job = (run) => `jobs:\n  a:\n    steps:\n      - run: ${run}\n`;
+  const explicit = job(`node --test ${tests.join(" ")}`);
+
+  assert.deepEqual(neverRun(files, [], () => ""), tests);
+  assert.deepEqual(missed(explicit), []);
+  assert.deepEqual(missed(`${explicit}        if: false\n`), tests);
+  assert.deepEqual(missed(job("node --test verification/example/*.test.ts verification/example/*.test.mts verification/example/*.test.cts")), tests.slice(3));
+  assert.deepEqual(missed(`${job("pnpm test:unit")}        working-directory: apps/web\n`), tests);
 });
 
 test("an action starts a test only when a step uses it", () => {
@@ -1227,7 +1429,7 @@ test("CI runs every test script", () => {
   const past = ["test_private_trial_setup_recovery.py", "test_offline_boundaries.py", "test_production_worker_state.py", "test_public_edge_ttfb.py"];
   // Each of these is also in the ignore list of the lint it tests.
   const lints = ["test_public_text_lint.py", "test_clean_room_lint.py", "test_check_fixture_licences.py"];
-  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs"]) {
+  for (const name of [...past, ...lints, "sidecar_put_wasm.cjs", "model.test.ts"]) {
     const without = commands.map((run) => run.replaceAll(name, ""));
     assert.deepEqual(neverRun(files, without, read).map((file) => basename(file)), [name]);
   }

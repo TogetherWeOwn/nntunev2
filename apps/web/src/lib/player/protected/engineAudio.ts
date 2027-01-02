@@ -172,11 +172,11 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 
 	#refusePlay(): void {
 		this.#awaiting = undefined;
-		if (!this.#attempt) return;
-		this.#attempt.request?.reject(new DOMException('Playback was not allowed to start.', 'NotAllowedError'));
+		const attempt = this.#attempt;
+		attempt?.request?.reject(new DOMException('Playback was not allowed to start.', 'NotAllowedError'));
 		this.#attempt = undefined;
 		this.#waiting = false;
-		if (!this.#paused) {
+		if (!this.#paused && (attempt || !this.#error)) {
 			this.#paused = true;
 			this.#emit('pause');
 		}
@@ -240,15 +240,11 @@ export class EngineAudio extends EventTarget implements PlaybackElement {
 			if (event instanceof CustomEvent) this.#awaiting = event.detail;
 		}, { signal });
 		playback.addEventListener('released', () => {
+			// A refused or discarded handoff can leave settled playback displaced too.
 			if (this.#awaiting !== undefined || this.#attempt?.refused) this.#refusePlay();
 		}, { signal });
 		playback.addEventListener('renewalfailed', () => {
-			if (this.#awaiting !== this.#play.playId) return;
-			this.#refusePlay();
-			if (!this.#paused && !this.#error) {
-				this.#paused = true;
-				this.#emit('pause');
-			}
+			if (this.#awaiting === this.#play.playId) this.#refusePlay();
 		}, { signal });
 		playback.addEventListener('state', (event) => {
 			if (event instanceof CustomEvent) this.#onState(event.detail);

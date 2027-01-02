@@ -4,6 +4,7 @@ import { header } from './fixtures.mjs';
 export const PIECE_MS = 10_000;
 const SUBCHUNK = 16 * 1024;
 const BURST_MS = 60_000;
+const AUDIO_MS_PER_WALL_MS = 2; // Mirrors workers/stream/src/clock.rs.
 const STORED_CHUNK = 64 * 1024;
 const PAGE_CHUNKS = 256;
 const PAGE_HEADER = 92;
@@ -37,9 +38,12 @@ export class Server {
 
 	admit(now, costMs) {
 		const { bucket } = this;
-		bucket.ms = Math.min(BURST_MS, bucket.ms + Math.max(0, Math.floor(now) - bucket.at));
+		bucket.ms = Math.min(BURST_MS, bucket.ms + AUDIO_MS_PER_WALL_MS * Math.max(0, Math.floor(now) - bucket.at));
 		bucket.at = Math.max(bucket.at, Math.floor(now));
-		if (costMs > bucket.ms) return Math.max(1, Math.ceil((costMs - bucket.ms) / 1000));
+		if (costMs > bucket.ms) {
+			const shortfall = Math.min(costMs, BURST_MS) - bucket.ms;
+			return Math.max(1, Math.ceil(shortfall / (AUDIO_MS_PER_WALL_MS * 1000)));
+		}
 		bucket.ms -= costMs;
 		return 0;
 	}

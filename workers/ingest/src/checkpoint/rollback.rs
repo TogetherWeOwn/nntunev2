@@ -3,7 +3,7 @@ use crate::metering::{meter_event, MeterOutcome};
 use crate::queue_consumer::{after_commit, plan_settlement, Settlement};
 use crate::retry::{JobError, ERR_PARSE_FAILED, ERR_PAYLOAD_MISSING};
 use crate::{dispatch::build_upload_dispatch, fixtures::SMALL_NZB};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -14,9 +14,6 @@ mod expiry;
 #[derive(Default)]
 struct Store {
     values: RefCell<HashMap<String, String>>,
-    epoch: Cell<i64>,
-    written: Cell<bool>,
-    expired: Cell<bool>,
     paused: Notify,
     resume: Notify,
 }
@@ -32,7 +29,7 @@ enum PlainWrite {
 impl Store {
     async fn attempt(
         &self,
-        db: &mut Option<Client>,
+        db: &mut Client,
         revision: &Revision,
         cp: &JobCheckpoint,
         plain: PlainWrite,
@@ -54,26 +51,7 @@ impl Store {
             self.values.borrow_mut().insert(name, json.into());
             Ok(())
         };
-        if let Some(client) = db {
-            return save(client, revision, cp, key, write).await;
-        }
-        // Without PostgreSQL, publish the pointer only when the commit future runs.
-        let done = cp.state == JobState::Done;
-        let eligible = match revision.restart_after_secs() {
-            Some(_) => !done && self.expired.get(),
-            None => self.written.get() == done,
-        };
-        if revision.epoch != self.epoch.get() || !eligible {
-            return Ok(Commit::Superseded);
-        }
-        let epoch = revision.epoch + 1;
-        publish(key, epoch, cp, write, async {
-            self.epoch.set(epoch);
-            self.expired.set(false);
-            self.written.set(done);
-            Ok(())
-        })
-        .await
+        save(db, revision, cp, key, write).await
     }
 
     fn legacy(&self, job: &str) -> Option<JobCheckpoint> {
@@ -85,19 +63,12 @@ impl Store {
         cp
     }
 
-    async fn current(&self, db: &Option<Client>, job: &str) -> (Revision, Option<JobCheckpoint>) {
+    async fn current(&self, db: &Client, job: &str) -> (Revision, Option<JobCheckpoint>) {
         self.read(db, job).await.unwrap()
     }
 
-    async fn read(
-        &self,
-        db: &Option<Client>,
-        job: &str,
-    ) -> Result<(Revision, Option<JobCheckpoint>)> {
-        let revision = match db {
-            Some(client) => read_revision(client, job).await.unwrap(),
-            None => (self.epoch.get(), self.written.get(), self.expired.get()),
-        };
+    async fn read(&self, db: &Client, job: &str) -> Result<(Revision, Option<JobCheckpoint>)> {
+        let revision = read_revision(db, job).await.unwrap();
         let key = checkpoint_key(job).unwrap();
         read_snapshot(key, job, revision, async |name| {
             decode_json(self.values.borrow().get(name).cloned())
@@ -118,11 +89,10 @@ async fn readers_agree(fault: PlainWrite) {
     with_database(async |writer, reader| exercise(fault, writer, reader).await).await;
 }
 
-async fn with_database(test: impl AsyncFnOnce(&mut Option<Client>, Option<Client>)) {
-    let Ok(url) = std::env::var("NNTUNE_TEST_DATABASE_URL") else {
-        return test(&mut None, None).await;
-    };
-    let first = connect_test(&url).await;
+async fn with_database(test: impl AsyncFnOnce(&mut Client, Client)) {
+    let url = std::env::var("NNTUNE_TEST_DATABASE_URL")
+        .expect("NNTUNE_TEST_DATABASE_URL must name a disposable PostgreSQL database");
+    let mut first = connect_test(&url).await;
     let second = connect_test(&url).await;
     let pid: i32 = first
         .query_one("SELECT pg_backend_pid()", &[])
@@ -148,16 +118,14 @@ async fn with_database(test: impl AsyncFnOnce(&mut Option<Client>, Option<Client
         .batch_execute(&format!("SET search_path = {schema}"))
         .await
         .unwrap();
-    let mut writer = Some(first);
-    test(&mut writer, Some(second)).await;
-    writer
-        .unwrap()
+    test(&mut first, second).await;
+    first
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
 }
 
-async fn exercise(fault: PlainWrite, writer: &mut Option<Client>, mut reader: Option<Client>) {
+async fn exercise(fault: PlainWrite, writer: &mut Client, mut reader: Client) {
     let store = Store::default();
     let queued = initial(&build_upload_dispatch("user_a", SMALL_NZB).unwrap());
     let job = &queued.job_id;
@@ -185,7 +153,7 @@ async fn exercise(fault: PlainWrite, writer: &mut Option<Client>, mut reader: Op
                 // If Queued is already visible, let Parsing finish before releasing Queued.
                 expected.state = JobState::Parsing;
                 let (rev, visible) = store.current(&reader, job).await;
-                let advance = async |db: &mut Option<Client>, rev: &Revision| {
+                let advance = async |db: &mut Client, rev: &Revision| {
                     let result = store.attempt(db, rev, &expected, PlainWrite::Normal).await;
                     assert_eq!(result.unwrap(), Commit::Saved);
                 };
@@ -221,21 +189,25 @@ async fn exercise(fault: PlainWrite, writer: &mut Option<Client>, mut reader: Op
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn normal_save() {
     readers_agree(PlainWrite::Normal).await;
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn failed_plain_write_retries() {
     readers_agree(PlainWrite::Fail).await;
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn interrupted_plain_write_retries() {
     readers_agree(PlainWrite::Interrupt).await;
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn delayed_queued_cannot_replace_parsing() {
     readers_agree(PlainWrite::Delay).await;
 }
@@ -301,6 +273,7 @@ async fn admission_race(msg: QueueMsg, error: JobError) {
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn superseded_retry_rereads_queued() {
     let upload = build_upload_dispatch("user_a", SMALL_NZB).unwrap();
     admission_race(
@@ -319,6 +292,7 @@ async fn superseded_retry_rereads_queued() {
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn superseded_quarantine_rereads_queued() {
     let upload = build_upload_dispatch("user_a", SMALL_NZB).unwrap();
     admission_race(upload, JobError::permanent(ERR_PARSE_FAILED, "invalid NZB")).await;
@@ -340,29 +314,26 @@ async fn recover_done(fault: PlainWrite) {
         assert_eq!(saved, Commit::Saved);
         let (revision, saved) = store.current(writer, job).await;
         let mut events = Vec::new();
-        if let Some(db) = writer {
-            db.batch_execute(
+        writer
+            .batch_execute(
                 "CREATE TEMP TABLE users (id text PRIMARY KEY, deleting_at timestamptz);
-                 INSERT INTO users VALUES ('user_a');
-                 CREATE TEMP TABLE library (job_id text, user_id text,
-                    idempotency_key text PRIMARY KEY, release_mbid text, recording_mbids text[]);",
+             INSERT INTO users VALUES ('user_a');
+             CREATE TEMP TABLE library (job_id text, user_id text,
+                idempotency_key text PRIMARY KEY, release_mbid text, recording_mbids text[]);",
             )
             .await
             .unwrap();
-            let receipt = super::replay_write::write(db, &revision, &msg)
-                .await
-                .unwrap();
-            receipt
-                .deliver(db, |stage| {
-                    assert!(matches!(stage, crate::MeterStage::Write(event) if event.for_job(job)));
-                    events.push(meter_event(&msg, "write", MeterOutcome::Ok)?);
-                    Ok(())
-                })
-                .await
-                .unwrap();
-        } else {
-            store.written.set(true);
-        }
+        let receipt = super::replay_write::write(writer, &revision, &msg)
+            .await
+            .unwrap();
+        receipt
+            .deliver(writer, |stage| {
+                assert!(matches!(stage, crate::MeterStage::Write(event) if event.for_job(job)));
+                events.push(meter_event(&msg, "write", MeterOutcome::Ok)?);
+                Ok(())
+            })
+            .await
+            .unwrap();
 
         let mut done = saved.unwrap();
         done.state = JobState::Done;
@@ -381,9 +352,9 @@ async fn recover_done(fault: PlainWrite) {
         let (retry, restored) = store.current(&reader, job).await;
         let mut cp = restored.unwrap();
         assert_eq!(cp, done);
-        if let Some(db) = writer {
-            assert!(super::replay_write::write(db, &retry, &msg).await.is_none());
-        }
+        assert!(super::replay_write::write(writer, &retry, &msg)
+            .await
+            .is_none());
         let (persist, planned) = plan_settlement(&msg, &mut cp, Ok(()), retry.needs_save());
         if persist {
             let saved = store
@@ -409,28 +380,28 @@ async fn recover_done(fault: PlainWrite) {
         let replay = plan_settlement(&msg, &mut latest.unwrap(), Ok(()), late.needs_save());
         assert_eq!(replay, (false, Settlement::Ack));
         assert!(late.check_save(&done).is_err());
-        if let Some(db) = writer {
-            assert!(super::replay_write::write(db, &revision, &msg)
-                .await
-                .is_none());
-            assert_eq!(events.len(), 1);
-            let count: i64 = db
-                .query_one("SELECT count(*) FROM library", &[])
-                .await
-                .unwrap()
-                .get(0);
-            assert_eq!(count, 1);
-        }
+        assert!(super::replay_write::write(writer, &revision, &msg)
+            .await
+            .is_none());
+        assert_eq!(events.len(), 1);
+        let count: i64 = writer
+            .query_one("SELECT count(*) FROM library", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 1);
     })
     .await;
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn failed_done_save_repairs_rollback() {
     recover_done(PlainWrite::Fail).await;
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn interrupted_done_save_repairs_rollback() {
     recover_done(PlainWrite::Interrupt).await;
 }

@@ -7,6 +7,10 @@ impl S3CompletionSender {
     }
 
     pub(crate) async fn find_incomplete(&self, key: &str, until: SystemTime) -> Result<String, ()> {
+        // A bucket-wide listing cannot stay inside a preview's prefix.
+        if !self.storage.is_identity() {
+            return Err(());
+        }
         let reply = self
             .signed_request(
                 SignedRequest {
@@ -79,6 +83,9 @@ impl S3CompletionSender {
         id: &str,
         until: SystemTime,
     ) -> Result<(), ()> {
+        if !self.storage.is_identity() {
+            return Err(());
+        }
         let reply = self
             .signed_request(
                 SignedRequest {

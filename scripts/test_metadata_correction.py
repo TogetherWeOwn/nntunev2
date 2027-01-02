@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Which tracks a correction moves and which it leaves for a person."""
 
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from metadata_correction import Mirror, make_plan
+from metadata_correction import CorrectionError, read_receipt
 
 
 def track(name, recording, track_no=1, release="album", title="Harbour", duration_ms=180_000):
@@ -81,6 +87,98 @@ class PlanTests(unittest.TestCase):
         rows = [listing("one", release="full"), listing("two", 2, release="full"), listing("one", release="part")]
         found = plan(album, *rows, gone=["album"], alive=["one", "two"])
         self.assertEqual([row["editions"] for row in found["review"]], [["full"], ["full"]])
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_rejects_malformed_track_entries(self):
+        uid = "00000000-0000-0000-0000-000000000001"
+        valid = dict.fromkeys(("track_id", "recording", "new_recording"), uid)
+        cases: tuple[tuple[list[object], str], ...] = (
+            ([{}], "invalid track_id UUID"),
+            ([valid, None], "must be an object"),
+            ([{**valid, "track_id": 1}], "invalid track_id UUID"),
+            ([{**valid, "recording": " "}], "invalid recording UUID"),
+            ([{**valid, "new_recording": "invalid"}], "invalid new_recording UUID"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            for tracks, message in cases:
+                with self.subTest(tracks=tracks):
+                    path.write_text(json.dumps({"plan": "x", "tracks": tracks, "saved": []}))
+                    with self.assertRaisesRegex(CorrectionError, message):
+                        read_receipt(str(path))
+
+    def test_saved_versions_are_required_except_for_legacy_receipts(self):
+        uid = "00000000-0000-0000-0000-000000000001"
+        data = {"playlist_id": "list", "track_mbid": uid}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            cases: tuple[dict[str, object], ...] = ({"moved": data, "old": uid}, {"removed": data, "kept": uid})
+            for fields in cases:
+                entry = fields | {"table": "member_playlist_tracks", "version": "100"}
+                legacy: dict[str, object] = {"plan": "x", "tracks": [], "saved": [entry]}
+                path.write_text(json.dumps(legacy))
+                self.assertEqual(read_receipt(str(path))["saved"], [entry])
+                valid = entry | {"prior_version": "99"}
+                for invalid in (entry, valid | {"version": None}, valid | {"prior_version": "4294967296"}):
+                    with self.subTest(invalid=invalid):
+                        path.write_text(json.dumps({**legacy, "transaction": "100", "saved": [valid, invalid]}))
+                        with self.assertRaisesRegex(CorrectionError, "index 1.*version"):
+                            read_receipt(str(path))
+                path.write_text(json.dumps({**legacy, "saved": [entry, valid]}))
+                with self.assertRaisesRegex(CorrectionError, "unexpected or missing fields"):
+                    read_receipt(str(path))
+
+    def test_newer_receipt_missing_prior_version_fails_before_connecting(self):
+        uid = "00000000-0000-0000-0000-000000000001"
+        entry: dict[str, object] = {
+            "table": "account_taste", "old": uid, "version": "101",
+            "moved": {"user_id": "member", "kind": "track", "target_id": uid},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            older, newer = Path(directory) / "older", Path(directory) / "newer"
+            receipt: dict[str, object] = {"plan": "x", "tracks": [], "saved": [], "transaction": "100"}
+            older.write_text(json.dumps(receipt))
+            newer.write_text(json.dumps({**receipt, "transaction": "101", "saved": [entry]}))
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("metadata_correction.py")),
+                 "--rollback", str(newer), str(older)],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid prior_version", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_rejects_blank_receipt_argument(self):
+        script = Path(__file__).with_name("metadata_correction.py")
+        for path in ("", "  "):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    [sys.executable, str(script), "--receipt", path],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--receipt requires a non-blank file path", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+
+    def test_reads_all_rollback_receipts_before_connecting(self):
+        uid = "00000000-0000-0000-0000-000000000001"
+        script = Path(__file__).with_name("metadata_correction.py")
+        with tempfile.TemporaryDirectory() as directory:
+            newest = Path(directory) / "newest.json"
+            newest.write_text(json.dumps({
+                "plan": "x", "tracks": [dict.fromkeys(("track_id", "recording", "new_recording"), uid)],
+                "saved": [], "transaction": "100",
+            }))
+            missing = Path(directory) / "missing.json"
+            result = subprocess.run(
+                [sys.executable, str(script), "--rollback", str(newest), str(missing)],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the receipt cannot be read", result.stderr)
+        self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ function silence() {
 
 async function serve(context: BrowserContext, origin: string) {
 	const audio = silence(), asked: number[] = [], gone = new Set<number>();
+	let failNext: 'refuse' | 'lose' | undefined;
 	let newest: string | undefined;
 	let held: PromiseWithResolvers<void> | undefined;
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -54,6 +55,9 @@ async function serve(context: BrowserContext, origin: string) {
 			const { track_id: trackId, session_id: playbackSessionId, play_id: resumed, check } = request.postDataJSON();
 			if (check) return route.fulfill({ json: { turnstile: null, playing: false } });
 			const playId = resumed ?? `play_${asked.push(...numbers([trackId]))}`;
+			const mode = resumed ? undefined : failNext;
+			if (!resumed) failNext = undefined;
+			if (mode === 'refuse') return route.fulfill({ status: 503, json: { code: 'unavailable', message: 'x', retryable: true } });
 			const refused = resumed ? undefined : gone.has(numbers([trackId])[0]!);
 			await held?.promise;
 			// A start replaces the member's earlier play, which can't go on after that.
@@ -61,12 +65,15 @@ async function serve(context: BrowserContext, origin: string) {
 				return route.fulfill({ status: 404, json: { code: 'not_found', message: 'x', retryable: false } });
 			}
 			newest = playId;
+			if (mode === 'lose') return route.abort('failed');
 			return route.fulfill({ json: { sessionBinding: 'A'.repeat(43), playbackSessionId, trackId, playId, durationMs: SECONDS * 1000 } });
 		}
 		return route.fulfill({ status: 404, json: { code: 'not_found', message: 'x', retryable: false } });
 	});
 	return {
 		asked, gone,
+		refuseNext() { failNext = 'refuse'; },
+		loseNext() { failNext = 'lose'; },
 		/** The next starts wait for their answer until the returned function runs. */
 		hold() {
 			const mine = held = Promise.withResolvers<void>();
@@ -79,7 +86,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 /** Plays Song 1 with Songs 2 and 3 behind it, from the album page. */
 async function listen(context: BrowserContext, page: Page, origin: string) {
-	const { asked, gone, hold } = await serve(context, origin);
+	const { asked, gone, hold, refuseNext, loseNext } = await serve(context, origin);
 	await page.addInitScript(() => {
 		const heard = new Set<HTMLMediaElement>();
 		Object.assign(globalThis, { heard });
@@ -122,7 +129,7 @@ async function listen(context: BrowserContext, page: Page, origin: string) {
 	await openQueue(page);
 	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
 	await follows([1, 2, 3]);
-	return { asked, gone, hold, edits, follows, nearEnd, visible, active, sounding };
+	return { asked, gone, hold, refuseNext, loseNext, edits, follows, nearEnd, visible, active, sounding };
 }
 
 for (const handover of ['before the song ends', 'after the song has ended'] as const) {
@@ -299,6 +306,29 @@ test('a song picked in the queue still starts when the queue is edited before it
 	await follows([3, 4]);
 });
 
+for (const [name, song, rest] of [['Next track', 3, [3]], ['Previous track', 1, [1, 2, 3]]] as const) {
+	test(`${name} pressed while Play still opens the selected song starts the other song`, async ({ context, page, origin }) => {
+		const { asked, hold, edits, follows, active, sounding } = await listen(context, page, origin);
+		const control = (label: string) => page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: label, exact: true });
+		if (song === 3) await edits.remove(1);
+		else {
+			await control('Pause').click();
+			await expect.poll(sounding).toEqual([]);
+			await control('Next track').click();
+		}
+		await expect.poll(active).toEqual([2]);
+		expect(await sounding(), 'without Play, the song is only selected').toEqual([]);
+		const release = hold();
+		await control('Play').click();
+		await expect.poll(() => asked).toEqual([1, 2]);
+		await control(name).click();
+		await expect.poll(active).toEqual([song]);
+		release();
+		await follows([...rest]);
+		expect(asked).toEqual([1, 2, song]);
+	});
+}
+
 test('Previous still goes back when the queue is edited before that song opens', async ({ context, page, origin }) => {
 	const { asked, hold, edits, visible, follows } = await listen(context, page, origin);
 	await nextButton(page).click();
@@ -338,4 +368,32 @@ test('removing the playing song silences it, and Play starts the song that took 
 		.toEqual({ visible: [2, 3], active: [2], sounding: [] });
 	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
 	await follows([2, 3]);
+});
+
+test('Play replays the ended song after an edit while opening and a refused second start', async ({ context, page, origin }) => {
+	await pinEndOfTrackAdvance(page);
+	const { asked, hold, refuseNext, edits, visible, follows, nearEnd, sounding } = await listen(context, page, origin);
+	const release = hold();
+	await nearEnd(1);
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await expect.poll(sounding).toEqual([]);
+	await edits.add(4);
+	await expect.poll(visible).toEqual([1, 2, 3, 4]);
+	refuseNext();
+	release();
+	await expect(page.getByText('Playback stopped. Press Play to continue.').first()).toBeAttached();
+	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+	await follows([1, 2, 3, 4]);
+});
+
+test('Play replays the ended song after a lost next-track answer without an edit', async ({ context, page, origin }) => {
+	await pinEndOfTrackAdvance(page);
+	const { asked, loseNext, follows, nearEnd, sounding } = await listen(context, page, origin);
+	loseNext();
+	await nearEnd(1);
+	await expect.poll(() => asked).toEqual([1, 2]);
+	await expect.poll(sounding).toEqual([]);
+	await expect(page.getByTestId('queue-announcement')).toHaveText('Could not start the next track. Choose a track to continue.');
+	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
+	await follows([1, 2, 3]);
 });
