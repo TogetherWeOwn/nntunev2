@@ -5,20 +5,23 @@
 	import Artwork from '../player/Artwork.svelte';
 	import CoverCropper from './CoverCropper.svelte';
 	import './dialog.css';
-	import { MAX_PLAYLIST_DESCRIPTION, MAX_PLAYLIST_NAME, playlistsFor } from './member-playlists.svelte.js';
+	import { MAX_PLAYLIST_DESCRIPTION, MAX_PLAYLIST_NAME, memberPlaylists } from './member-playlists.svelte.js';
 
 	let { id, owner, onclose }: { id: string; owner: ListenerOwner; onclose: () => void } = $props();
 
 	const MAX_PHOTO_BYTES = 20_000_000;
 	// svelte-ignore state_referenced_locally
-	const playlist = playlistsFor(owner).get(id);
+	const playlist = memberPlaylists.get(id);
+	// svelte-ignore state_referenced_locally
+	const unsaved = memberPlaylists.unsavedDetails(id);
+	const chosen = (blob: Blob) => ({ blob, url: URL.createObjectURL(blob) });
 	let dialog = $state<HTMLDialogElement>();
 	let picker = $state<HTMLInputElement>();
-	let name = $state(playlist?.name ?? '');
-	let description = $state(playlist?.description ?? '');
+	let name = $state(unsaved.name ?? playlist?.name ?? '');
+	let description = $state(unsaved.description ?? playlist?.description ?? '');
 	let picked = $state<File>();
 	let problem = $state('');
-	let cover = $state.raw<{ blob: Blob; url: string } | 'remove'>();
+	let cover = $state.raw<{ blob: Blob; url: string } | 'remove' | undefined>(unsaved.cover === null ? 'remove' : unsaved.cover && chosen(unsaved.cover));
 	const shown = $derived(cover === 'remove' ? null : cover?.url ?? playlist?.cover_url ?? null);
 
 	onMount(() => {
@@ -46,7 +49,7 @@
 
 	function use(blob: Blob) {
 		if (cover && cover !== 'remove') URL.revokeObjectURL(cover.url);
-		cover = { blob, url: URL.createObjectURL(blob) };
+		cover = chosen(blob);
 		picked = undefined;
 	}
 
@@ -55,13 +58,13 @@
 		const activeOwner = owner;
 		dialog?.close();
 		if (!activeOwner.ensureCurrent()) return;
-		const store = playlistsFor(activeOwner);
-		const target = id, upload = cover;
-		const changes = { ...(name.trim() !== playlist?.name && { name }), ...(description.trim() !== playlist?.description && { description: description.trim() }) };
-		void (async () => {
-			if (Object.keys(changes).length) await store.update(target, changes);
-			if (upload && activeOwner.isCurrent()) await store.setCover(target, upload === 'remove' ? null : upload.blob);
-		})();
+		// The page can already show text that was not saved, so that counts as changed too. It is asked for now because an earlier save can have failed since this opened.
+		const typed = { name: name.trim(), description: description.trim() }, failed = memberPlaylists.unsavedDetails(id);
+		memberPlaylists.saveDetails(id, {
+			...((typed.name !== playlist?.name || 'name' in failed) && { name: typed.name }),
+			...((typed.description !== playlist?.description || 'description' in failed) && { description: typed.description }),
+			...(cover && { cover: cover === 'remove' ? null : cover.blob })
+		}, unsaved);
 	}
 </script>
 
@@ -92,7 +95,7 @@
 			<input bind:this={picker} type="file" accept="image/*" hidden onchange={choose} />
 			{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 			<div class="buttons">
-				<button type="button" class="ghost" onclick={() => dialog?.close()}>Cancel</button>
+				<button type="button" class="ghost" onclick={() => { memberPlaylists.discardDetails(id, unsaved); dialog?.close(); }}>Cancel</button>
 				<button type="submit" disabled={!name.trim()}>Save</button>
 			</div>
 		</form>

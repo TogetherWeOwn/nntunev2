@@ -29,11 +29,28 @@ const AUTH_FENCE_ALLOWED = new Set([
 	'/src/routes/account/security/+page.ts'
 ]);
 
+// These stores coordinate in-flight writes, sign-out and recovery across tabs.
+// Only their existing fence operations belong here. Pages load through the listener.
+const SESSION_OPERATIONS = new Map<string, readonly string[]>([
+	['/src/lib/interactions/opened-by.ts', ['captureAuthFence', 'currentListener', 'heldAccountSession', 'signInSettled']],
+	['/src/lib/leave-guard.ts', ['heldAccountSession']],
+	['/src/lib/library/member-playlists.svelte.ts', ['AUTH_LOCK', 'heldAccountSession', 'observeAccountSession', 'signInSettled', 'subscribeAuthFenceInvalidation']],
+	['/src/lib/library/playlist-menu.ts', ['heldAccountSession']],
+	['/src/lib/library/saved.svelte.ts', ['AUTH_LOCK', 'currentListener', 'heldAccountSession', 'observeAccountSession']],
+	['/src/lib/library/scope.ts', ['captureAuthFence']],
+	['/src/lib/player/registerIdleDevice.ts', ['captureAuthFence', 'heldAccountSession']],
+	['/src/lib/settings/hidden.svelte.ts', ['observeAccountSession']],
+	['/src/lib/settings/member-settings.svelte.ts', ['observeAccountSession']],
+	['/src/lib/settings/taste-exclusions.svelte.ts', ['observeAccountSession']],
+	['/src/lib/shell/resume-sign-out.ts', ['signInSettled', 'subscribeAuthFenceInvalidation']]
+]);
+
 const API_CLIENT_ALLOWED = new Set([
 	'/src/lib/listener/index.svelte.ts',
 	'/src/lib/listener/testing.ts',
 	'/src/lib/api/client.ts',
 	'/src/lib/api/playlist-client.ts',
+	'/src/lib/email-login.ts',
 	'/src/lib/passkey-login.ts',
 	'/src/lib/shell/sign-out.ts',
 	'/src/lib/library/library-track-likes.svelte.ts',
@@ -41,7 +58,6 @@ const API_CLIENT_ALLOWED = new Set([
 	'/src/lib/library/session-verification.ts',
 	'/src/lib/player/browserPlaybackSession.ts',
 	'/src/lib/player/connect.svelte.ts',
-	'/src/routes/login/+page.svelte',
 	'/src/routes/signup/+page.svelte',
 	'/src/routes/auth/magic/+page.svelte',
 	'/src/routes/account/security/+page.svelte',
@@ -136,7 +152,7 @@ export function listenerViolations(source: string, filename: string): ListenerVi
 						continue;
 					}
 					const name = specifierName(item);
-					if (AUTH_FENCE_SYMBOLS.has(name)) {
+					if (AUTH_FENCE_SYMBOLS.has(name) && !SESSION_OPERATIONS.get(file)?.includes(name)) {
 						record(
 							node.start,
 							'bypass-listener-owner',
@@ -191,6 +207,17 @@ export function listenerViolations(source: string, filename: string): ListenerVi
 					'forged-owned',
 					'calls `.fixtureOwner()` outside src/lib/library/listing.svelte.ts; acquire the listener through useListenerLoad or listener.acquire'
 				);
+			}
+		}
+
+		if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression') {
+			const { object, property, computed } = node.callee;
+			const method = computed ? property.value : property.name;
+			if (file.endsWith('.svelte') && object.name === 'saved' && method === 'toggle') {
+				record(node.start, 'unbound-save', 'use togglePublicSave so Save checks who pressed before changing the library');
+			}
+			if (file === '/src/lib/catalogue/public-save.ts' && object.name === 'listener' && method === 'acquire') {
+				record(node.start, 'unbound-save', 'use listener.forPress() for Save so a pending sign-in cannot take the press');
 			}
 		}
 

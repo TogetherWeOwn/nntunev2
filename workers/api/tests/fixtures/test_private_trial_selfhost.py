@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import TypedDict
 import unittest
 import unittest.mock
 from uuid import uuid4
@@ -46,6 +47,10 @@ HBA = "pg_hba.conf"
 EXTRA_DB = "trial_fixture_other"
 PROBE_ATTEMPTS = 3
 ECR_PUBLIC = "public.ecr.aws/docker/library/"
+
+
+class TrialPins(TypedDict):
+    role_oids: dict[str, int | None]
 
 
 class Disposable:
@@ -171,7 +176,7 @@ class Disposable:
                         client.kill()
                         client.wait(timeout=5)
 
-    def query(self, env, sql, stage):
+    def query(self, env: dict[str, str], sql: str, stage: str) -> str:
         result = self.psql(env, sql)
         if result.returncode:
             raise StagingApplyError(f"{stage}: {result.stderr.strip()}")
@@ -219,7 +224,7 @@ class Disposable:
     def role_oid(self, login):
         return int(self.admin(f"SELECT oid FROM pg_roles WHERE rolname = '{login}';"))
 
-    def connect(self, pins, route, role, *, mode="verify-full", ca=None):
+    def connect(self, pins, route, role, *, mode="verify-full", ca=None) -> dict[str, str]:
         host, port = pins["routes"][route]
         login = LOGIN_ROLES[role]
         url = f"postgresql://{login}:{PASSWORD}@{host}:{port}/{DATABASE}?sslmode={mode}"
@@ -227,6 +232,10 @@ class Disposable:
 
 
 class Qualification(unittest.TestCase):
+    pull = "never"
+    loopback = False
+    ecr_public = False
+
     def check_hba(self, cluster):
         self.assertEqual(cluster.admin("""
             SELECT type || ':' || array_to_string(database, ',') || ':' || array_to_string(user_name, ',')
@@ -388,7 +397,7 @@ class Qualification(unittest.TestCase):
             cluster.query(owner, statements["restore-ambient"], "restore ambient")
         self.assertEqual(json.loads(cluster.admin(SELFHOST_CATALOG)), before)
 
-    def exercise_app_acl(self, cluster, pins):
+    def exercise_app_acl(self, cluster: Disposable, pins: TrialPins):
         cluster.admin(f"CREATE ROLE {APP_ROLE} LOGIN NOINHERIT PASSWORD '{PASSWORD}';")
         pins = pins | {"role_oids": pins["role_oids"] | {"app": cluster.role_oid(APP_ROLE)}}
         install = app_acl_sql(pins, install=True)
@@ -410,6 +419,16 @@ class Qualification(unittest.TestCase):
         # Exercise the application's transaction and public-schema access here.
         app = app | {"PGOPTIONS": "-c search_path=pg_catalog,public -c statement_timeout=30000"}
         source = ROOT / "workers/api/src"
+        link = cluster.query(app, f"""
+            BEGIN READ WRITE;
+            INSERT INTO users (id, email, created_at) VALUES ('trial-qa', 'trial-qa@example.test', 1);
+            PREPARE issue(text, text, text, bigint, bigint, text) AS {(source / "insert_magic.sql").read_text()};
+            EXECUTE issue('trial-hash', 'trial-qa', 'trial-qa@example.test', 1, 901, '/track/song?t=9');
+            PREPARE lookup(text) AS {(source / "magic_by_hash.sql").read_text()};
+            EXECUTE lookup('trial-hash');
+            ROLLBACK;
+        """, "stock app magic link round trip")
+        self.assertEqual(link.strip(), "trial-hash|trial-qa|trial-qa@example.test|1|901|f|/track/song?t=9")
         projection = (source / "private_library_projection.sql").read_text()
         statements = (
             ("private_catalogue(text, text, text, bigint, text, text, text, text)",

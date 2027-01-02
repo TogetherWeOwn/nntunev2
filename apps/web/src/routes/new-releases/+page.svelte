@@ -10,6 +10,7 @@
 	import { deriveOwned, listener, ownerOfItem, type ListenerOwner, type Owned } from '#lib/listener/index.svelte.js';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
+	import { claimPlay } from '#lib/latest.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
@@ -30,7 +31,6 @@
 	let attempt = $state(0);
 	let notice = $state('');
 	let abort: AbortController | undefined;
-	let playing = 0;
 	onDestroy(() => { abort?.abort(); });
 
 	async function load(type: typeof chip.type, after: string | null, signal: AbortSignal) {
@@ -85,17 +85,17 @@
 		const owner = ownerOfItem(release);
 		if (!owner || !owner.ensureCurrent()) return;
 		notice = '';
-		const latest = ++playing;
+		const isLatest = claimPlay();
 		const signal = abort?.signal;
 		try {
 			if (!signal) throw new Error('No session');
 			const { tracks } = await readAlbum(owner, release.mbid, signal, true);
-			if (latest !== playing || signal.aborted || !owner.isCurrent()) return;
+			if (!isLatest() || signal.aborted || !owner.isCurrent()) return;
 			if (!tracks.length) throw new Error('Nothing to play');
 			// Play here does not follow Allow explicit content.
-			await playAll(player, tracks.map((track) => deriveOwned(track, { ...track, explicit: track.explicit === true ? true : undefined })));
+			await playAll(player, tracks.map((track) => deriveOwned(track, { ...track, explicit: track.explicit === true ? true : undefined })), undefined, isLatest);
 		} catch {
-			if (latest === playing && !signal?.aborted && owner.isCurrent()) notice = `Couldn’t play ${release.title}. Try again.`;
+			if (isLatest() && !signal?.aborted && owner.isCurrent()) notice = `Couldn’t play ${release.title}. Try again.`;
 		}
 	}
 </script>
@@ -123,7 +123,7 @@
 		<p>Sign in to see new releases. <a href="/login">Sign in</a></p>
 	{:else if phase === 'error' && !releases.length}
 		<div role="alert" class="notice">
-			<p>New releases aren’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p>New releases aren’t available right now. {#if reference}<ErrorReference {reference} />{/if}</p>
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
 	{:else if phase === 'loading'}
@@ -133,7 +133,7 @@
 			{#each releases as release (release.mbid)}<NewReleaseCard {release} onplay={play} />{/each}
 		</div>
 		{#if phase === 'error'}
-			<p role="alert" class="notice">Couldn’t load more.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<p role="alert" class="notice">Couldn’t load more. {#if reference}<ErrorReference {reference} />{/if}</p>
 		{/if}
 		{#if cursor}{@render showMore()}{/if}
 	{:else if cursor}

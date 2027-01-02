@@ -7,5 +7,7 @@ export const load: PageLoad = ({ url }) => {
 	if (['track', 't'].some((name) => url.searchParams.has(name))) {
 		redirect(307, `/library/tracks${url.search}${url.hash}`);
 	}
-	if (['album', 'view'].some((name) => url.searchParams.has(name))) redirect(307, '/library');
+	const unresolvedAlbum = url.searchParams.has('album');
+	if (!unresolvedAlbum && url.searchParams.has('view')) redirect(307, '/library');
+	return { unresolvedAlbum };
 };

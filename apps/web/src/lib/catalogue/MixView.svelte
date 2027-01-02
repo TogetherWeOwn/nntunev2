@@ -2,12 +2,13 @@
 	import '../design/signed-in.css';
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { memberPlaylists, playlistsFor } from '../library/member-playlists.svelte.js';
+	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
 	import { deriveOwned, listener, ownerOf, type Owned } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
@@ -52,8 +53,7 @@
 		if (!owner?.ensureCurrent()) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
-		const made = await playlistsFor(owner).create({ name, tracks: mix.tracks.map((track) => track.mbid) });
-		if (made && owner.isCurrent()) pushToast(`Saved ${name} to Your Library`);
+		await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) }, () => pushToast(`Saved ${name} to Your Library`));
 	}
 	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');
 </script>
@@ -77,7 +77,7 @@
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
-			onplay={(picked) => void playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key))} />
+			onplay={(picked) => void playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), picked.id)} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">
 				<h2 id="mix-missing">Not on NNTune yet</h2>
@@ -93,7 +93,7 @@
 		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
 			{#if view.kind === 'signin'}
 				<h1>Sign in to see this mix</h1>
-				<p>Mixes are made from your listening. <a href="/login">Sign in</a> and we will bring you back.</p>
+				<p>Mixes are made from your listening. <SignInPrompt /></p>
 			{:else if view.kind === 'error'}
 				<h1>This mix didn’t load</h1>
 				<p>Something went wrong on our side.</p>

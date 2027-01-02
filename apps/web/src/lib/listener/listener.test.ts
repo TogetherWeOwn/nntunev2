@@ -143,6 +143,28 @@ describe('listener host whole-owner replacement', () => {
 		off();
 	});
 
+	it('keeps a listener and their open dialog when another tab only tells that the library was refused', async () => {
+		const browser = setupBrowser();
+		browser.writeGen('gen-A');
+		const { listener } = await import('./index.svelte.js');
+		const { playlistDialogs } = await import('../library/playlist-dialogs.svelte.js');
+		const owner = await listener.acquire();
+		playlistDialogs.edit('picks', owner);
+		const told = vi.fn();
+		listener.onSwitch(told);
+
+		browser.dispatchStorage(LIBRARY_AUTH_TRANSITION_KEY, { newValue: 'tx' });
+		expect(told).toHaveBeenCalledExactlyOnceWith('transition', owner);
+		expect(listener.current).toBe(owner);
+		expect(owner!.ensureCurrent()).toBe(true);
+		expect(playlistDialogs.request).toMatchObject({ kind: 'edit', id: 'picks', owner });
+
+		browser.writeGen('gen-B');
+		browser.dispatchStorage(LIBRARY_AUTH_TRANSITION_KEY, { newValue: 'tx-2' });
+		expect(listener.current).toBeNull();
+		expect(playlistDialogs.request).toBeNull();
+	});
+
 	it('waits for an in-flight sign-in lock before installing the new listener owner', async () => {
 		const browser = setupBrowser();
 		browser.writeGen('gen-A');

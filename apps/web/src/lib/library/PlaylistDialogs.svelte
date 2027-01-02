@@ -2,7 +2,7 @@
 	import EditPlaylistDialog from './EditPlaylistDialog.svelte';
 	import './dialog.css';
 	import { listener } from '../listener/index.svelte.js';
-	import { MAX_PLAYLIST_NAME, playlistsFor } from './member-playlists.svelte.js';
+	import { MAX_PLAYLIST_NAME, memberPlaylists } from './member-playlists.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 
 	const request = $derived(playlistDialogs.request);
@@ -28,22 +28,21 @@
 		})}
 	{/key}
 {:else if request?.kind === 'delete'}
-	{@const target = playlistsFor(request.owner).get(request.id)}
+	{@const target = memberPlaylists.get(request.id)}
 	{@const { id, owner, then } = request}
 	{#key request}
 		{@render confirm(`Delete “${target?.name ?? 'this playlist'}”?`, 'The playlist is removed from your account. The songs stay in the catalogue.', () => {
 			if (!owner.ensureCurrent()) return;
-			void playlistsFor(owner).remove(id);
-			then?.();
+			void memberPlaylists.remove(id, then);
 		})}
 	{/key}
 {:else if request?.kind === 'delete-folder'}
-	{@const folder = playlistsFor(request.owner).folders.find((row) => row.id === request.id)}
+	{@const folder = memberPlaylists.folders.find((row) => row.id === request.id)}
 	{@const { id, owner } = request}
 	{#key request}
 		{@render confirm(`Delete “${folder?.name ?? 'this folder'}”?`, 'Its playlists move to Your Library.', () => {
 			if (!owner.ensureCurrent()) return;
-			void playlistsFor(owner).deleteFolder(id);
+			void memberPlaylists.deleteFolder(id);
 		})}
 	{/key}
 {/if}

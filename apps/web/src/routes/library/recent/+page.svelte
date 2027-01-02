@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { PickedId } from '#lib/catalogue/ids.js';
 	import '#lib/design/signed-in.css';
 	import { untrack } from 'svelte';
 	import { ApiError } from '#lib/api/client.js';
@@ -113,7 +114,7 @@
 	const rows = $derived(entries.map(({ owner, play, item }) => (item ? libraryItemRow(item, play) : unknownPlayRow(play, owner))));
 	const tracks = $derived([...new Map(entries.flatMap(({ item }) => (item ? [libraryItemTrack(item)] : [])).map((track) => [playId(track), track])).values()]);
 	const playingId = $derived(player.selection.track?.id ?? null);
-	const playFrom = (id: string) => void playTracks(player, tracks, tracks.find((track) => playId(track) === id));
+	const playFrom = (id: PickedId) => void playTracks(player, tracks, tracks.find((track) => playId(track) === id), id);
 </script>
 
 <svelte:head>
