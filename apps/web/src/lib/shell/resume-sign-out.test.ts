@@ -136,7 +136,7 @@ describe('resumePendingSignOut', () => {
 		expect(replace).toHaveBeenCalledExactlyOnceWith('/login');
 	});
 
-	it('does not replay a dispatched sign-out even if the session is still active after settling', async () => {
+	it('offers a retry instead of replaying a dispatched sign-out when the session is still active', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(40_000);
 		const marker: PendingSignOut = {
@@ -149,6 +149,8 @@ describe('resumePendingSignOut', () => {
 		expect(await resumePendingSignOut()).toBe(false);
 		expect(fetchMock).toHaveBeenCalledOnce();
 		expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'GET' });
+		const { readToasts } = await import('./toasts.js');
+		expect(readToasts()).toMatchObject([{ message: expect.stringContaining('still signed in') }]);
 		expect(entries.has(PENDING_SIGN_OUT_KEY)).toBe(false);
 		expect(replace).not.toHaveBeenCalled();
 	});

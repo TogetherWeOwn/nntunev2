@@ -4,6 +4,7 @@ export interface ToastAction {
 }
 
 export interface Toast {
+	alert?: true;
 	id: number;
 	message: string;
 	action?: ToastAction;
@@ -65,11 +66,12 @@ function scheduleDismiss(id: number, durationMs: number): void {
 
 export function pushToast(
 	message: string,
-	options: { action?: ToastAction; durationMs?: number; requestId?: string } = {}
+	options: { alert?: true; action?: ToastAction; durationMs?: number; requestId?: string } = {}
 ): () => void {
 	const requested = options.durationMs ?? TOAST_DURATION_MS;
 	const durationMs = Number.isFinite(requested) && requested <= MAX_TIMER_DELAY_MS ? requested : TOAST_DURATION_MS;
 	const toast: Toast = { id: nextId++, message, ...(options.action ? { action: options.action } : {}) };
+	if (options.alert) toast.alert = true;
 	if (options.requestId) toast.requestId = options.requestId;
 	if (active.length === MAX_ACTIVE_TOASTS) clearTimer(active.shift()!.id);
 	active.push(toast);

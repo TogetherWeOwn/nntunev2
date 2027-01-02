@@ -2484,7 +2484,7 @@ it('cancels the armed service worker watch and clears the marker on pagehide whi
 	expect(writes()).not.toContain(LOGOUT);
 });
 
-it('clears the pending sign-out marker when sign-out fails while the tab stays open', async () => {
+it('reports a sign-out HTTP 500 and keeps the dispatched marker for verification on reload', async () => {
 	const { out, sent, answer } = await signOutWithSw();
 	const plain = fetchMock.getMockImplementation()!;
 	fetchMock.mockImplementation((url: string, init: RequestInit) =>
@@ -2493,7 +2493,13 @@ it('clears the pending sign-out marker when sign-out fails while the tab stays o
 	await sent(2);
 	answer(1);
 	await out;
-	expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+	expect(JSON.parse(kept.get(PENDING_SIGN_OUT_KEY)!)).toMatchObject({
+		path: '/v1/session/logout',
+		dispatched: true,
+		gen: window.localStorage.getItem(AUTH_GENERATION_KEY)
+	});
+	const { readToasts } = await import('../shell/toasts.js');
+	expect(readToasts()).toContainEqual(expect.objectContaining({ message: 'Could not sign out. Please try again.' }));
 	expect(window.location.href).toBe('/library');
 });
 
@@ -2593,7 +2599,7 @@ it('still completes sign-out after the five-second wait when a single pending ed
 	}
 });
 
-it('keeps PENDING_SIGN_OUT_KEY only briefly on a transport error in send(), clearing it if the page stays open and keeping it on pagehide', async () => {
+it('keeps transport failures for reload verification while releasing the live lock after the grace period or on pagehide', async () => {
 	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
 	try {
 		const { out, sent, answer, swState } = await signOutWithSw();
@@ -2610,10 +2616,11 @@ it('keeps PENDING_SIGN_OUT_KEY only briefly on a transport error in send(), clea
 			path: '/v1/session/logout',
 			from: 'first',
 			gen: window.localStorage.getItem(AUTH_GENERATION_KEY),
-			leftAt: expect.any(Number)
+			leftAt: expect.any(Number),
+			dispatched: true
 		});
 		await vi.advanceTimersByTimeAsync(2100);
-		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(false);
+		expect(kept.has(PENDING_SIGN_OUT_KEY)).toBe(true);
 		expect(swState.liveLockReleased).toBe(true);
 	} finally {
 		vi.useRealTimers();

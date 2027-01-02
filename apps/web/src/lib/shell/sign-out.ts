@@ -36,7 +36,7 @@ export async function signOut(): Promise<void> {
 				if (!(error instanceof ApiError) || error.status !== 401) throw error;
 			}
 		} catch {
-			pushToast('Could not sign out. Please try again.');
+			pushToast('Could not sign out. Please try again.', { alert: true });
 			return;
 		}
 		clearToasts();

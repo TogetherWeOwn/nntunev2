@@ -6,6 +6,7 @@ import {
 } from '../auth-fence.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
 import { clearSignedInEmail } from '../signed-in-email.js';
+import { pushToast } from './toasts.js';
 
 const FETCH_TIMEOUT_MS = 15_000;
 const LEAVE_SETTLE_MS = 5_000;
@@ -275,6 +276,7 @@ export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promi
 				if (!swStatus?.handled) {
 					while (true) {
 						const state = await verify();
+						if (readPendingSignOut()?.id !== marker.id) return false;
 						if (aborted || !matches(marker)) {
 							if (marker.binding) {
 								if (!matches(marker)) clearBoth(marker.id);
@@ -298,8 +300,29 @@ export function resumePendingSignOut(options?: { fromStorage?: boolean }): Promi
 						const remaining = Math.min(settleMs, settleMs - (Date.now() - marker.leftAt));
 						if (remaining <= 0) {
 							if (!marker.dispatched) break;
-							// The server may have received the POST even if its response was lost.
-							clearBoth(marker.id);
+							// A dispatched request may have reached the server. Only a member can retry it.
+							if (state === 'signed-in') {
+								const expected = generation();
+								const everywhere = marker.path === '/v1/session/revoke-all';
+								pushToast(everywhere
+									? 'You’re still signed in. To retry, choose Sign out everywhere in Account security.'
+									: 'You’re still signed in. Try signing out again.', {
+									durationMs: 0,
+									alert: true,
+									action: everywhere ? {
+										label: 'Open Account security',
+										run: () => { if (generation() === expected) window.location.href = '/account/security'; }
+									} : {
+										label: 'Retry sign out',
+										run: () => {
+											void import('./sign-out.js').then(({ signOut }) => {
+												if (generation() === expected) return signOut();
+											});
+										}
+									}
+								});
+								clearBoth(marker.id);
+							}
 							return false;
 						}
 						await waitUnlessAborted(Math.min(LEAVE_POLL_MS, remaining), guard.signal);
