@@ -4,6 +4,7 @@ import { header } from './fixtures.mjs';
 export const PIECE_MS = 10_000;
 const SUBCHUNK = 16 * 1024;
 const BURST_MS = 60_000;
+const AUDIO_MS_PER_WALL_MS = 2; // Mirrors workers/stream/src/clock.rs.
 const STORED_CHUNK = 64 * 1024;
 const PAGE_CHUNKS = 256;
 const PAGE_HEADER = 92;
@@ -17,9 +18,10 @@ const u32 = (value) => be(value, 8).subarray(4);
 const lp = (bytes) => Buffer.concat([u32(bytes.length), bytes]);
 
 export class Server {
-	constructor(track, play) {
+	constructor(track, play, protocol = 2) {
 		this.track = track;
 		this.play = Buffer.from(play);
+		this.protocol = protocol;
 		this.epoch = 7;
 		this.pieceBytes = Math.floor((track.file.length * PIECE_MS) / track.durationMs);
 		this.bucket = { ms: BURST_MS, at: 0 };
@@ -29,16 +31,19 @@ export class Server {
 		const pair = createECDH('prime256v1');
 		const pub = pair.generateKeys();
 		const client = Buffer.from(clientPub, 'hex');
-		const info = Buffer.concat([Buffer.from('nntune-piece-v2'), lp(be(this.epoch, 8)), lp(Buffer.from('track')), lp(client), lp(pub)]);
+		const info = Buffer.concat([Buffer.from(`nntune-piece-v${this.protocol}`), lp(be(this.epoch, 8)), lp(Buffer.from('track')), lp(client), lp(pub)]);
 		this.transport = Buffer.from(hkdfSync('sha256', pair.computeSecret(client), this.play, info, 32));
 		return pub.toString('hex');
 	}
 
 	admit(now, costMs) {
 		const { bucket } = this;
-		bucket.ms = Math.min(BURST_MS, bucket.ms + Math.max(0, Math.floor(now) - bucket.at));
+		bucket.ms = Math.min(BURST_MS, bucket.ms + AUDIO_MS_PER_WALL_MS * Math.max(0, Math.floor(now) - bucket.at));
 		bucket.at = Math.max(bucket.at, Math.floor(now));
-		if (costMs > bucket.ms) return Math.max(1, Math.ceil((costMs - bucket.ms) / 1000));
+		if (costMs > bucket.ms) {
+			const shortfall = Math.min(costMs, BURST_MS) - bucket.ms;
+			return Math.max(1, Math.ceil(shortfall / (AUDIO_MS_PER_WALL_MS * 1000)));
+		}
 		bucket.ms -= costMs;
 		return 0;
 	}
@@ -56,8 +61,8 @@ export class Server {
 		const plain = this.track.file.subarray(start, end);
 		const salt = randomBytes(16);
 		const expires = Math.floor(Date.now() / 1000) + 30;
-		const head = Buffer.concat([Buffer.of(2), u32(this.play.length).subarray(2), this.play, be(this.epoch, 8), u32(n), salt, be(expires, 8)]);
-		const info = Buffer.concat([Buffer.from('nntune-piece-v2'), lp(this.play), lp(be(this.epoch, 8)), lp(u32(n))]);
+		const head = Buffer.concat([Buffer.of(this.protocol), u32(this.play.length).subarray(2), this.play, be(this.epoch, 8), u32(n), salt, be(expires, 8)]);
+		const info = Buffer.concat([Buffer.from(`nntune-piece-v${this.protocol}`), lp(this.play), lp(be(this.epoch, 8)), lp(u32(n))]);
 		const key = Buffer.from(hkdfSync('sha256', this.transport, salt, info, 32));
 		const count = Math.max(1, Math.ceil(plain.length / SUBCHUNK));
 		const parts = [head];

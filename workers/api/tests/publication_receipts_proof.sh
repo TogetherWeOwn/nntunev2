@@ -133,24 +133,33 @@ expect_check() {
   got=$(check "$@" 2>&1) || fail "$label: the check failed: $got"
   [[ $got == "$want" ]] || fail "$label: the writer's check returned $got, not $want"
 }
-# Every row outside the receipts, hashed, and every grant outside them.
+# Every row outside the receipts, hashed. An optional OID list scopes the upgrade check.
 fingerprint() {
-  psql "$(db_url "${1:-$db}")" -X -q -At -v ON_ERROR_STOP=1 -c "SELECT md5(string_agg(c.relname || ' ' || (xpath('/row/h/text()',
-      query_to_xml(format('SELECT md5(coalesce(string_agg(t::text, E''\n'' ORDER BY t::text), '''')) AS h FROM %s t',
-                          c.oid::regclass), false, true, '')))[1]::text, E'\n' ORDER BY c.relname))
-    FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
-      AND c.relname <> 'nntune_publication_receipts_v1'"
+  psql "$(db_url "${1:-$db}")" -X -q -At -v ON_ERROR_STOP=1 -v relations="${2:-}" -f - <<'SQL'
+SELECT md5(string_agg(c.relname || ' ' || (xpath('/row/h/text()',
+    query_to_xml(format('SELECT md5(coalesce(string_agg(t::text, E''\n'' ORDER BY t::text), '''')) AS h FROM %s t',
+                        c.oid::regclass), false, true, '')))[1]::text, E'\n' ORDER BY c.relname))
+FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+  AND c.relname <> 'nntune_publication_receipts_v1'
+  AND (:'relations' = '' OR c.oid = ANY(NULLIF(:'relations', '')::oid[]));
+SQL
 }
+# Include column ACLs on all selected relations, even columns that gain their first ACL.
 privileges() {
-  run -c "SELECT md5(string_agg(x, E'\n' ORDER BY x)) FROM (
-    SELECT c.oid::regclass || ' ' || coalesce(c.relacl::text, '') FROM pg_class c
-    WHERE c.relnamespace = 'public'::regnamespace AND c.relname NOT LIKE 'nntune_publication_receipts_v1%'
-    UNION ALL SELECT a.attrelid::regclass || '.' || a.attname || ' ' || a.attacl::text
-    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
-    WHERE c.relnamespace = 'public'::regnamespace AND a.attacl IS NOT NULL
-      AND c.relname <> 'nntune_publication_receipts_v1'
-    UNION ALL SELECT p.oid::regprocedure || ' ' || coalesce(p.proacl::text, '') FROM pg_proc p
-    WHERE p.pronamespace = 'public'::regnamespace) s(x)"
+  run -v relations="$1" -v routines="$2" -f - <<'SQL'
+WITH relations AS (
+  SELECT oid, relacl FROM pg_class
+  WHERE relnamespace = 'public'::regnamespace AND oid = ANY(:'relations'::oid[])
+)
+SELECT md5(string_agg(x, E'\n' ORDER BY x)) FROM (
+  SELECT c.oid::regclass || ' ' || coalesce(c.relacl::text, '') FROM relations c
+  UNION ALL SELECT a.attrelid::regclass || '.' || a.attname || ' ' || a.attacl::text
+  FROM pg_attribute a JOIN relations c ON c.oid = a.attrelid
+  WHERE a.attacl IS NOT NULL
+  UNION ALL SELECT p.oid::regprocedure || ' ' || coalesce(p.proacl::text, '') FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace AND p.oid = ANY(:'routines'::oid[])
+) s(x);
+SQL
 }
 # Who may do what on the receipts, the owner aside.
 receipt_grants() {
@@ -196,8 +205,11 @@ staged=$(run -c "SELECT count(*) FROM public.storage_validated_digest_references
   WHERE substr(reference_id::text, 15, 1) = '8'")
 [[ $staged == 1 && $(rows 90) == '1 1' && $(rows 91) == '0 0' ]] ||
   fail "the base state is not populated: $staged staged, $(rows 90), $(rows 91)"
-state=$(fingerprint)
-grants=$(privileges)
+# Later migrations can add relations and routines. Check the objects present at this point.
+relations=$(run -c "SELECT ARRAY(SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace)")
+routines=$(run -c "SELECT ARRAY(SELECT oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace)")
+state=$(fingerprint "$db" "$relations")
+grants=$(privileges "$relations" "$routines")
 
 # ---- Before: nothing records which claim a publication committed.
 refused 42P01 'a receipt before the migration' "$writer" -c "INSERT INTO $table (claim, publisher) VALUES ('$(claim 1)', '$publisher')"
@@ -216,7 +228,8 @@ shipped="$writer:INSERT(claim) $writer:INSERT(publisher) $writer:SELECT $app:SEL
   fail "the migration's receipt grants: $(receipt_grants)"
 out=$(deploy 2>&1) || fail "grants after the migration: $out"
 echo "upgrade: the receipts migration and the deploy's grants applied in $(ms "$start") ms"
-[[ $(fingerprint) == "$state" && $(privileges) == "$grants" ]] || fail 'the upgrade changed a row or an existing grant'
+[[ $(fingerprint "$db" "$relations") == "$state" && $(privileges "$relations" "$routines") == "$grants" ]] ||
+  fail 'the upgrade changed a row or an existing grant'
 shape=$(run -f - <<'SQL'
 SELECT string_agg(x, E'\n' ORDER BY x) FROM (
   SELECT format('column %s %s %s%s%s', a.attnum, a.attname, format_type(a.atttypid, a.atttypmod),

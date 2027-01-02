@@ -8,6 +8,8 @@ use crate::probe::{ProbeError, ProbeReply};
 use crate::trace::LogFields;
 
 pub const BUCKET_CAP_MS: u32 = 60_000;
+// Match MAX_PLAYBACK_SPEED in apps/web/src/lib/player/playbackSpeed.ts.
+const AUDIO_MS_PER_WALL_MS: u64 = 2;
 pub const MAX_SLOTS: u32 = 64;
 pub const EXHAUSTED_CODE: &str = "piece_budget_exhausted";
 pub const MAX_ADMIT_REQUEST_BYTES: usize = 2 * MAX_DELIVERED_REQUEST_BYTES;
@@ -33,7 +35,9 @@ impl Bucket {
     }
 
     pub fn admit(&mut self, now_ms: u64, cost_ms: u64) -> Admit {
-        let gained = now_ms.saturating_sub(self.last_ms);
+        let gained = now_ms
+            .saturating_sub(self.last_ms)
+            .saturating_mul(AUDIO_MS_PER_WALL_MS);
         let refilled = u64::from(self.bucket_ms).saturating_add(gained);
         self.bucket_ms =
             u32::try_from(refilled.min(u64::from(BUCKET_CAP_MS))).unwrap_or(BUCKET_CAP_MS);
@@ -47,7 +51,8 @@ impl Bucket {
                 Admit::Granted
             }
             None => Admit::Exhausted {
-                retry_after_ms: cost_ms.min(u64::from(BUCKET_CAP_MS)) - u64::from(self.bucket_ms),
+                retry_after_ms: (cost_ms.min(u64::from(BUCKET_CAP_MS)) - u64::from(self.bucket_ms))
+                    .div_ceil(AUDIO_MS_PER_WALL_MS),
             },
         }
     }
@@ -181,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn a_greedy_client_is_never_released_more_than_elapsed_plus_the_burst() {
+    fn a_greedy_client_is_capped_at_twice_elapsed_plus_the_burst() {
         let mut bucket = Bucket::full(0);
         let (mut now, mut released) = (0u64, 0u64);
         while now < 3_600_000 {
@@ -190,18 +195,32 @@ mod tests {
                 Admit::Exhausted { retry_after_ms } => now += retry_after_ms,
             }
             assert!(
-                released <= now + u64::from(BUCKET_CAP_MS),
+                released <= 2 * now + u64::from(BUCKET_CAP_MS),
                 "{released} at {now}"
             );
         }
         assert!(
-            released >= now,
+            released >= 2 * now,
             "the clock must not starve a client that waits as told"
         );
     }
 
     #[test]
-    fn skips_burn_the_burst_then_run_at_listening_pace_with_the_exact_shortfall() {
+    fn sustained_playback_is_admitted_at_one_and_a_half_and_twice_speed() {
+        for interval_ms in [2_000, 1_500] {
+            let mut bucket = Bucket::full(0);
+            for piece in 0..200 {
+                assert_eq!(
+                    bucket.admit(piece * interval_ms, 3_000),
+                    Admit::Granted,
+                    "piece {piece} at interval {interval_ms} ms"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skips_burn_the_burst_then_retry_at_the_maximum_listening_pace() {
         let mut bucket = Bucket::full(0);
         for _ in 0..6 {
             assert_eq!(bucket.admit(0, PIECE_MS), Admit::Granted);
@@ -209,20 +228,20 @@ mod tests {
         assert_eq!(
             bucket.admit(0, PIECE_MS),
             Admit::Exhausted {
-                retry_after_ms: 10_000
+                retry_after_ms: 5_000
             }
         );
         assert_eq!(
-            bucket.admit(4_000, PIECE_MS),
+            bucket.admit(4_000, PIECE_MS - 1),
             Admit::Exhausted {
-                retry_after_ms: 6_000
+                retry_after_ms: 1_000
             }
         );
-        assert_eq!(bucket.admit(10_000, PIECE_MS), Admit::Granted);
+        assert_eq!(bucket.admit(5_000, PIECE_MS), Admit::Granted);
         assert_eq!(
-            bucket.admit(10_000, PIECE_MS),
+            bucket.admit(5_000, PIECE_MS),
             Admit::Exhausted {
-                retry_after_ms: 10_000
+                retry_after_ms: 5_000
             }
         );
     }
@@ -248,7 +267,7 @@ mod tests {
         let refused = clocks.admit(0, &request(0, 1_500, true));
         assert!(!refused.granted && refused.would_refuse);
         let reply = ProbeReply::from(refused);
-        assert_eq!((reply.status, reply.retry_after_secs), (429, Some(2)));
+        assert_eq!((reply.status, reply.retry_after_secs), (429, Some(1)));
         assert_eq!(reply.body, r#"{"error":"piece_budget_exhausted"}"#);
 
         let other = clocks.admit(0, &request(1, PIECE_MS, true));
@@ -280,7 +299,7 @@ mod tests {
             body(0, "p:1", serde_json::Value::Null),
             body(0, "p1", interval("user-2", "p1")),
             body(0, "p1", interval("user-1", "p2")),
-            br#"{"slot":0,"play_id":"p1","cost_ms":1,"enforce":false,"extra":1}"#.to_vec(),
+            br#"{"slot":0,"play_id":"p1","cost_ms":1,"enforce":false,"playback_rate":8}"#.to_vec(),
         ] {
             assert_eq!(ok(bad).expect_err("refused").status(), 400);
         }

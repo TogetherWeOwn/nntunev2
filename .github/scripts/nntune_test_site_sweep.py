@@ -9,9 +9,11 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Protocol
 
 from apply_migration import ApplyError, connection_env
 from apply_migration import psql as apply_psql
+from json_boundary import JsonObject, expect_object, require_str
 
 sys.path.insert(0, str(Path(__file__).with_name("vendor") / "test_site_sweep"))
 import test_site_sweep as sweep
@@ -56,7 +58,7 @@ def missing_credential_exit(exc):
 
 
 class NNTuneCloudflare(sweep.Cloudflare):
-    def get_all(self, path, key=None):
+    def get_all(self, path: str, key: str | None = None) -> list[JsonObject]:
         # NNTune has no D1 sites and its deployment token has no D1 permission.
         return [] if path == "d1/database" else super().get_all(path, key)
 
@@ -154,20 +156,27 @@ def connect():
     return Databases(query)
 
 
-def assert_absent(site, cloud, databases):
+class _DatabaseQuery(Protocol):
+    def query(self, statement: str) -> str | None: ...
+
+
+def assert_absent(site: str, cloud: sweep.CloudflareClient, databases: _DatabaseQuery) -> None:
     if not DATABASE.fullmatch(f"{site}-db"):
         raise ValueError("Invalid site name")
     identities = (("workers/scripts", "id"), ("r2/buckets", "name"), ("queues", "queue_name"),
                   ("storage/kv/namespaces", "title"), ("hyperdrive/configs", "name"))
-    if any(row[field].startswith(site + "-") for path, field in identities for row in cloud.get_all(path)):
-        raise RuntimeError("Selected disposable Cloudflare site is still present")
-    absent = databases.query(f"""SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '{site}-db')
-        AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{site}-runtime');""").strip()
+    for path, field in identities:
+        for raw_row in cloud.get_all(path):
+            row = expect_object(raw_row, label=f"Cloudflare {path} item")
+            if require_str(row, field, label=f"Cloudflare {path} item", non_empty=True).startswith(site + "-"):
+                raise RuntimeError("Selected disposable Cloudflare site is still present")
+    absent = (databases.query(f"""SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '{site}-db')
+        AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{site}-runtime');""") or "").strip()
     if absent != "t":
         raise RuntimeError("Selected disposable site is still present")
 
 
-def main(argv):
+def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--only", help="site name, without a role suffix")

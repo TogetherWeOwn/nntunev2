@@ -42,7 +42,9 @@ starts AS MATERIALIZED (
     FROM (SELECT mbid, title, artist_mbid, artist_name, release_mbid, release_group_mbid, pop,
                  title || ' ' || coalesce(artist_name, '') AS search_text
           FROM public.mb_search_track) s
-    WHERE lower(s.title) LIKE $3 || '%'
+    -- A wide pattern comes from free text. An empty prefix with one would match every title.
+    WHERE ($3 <> '' OR $11::text IS NULL)
+      AND lower(s.title) LIKE $3 || '%'
       AND ($14::text IS NULL OR s.title ~* ('^' || $14))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
@@ -132,7 +134,7 @@ cand AS (
               -- Tags alone can name most of the titles ("track:the"), while few songs have the releases to reach the
               -- page. Read the editions of those songs, unless there are more than 1000 or the page is not full.
               SELECT s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM public.mb_search_track s
-              WHERE $1 = '' AND s.pop >= (SELECT prefixed FROM bar)
+              WHERE $1 = '' AND $7::text IS NOT NULL AND s.pop >= (SELECT prefixed FROM bar)
                 AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
                 AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
                 AND ($15::text IS NULL OR s.artist_name ~* $15)
@@ -144,7 +146,11 @@ cand AS (
           near AS MATERIALIZED (
               -- What `<%` finds without tags.
               SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
-              FROM public.mb_search_edition w JOIN public.mb_search_track s ON s.mbid = w.recording_mbid
+              FROM public.mb_search_edition w
+               -- Start with the title index. The recording view has no index on popularity.
+               CROSS JOIN LATERAL (
+                   SELECT s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+                   FROM public.mb_search_track s WHERE s.mbid = w.recording_mbid OFFSET 0) s
               WHERE $11::text IS NULL AND (SELECT count(*) FROM starts) < $2 AND position(' ' in $1) > 0 AND $1 <% w.title
                 -- Every word searched is in the edition's title or artist: an edition is told apart by
                 -- its words, so one it shares ("session") never stands in for one it lacks ("peel").
@@ -168,16 +174,17 @@ cand AS (
                     UNION ALL
                     SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
                     FROM public.mb_search_edition p JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
-                    -- `LIKE '%'` would keep the planner off the title index for a tag, so it is left out without free text.
                     WHERE $11::text IS NULL AND ($1 <> '' OR (SELECT count(*) FROM top) NOT BETWEEN 1 AND 1000)
-                      AND ($3 = '' OR lower(p.title) LIKE $3 || '%') AND ($14::text IS NULL OR p.title ~* ('^' || $14))
+                      -- With no free text, only a track tag supplies an edition title to look up.
+                      AND (($3 <> '' AND lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14)))
+                           OR ($3 = '' AND p.title ILIKE $7))
                       AND (s.pop >= coalesce((SELECT prefixed FROM bar), 0)
                            OR (s.pop >= coalesce((SELECT exact FROM bar), 0)
                                AND lower(p.title) LIKE $3 AND ($14::text IS NULL OR p.title ~* ('^' || $14 || '$'))))
                     UNION ALL
                     SELECT w.release_mbid, w.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM top s
                     CROSS JOIN LATERAL (SELECT w.release_mbid, w.title FROM public.mb_search_edition w
-                                        WHERE w.recording_mbid = s.mbid OFFSET 0) w
+                                        WHERE w.recording_mbid = s.mbid AND w.title ILIKE $7 OFFSET 0) w
                     WHERE $1 = '' AND (SELECT count(*) FROM top) <= 1000
                     UNION ALL
                     -- With tags, every match: a title that starts with the search is one that holds it.
@@ -187,7 +194,11 @@ cand AS (
                            AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array($3, ' ')) q(word)
                                            WHERE lower(w.title || ' ' || coalesce(s.artist_name, '')) NOT LIKE '%' || word || '%'))
                        OR (w.title ILIKE $11 AND ($14::text IS NULL OR w.title ~* $14))) e
-              JOIN public.mb_release r ON r.mbid = e.release_mbid
+              -- Look up each matching edition's release. A plain join can put releases first
+              -- when their statistics are stale and rerun the edition scans for every release.
+              CROSS JOIN LATERAL (
+                  SELECT r.release_group_mbid, r.year
+                  FROM public.mb_release r WHERE r.mbid = e.release_mbid OFFSET 0) r
               WHERE ($4::text[] IS NULL OR e.mbid = ANY($4::text[]::uuid[]))
                 -- `search_text` holds the artist's name too, and has the index.
                 AND ($5::text IS NULL OR (e.search_text ILIKE $5 AND e.artist_name ILIKE $5))

@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { installAccountLibrary } from './fixtures/account-library-mock.js';
 import { albums, artists } from './fixtures/catalogue-mocks.js';
-import { installRequestMocks, myRequests } from './fixtures/request-mocks.js';
+import { installRequestMocks, myRequests, releaseDetail } from './fixtures/request-mocks.js';
 
 const context = 'whats-new-fixture';
 const [artist] = artists;
@@ -14,8 +14,8 @@ const ready = (page: Page) => panel(page).getByRole('region', { name: 'Requests 
 const feed = (page: Page) => panel(page).getByRole('region', { name: 'New from artists you follow' });
 
 /** A member who follows one artist with one release they have not seen, and has one request ready to play. */
-async function installMember(page: Page) {
-	await installRequestMocks(page, { requests: myRequests });
+async function installMember(page: Page, requests: object[] = myRequests) {
+	await installRequestMocks(page, { requests });
 	await installAccountLibrary(page, [{ kind: 'artist', id: artist.mbid, title: artist.name, subtitle: 'Artist', artPath: null, savedAt: 1 }]);
 	await page.route('**/v1/new-releases?*', (route) => {
 		const { image: _, ...row } = release;
@@ -27,6 +27,41 @@ async function installMember(page: Page) {
 		localStorage.setItem(`nntune.library.whats-new-releases.v1.${context}`, '[]');
 	}, context);
 }
+
+test('an album that does not play in full keeps its way in and stays out of ready requests', async ({ page }) => {
+	const albums = [
+		{ title: 'Waiting edition', progress: 'queued', playable: true, chip: 'Queued' },
+		{ title: 'Eleven of twelve', progress: 'incomplete', playable: true, chip: 'Some songs missing' },
+		{ title: 'Silent edition', progress: 'incomplete', playable: false, chip: 'Not available yet' }
+	];
+	const full = { ...myRequests[0], id: 'full', title: 'Full edition', status: 'fulfilled', resolved_at: 1, progress: 'ready' };
+	await installMember(page, [...myRequests, full, ...albums.map(({ chip: _, ...album }, n) => ({
+		...myRequests[0], ...album, id: `held${n}`, status: 'fulfilled', resolved_at: 1
+	}))]);
+	await page.goto('/requests');
+	for (const { title, playable, chip } of albums) {
+		const row = page.getByRole('row').filter({ hasText: title });
+		await expect(row.locator('.chip')).toHaveText(chip);
+		const link = row.getByRole('link', { name: title });
+		if (playable) await expect(link).toHaveAttribute('href', `/album/${myRequests[0]!.mbid}`);
+		else await expect(link).toHaveCount(0);
+	}
+	await expect(page.getByRole('link', { name: full.title })).toHaveAttribute('href', `/album/${full.mbid}`);
+	await bell(page).click();
+	await expect(ready(page).getByRole('listitem')).toContainText([readyTitle, full.title]);
+	for (const { title } of albums) await expect(ready(page)).not.toContainText(title);
+});
+
+test('an album found on Requests that already plays opens by its ID', async ({ page }) => {
+	await installMember(page);
+	await page.route('**/v1/track-requests/release', (route) => route.fulfill({ json: { ...releaseDetail, release: { ...releaseDetail.release, available: true } } }));
+	await page.goto('/requests');
+	await page.getByRole('searchbox', { name: 'Search releases by title or artist' }).fill('harbor');
+	await page.getByRole('button', { name: 'Search', exact: true }).click();
+	const { title, mbid } = releaseDetail.release;
+	await page.getByRole('button', { name: title }).click();
+	await expect(page.getByRole('link', { name: `Play ${title} from your library` })).toHaveAttribute('href', `/album/${mbid}`);
+});
 
 /** Holds every response on `path` until `release()`. `live` has the requests the page is still waiting for. */
 async function hold(page: Page, path: string) {
@@ -122,6 +157,38 @@ test('unfollowing the last artist clears their unread releases', async ({ page }
 	await expect(bell(page)).toHaveAccessibleName('What’s new');
 	await page.getByRole('button', { name: 'Follow', exact: true }).click();
 	await expect(bell(page)).toHaveAccessibleName('What’s new, 1 unread');
+});
+
+test('a failed first history read keeps later releases and fulfilled requests new', async ({ page }) => {
+	await installMember(page);
+	await page.clock.setFixedTime(new Date('2026-12-06T12:00Z'));
+	const releases = await hold(page, '/v1/new-releases');
+	await page.goto(`/artist/${artist.mbid}`);
+	await expect.poll(() => releases.live.size).toBe(1);
+	const restore = await page.evaluateHandle((context) => {
+		localStorage.removeItem(`nntune.library.whats-new-releases.v1.${context}`);
+		const get = Storage.prototype.getItem;
+		Storage.prototype.getItem = function (key) {
+			if (key.startsWith('nntune.library.whats-new-')) throw new DOMException('Denied', 'SecurityError');
+			return get.call(this, key);
+		};
+		return () => { Storage.prototype.getItem = get; };
+	}, context);
+	releases.release();
+	await expect(page.getByRole('dialog', { includeHidden: true }).filter({ hasText: release.title })).toHaveCount(1);
+	await expect(bell(page)).toHaveAccessibleName('What’s new');
+
+	await restore.evaluate((restore) => restore());
+	await page.clock.setFixedTime(new Date('2026-12-08T12:00Z'));
+	const items = albums.slice(0, 2).map((album) => ({ ...album, available: true, release_date: '2026-12-07' }));
+	await page.route('**/v1/new-releases?*', (route) => route.fulfill({ json: { items, next_cursor: null } }));
+	await page.getByRole('button', { name: 'Following', exact: true }).click();
+	await page.getByRole('button', { name: 'Follow', exact: true }).click();
+	await expect.soft(bell(page)).toHaveAccessibleName('What’s new, 1 unread');
+	await bell(page).click();
+	const marked = panel(page).getByRole('listitem').filter({ hasText: 'New' });
+	await expect(marked).toHaveCount(2);
+	await expect(marked).toContainText([albums[1]!.title, readyTitle]);
 });
 
 test('releases that arrive after the last artist is unfollowed stay out of the bell', async ({ page }) => {

@@ -2,7 +2,7 @@ use nntune_popular_feed::plan::{Candidate, History, Skip};
 use nntune_popular_feed::{is_isrc, is_mbid, FeedError};
 use tokio_postgres::types::Type;
 
-use crate::postgres::PgQuery;
+use crate::postgres::{MirrorQuery, PgQuery};
 
 #[cfg(all(test, feature = "postgres-tests"))]
 #[path = "popular_feed_history_postgres_tests.rs"]
@@ -10,6 +10,8 @@ mod postgres_tests;
 
 const ISRC_SQL: &str = "SELECT DISTINCT recording_mbid::text FROM mb_recording_isrc \
      WHERE isrc = $1 ORDER BY 1 LIMIT 2";
+const COMPACT_ISRC_SQL: &str = "SELECT DISTINCT recording_mbid::text
+     FROM mb_pruned.mb_isrc_recordings(ARRAY[$1::text]) ORDER BY 1 LIMIT 2";
 
 const CHECK_SQL: &str = "SELECT \
      EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND EXISTS \
@@ -43,7 +45,7 @@ impl<A: PgQuery, M: PgQuery> PgHistory<A, M> {
             return Ok(None);
         };
         let rows = (self.mirror)
-            .query_typed(ISRC_SQL, &[(&isrc, Type::TEXT)])
+            .query_mirror(ISRC_SQL, COMPACT_ISRC_SQL, &[(&isrc, Type::TEXT)])
             .await
             .map_err(|_| FeedError::Store)?;
         match rows.as_slice() {
