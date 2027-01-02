@@ -33,6 +33,7 @@ BUILD = "worker-build --release -- --locked"
 
 DeployStep = TypedDict("DeployStep", {
     "name": str, "env": dict[str, str], "if": str, "run": str, "continue-on-error": NotRequired[bool],
+    "uses": NotRequired[str], "with": dict[str, object],
 })
 
 
@@ -755,7 +756,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
     def test_protected_web_deploy_uses_run_specific_snapshot_cache_keys(self):
         import yaml
 
-        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]["steps"]
+        workflow = cast(dict[str, dict[str, ProductionDeploy]],
+                        yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text()))
+        steps = workflow["jobs"]["deploy"]["steps"]
         for action, expected in (
             ("restore", "web-assets-${{ steps.previous.outputs.snapshot }}"),
             ("save", "web-assets-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"),
@@ -767,7 +770,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
     def test_protected_web_canary_keeps_signal_and_command_limits(self):
         import yaml
 
-        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]["steps"]
+        workflow = cast(dict[str, dict[str, ProductionDeploy]],
+                        yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text()))
+        steps = workflow["jobs"]["deploy"]["steps"]
         [upload] = [step["run"] for step in steps if step.get("name") == "Upload the web version and send it live"]
         for command in (
             """trap 'trap "" INT TERM; exit 1' INT TERM""",
@@ -783,7 +788,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
     def test_protected_web_deploy_carries_only_the_previous_immutable_generation(self):
         import yaml
 
-        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]["deploy"]["steps"]
+        workflow = cast(dict[str, dict[str, ProductionDeploy]],
+                        yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text()))
+        steps = workflow["jobs"]["deploy"]["steps"]
         carry = next(step for step in steps if step.get("name", "").startswith("Carry one generation"))
         verify = next(step for step in steps if step.get("name", "").startswith("Require the exact"))
         with tempfile.TemporaryDirectory() as temp:
