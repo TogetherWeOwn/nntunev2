@@ -410,6 +410,22 @@ mod metadata_correction {
         assert_eq!(rows(db, &STATE).await, corrected);
         assert_eq!(rows(db, &["tracks"]).await, corrected_tracks);
         assert_refused_without_writes(db, &["--rollback", &newer, &older], "changed since").await;
+
+        // A receipt with only legacy playlist saves must still check the apply's transaction.
+        let missing_transaction = receipt("stale-missing-transaction");
+        let mut bad: Value = serde_json::from_slice(&std::fs::read(&newer).unwrap()).unwrap();
+        bad.as_object_mut().unwrap().remove("transaction").unwrap();
+        let saved_entries = bad["saved"].as_array_mut().unwrap();
+        saved_entries.retain(|row| row["table"] == "member_library_items");
+        assert!(!saved_entries.is_empty());
+        std::fs::write(&missing_transaction, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert_refused_without_writes(
+            db,
+            &["--rollback", &missing_transaction],
+            "requires a transaction ID",
+        )
+        .await;
+
         assert_eq!(
             script(&["--rollback", &second, &first]).unwrap()["tracks"],
             3

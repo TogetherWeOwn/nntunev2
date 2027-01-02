@@ -156,6 +156,9 @@ class ReceiptTests(unittest.TestCase):
             receipt: dict[str, object] = {"plan": "x", "tracks": [], "transaction": "101", "saved": [entry]}
             path.write_text(json.dumps(receipt))
             self.assertEqual(read_receipt(str(path))["saved"], [entry])
+            path.write_text(json.dumps({"plan": "x", "tracks": [], "saved": [entry]}))
+            with self.assertRaisesRegex(CorrectionError, "requires a transaction ID"):
+                read_receipt(str(path))
             for invalid, message in cases:
                 with self.subTest(invalid=invalid):
                     path.write_text(json.dumps({**receipt, "saved": [invalid]}))

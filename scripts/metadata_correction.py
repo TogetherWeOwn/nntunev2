@@ -383,6 +383,8 @@ def validate_saved(entry: object, index: int, legacy: bool) -> None:
             if set(row) != {"table", "key", "old", "new"} or not isinstance(row["key"], str):
                 raise CorrectionError(f"{label} has an invalid library entry")
         else:
+            if legacy:
+                raise CorrectionError(f"{label} requires a transaction ID")
             if set(row) != {"table", "user_id", "item_id", "old", "new", "version", "prior_version"}:
                 raise CorrectionError(f"{label} has unexpected or missing fields")
             user, item = row["user_id"], row["item_id"]
