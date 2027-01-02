@@ -133,6 +133,8 @@ UNPLANNED = (
      private_playlists.rs:140940dc private_playlists.rs:51e5bcf8 private_playlists.rs:8c5d6851
      private_playlists.rs:7f538b1d
      """),
+    ('relation "public.libraries" does not exist', "The Library cutover must create and grant the normalized tables before the Worker uses this query.",
+     "catalogue.rs:e53889b6"),
     ('relation "mb_release_redirect" does not exist', "No migration creates it yet. The API asks before it reads it.",
      "catalogue.rs:03055885 catalogue.rs:676ede0e"),
     ('relation "mb_release_group_redirect" does not exist',
