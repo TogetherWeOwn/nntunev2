@@ -293,6 +293,18 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     let store = store();
     let rows = read_all(&store).await;
     let row_performers = performers(&store).await;
+    let mut inferred = Vec::new();
+    for recording in RECORDINGS {
+        inferred.push(store.mirror_credit(recording).await.unwrap());
+    }
+    let performer = crate::catalogue_credit::Credit::single(
+        Some("a0000000-0000-0000-0000-000000000001"),
+        Some("Performer"),
+    );
+    assert_eq!(inferred[0], Some(performer.clone()));
+    assert_eq!(inferred[1], None); // Two distinct artists.
+    assert_eq!(inferred[4], Some(performer.clone())); // Also on a Various Artists release.
+    assert_eq!(inferred[5], None); // Various Artists alone.
     assert_choice(&store).await;
     assert_eq!(counted(&store).await, "More");
     assert!(rows.iter().any(|(_, value)| value.contains("Red Bar")));
@@ -312,6 +324,9 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         )
         .await
         .unwrap();
+    for (recording, expected) in RECORDINGS.into_iter().zip(&inferred) {
+        assert_eq!(&store.mirror_credit(recording).await.unwrap(), expected);
+    }
     let packed = read_all(&store).await;
     let packed_performers = performers(&store).await;
     assert_choice(&store).await;
@@ -347,6 +362,9 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     owner
         .batch_execute(
             "INSERT INTO mb_pruned.delta_release (mbid, artist_mbid, title, year, deleted)
+             VALUES ('80000000-0000-0000-0000-000000000004',
+                     'a0000000-0000-0000-0000-000000000001', 'Live 100%_Été', 2010, false);
+             INSERT INTO mb_pruned.delta_release (mbid, artist_mbid, title, year, deleted)
              SELECT r.mbid, 'a1000000-0000-0000-0000-000000000004', r.title, r.year, false
              FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid
              JOIN mb_release r ON r.mbid = t.release_mbid
@@ -356,11 +374,46 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         .await
         .unwrap();
     assert_eq!(counted(&store).await, "Fewer");
+    // The live release now agrees with the album and changes its own song's artist.
+    for recording in [RECORDINGS[1], RECORDINGS[2]] {
+        assert_eq!(
+            store.mirror_credit(recording).await.unwrap(),
+            Some(performer.clone())
+        );
+    }
     owner
         .batch_execute("DELETE FROM mb_pruned.delta_release")
         .await
         .unwrap();
     assert_eq!(counted(&store).await, "More");
+
+    for i in [1, 2] {
+        assert_eq!(
+            store.mirror_credit(RECORDINGS[i]).await.unwrap(),
+            inferred[i]
+        );
+    }
+
+    // A compilation alone is insufficient, but a separate single still counts.
+    owner
+        .batch_execute(
+            "INSERT INTO mb_release_group_info (release_group_mbid, secondary_types)
+             VALUES ('90000000-0000-0000-0000-000000000001', 1)",
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.mirror_credit(RECORDINGS[0]).await.unwrap(), None);
+    assert_eq!(
+        store.mirror_credit(RECORDINGS[4]).await.unwrap(),
+        Some(performer)
+    );
+    owner
+        .batch_execute(
+            "DELETE FROM mb_release_group_info
+             WHERE release_group_mbid = '90000000-0000-0000-0000-000000000001'",
+        )
+        .await
+        .unwrap();
 
     // A real permission error must survive while the marker is present, even
     // when the ordinary statement would succeed.
