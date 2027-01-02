@@ -4,7 +4,7 @@ import {
 	type PlaylistEntry, type Place, type ImportRow, EditionRejected, pendingPlaylistClient, type PlaylistClient, type NewSong, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import {
-	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
+	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX, magicLinkStartedFrom,
 	observeAccountSession, PAGE, PENDING_PREFIX, readPendingSignOut, SESSION_BINDING_HEADER, signingIn, signInSettled,
 	subscribeAuthFenceInvalidation, validSessionBinding, writePendingSignOut, type AccountSession
 } from '../auth-fence.js';
@@ -186,7 +186,11 @@ function cachedSessionBinding(gen: string | null): string | null {
 function captureSessionBinding(expectedGen = generation()): Promise<string | null> {
 	if (!expectedGen || typeof window === 'undefined') return Promise.resolve(null);
 	const cached = cachedSessionBinding(expectedGen);
-	if (cached) return Promise.resolve(cached);
+	if (cached) {
+		// Another tab can replace the shared owner before we hear its auth event.
+		sessionBinding = { gen: expectedGen, binding: cached };
+		return Promise.resolve(cached);
+	}
 	if (sessionBindingRead?.gen === expectedGen) return sessionBindingRead.promise;
 	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
 	const run = async (): Promise<string | null> => {
@@ -363,6 +367,9 @@ function createMemberPlaylists() {
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
 	let pendingWrites = 0;
+	let writeOwner: AccountSession | undefined;
+	let writeLifetime = new AbortController();
+	let checking = $state.raw<Promise<void> | undefined>(undefined);
 	let activeWrites: PendingWriteEntry[] = [];
 	let writeFailureEpoch = 0;
 	let writeRejections = 0;
@@ -469,6 +476,9 @@ function createMemberPlaylists() {
 		}
 		activeWrites = [];
 		epoch++;
+		writeLifetime.abort();
+		writeLifetime = new AbortController();
+		writeOwner = undefined;
 		sessionBinding = null;
 		sessionBindingRead = undefined;
 		playlists = [];
@@ -505,7 +515,50 @@ function createMemberPlaylists() {
 		clearToasts();
 		if (restart) queueMicrotask(() => void load());
 	}
-	const account = observeAccountSession(forget);
+	const account = observeAccountSession((previous) => {
+		if (checking) return;
+		if (!previous || !activeWrites.some((entry) => !entry.started) || signOutHold?.holding ||
+			!magicLinkStartedFrom(previous.generation)) {
+			forget();
+			return;
+		}
+
+		// A tab rotates the fence even when a sign-in link fails. Set aside these
+		// edits until the cookie can be checked against their original session.
+		const original = cachedSessionBinding(previous.generation);
+		const at = epoch, timeout = AbortSignal.timeout(SESSION_PROBE_MS);
+		const isLatest = (): boolean => checking === probe;
+		const probe = Promise.resolve().then(async () => {
+			await signInSettled(timeout).catch(() => {});
+			if (timeout.aborted) return;
+			const owner = await account.capture();
+			if (!owner) return;
+			const result = await probeSessionBinding(PUBLIC_API_BASE_URL.replace(/\/+$/, ''), SESSION_PROBE_MS,
+				AbortSignal.any([timeout, owner.signal]));
+			return owner.run(() => ({ owner, ...result }));
+		}).then((result) => {
+			if (at !== epoch) return;
+			if (result?.owner.isCurrent()) {
+				const { owner, binding, status } = result;
+				if (binding && binding === original) {
+					sessionBinding = { gen: owner.generation, binding };
+					writeOwner = owner;
+					return;
+				}
+				if (status === 401 || (original && binding)) {
+					forget();
+					return;
+				}
+			}
+			forget();
+			pushToast('Some playlist changes may not have been saved.');
+		}).finally(() => {
+			// A probe can retire the account itself and still own the gate.
+			if (!isLatest()) return;
+			checking = undefined;
+		});
+		checking = probe;
+	});
 	// A failed capture has no observed session to retire on the next sign-in.
 	if (typeof window !== 'undefined') subscribeAuthFenceInvalidation(() => {
 		readOnly = true;
@@ -529,20 +582,26 @@ function createMemberPlaylists() {
 	}
 
 	/** An edit gives the epoch it was asked for in, and goes out only for the sign-in of that moment. */
-	async function client(at?: number, entry?: PendingWriteEntry, fence?: Parameters<typeof account.capture>[0]) {
+	async function captureClientOwner(at?: number, fence?: Parameters<typeof account.capture>[0]) {
 		account.prepare();
+		if (checking) await checking;
 		const asked = at === undefined ? undefined : heldAccountSession()?.generation ?? generation();
 		at ??= epoch;
-		const owner = await account.capture(fence);
+		let owner = await account.capture(fence);
+		if (checking) {
+			await checking;
+			owner = writeOwner;
+		}
 		// Until this store has read something, nothing else tells it of another sign-in.
-		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
-		if (!owner || at !== epoch) throw new NotSent('No account session');
+		if (asked && at === epoch && asked !== (owner?.generation ?? generation()) && !(owner && owner === writeOwner)) forget();
+		if (!owner?.isCurrent() || at !== epoch) throw new NotSent('No account session');
 		recall();
-		return pendingPlaylistClient({
-			baseUrl: PUBLIC_API_BASE_URL,
-			session: { owner },
-			...(entry && { fetchFn: makeWireFetch(at, owner.signal, entry) })
-		});
+		return owner;
+	}
+
+	async function client(at?: number, fence?: Parameters<typeof account.capture>[0]) {
+		const owner = await captureClientOwner(at, fence);
+		return pendingPlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	}
 
 	/** Keeps what is sent until it is saved. A newer save of the same thing takes its place, whichever of them ends first. */
@@ -807,10 +866,10 @@ function createMemberPlaylists() {
 	async function settledClient(at: number) {
 		for (let turn = 0; turn < 3; turn++) {
 			await signInSettled();
+			account.prepare();
+			if (checking) await checking;
 			if (at !== epoch) throw new DOMException('Account session ended', 'AbortError');
 			const before = generation();
-			account.prepare();
-			if (at !== epoch) throw new DOMException('Account session ended', 'AbortError');
 			const owner = await account.capture({ readOnly });
 			if (at !== epoch) throw new DOMException('Account session ended', 'AbortError');
 			if (owner) {
@@ -965,16 +1024,50 @@ function createMemberPlaylists() {
 
 	/** Like `write`, for what the browser keeps until the server has it. Leaving the page does not lose that. */
 	function queue<T>(send: (api: PlaylistClient) => Promise<T>, id?: string, lane = id): Promise<T> {
+		const at = epoch;
+		account.prepare();
+		if (at !== epoch || checking) return Promise.reject(new NotSent('No account session'));
 		void registerSignOutWorker();
 		const gen = generation();
-		if (gen && storageOwner()[0] !== gen) void captureSessionBinding(gen);
-		const at = epoch, entry: PendingWriteEntry = { at, id, lane, send, started: false };
+		if (gen && (storageOwner()[0] !== gen || cachedSessionBinding(gen))) void captureSessionBinding(gen);
+		const entry: PendingWriteEntry = { at, id, lane, send, started: false };
 		activeWrites.push(entry);
 		pendingWrites += 1;
-		const api = client(at, entry), others = edits, earlier = id && lanes.get(id);
-		const run = Promise.allSettled([api, lane && lanes.get(lane)]).then(async () => {
+		const before = writeOwner;
+		const captured = captureClientOwner(at), others = edits, earlier = id && lanes.get(id);
+		const run = Promise.allSettled([captured, lane && lanes.get(lane)]).then(async () => {
+			account.prepare();
+			if (checking) await checking;
 			if (at !== epoch) throw new NotSent('No account session');
-			return send(await api);
+			const original = await captured.catch((cause) => {
+				if (writeOwner === before || !writeOwner?.isCurrent()) throw cause;
+			});
+			const currentOwner = original?.isCurrent() ? original : writeOwner;
+			if (!currentOwner?.isCurrent()) throw new NotSent('No account session');
+			const { signal } = writeLifetime;
+			// A dispatched request keeps its response through a failed link.
+			// Retiring the playlist epoch still aborts it on a real switch.
+			const liveOwner = () => currentOwner.isCurrent() ? currentOwner : writeOwner;
+			const owner: AccountSession = {
+				get generation() { return liveOwner()?.generation ?? currentOwner.generation; },
+				signal,
+				isCurrent: () => !signal.aborted && !!liveOwner()?.isCurrent(),
+				run: async (work) => signal.aborted ? undefined : liveOwner()?.run(work)
+			};
+			const binding = cachedSessionBinding(currentOwner.generation) ?? undefined;
+			const wire = makeWireFetch(at, signal, entry, binding);
+			return send(pendingPlaylistClient({
+				baseUrl: PUBLIC_API_BASE_URL,
+				session: { owner },
+				fetchFn: async (input, init) => {
+					try {
+						return await wire(input, init);
+					} finally {
+						account.prepare();
+						if (checking) await checking;
+					}
+				}
+			}));
 		});
 		const done = run.then(
 			() => {
@@ -1042,6 +1135,7 @@ function createMemberPlaylists() {
 
 	/** True for an edit to a row this library does not have: the account before had it, or another device deleted it. */
 	function gone(id: string, message: string) {
+		if (checking) return true;
 		if ([...playlists, ...folders].some((row) => row.id === id)) return false;
 		if (phase.kind === 'loaded') {
 			dropTracks(id);
@@ -1146,12 +1240,12 @@ function createMemberPlaylists() {
 
 	return {
 		get state(): PlaylistLibraryState {
-			return phase.kind === 'loaded' ? { kind: 'loaded', playlists: rows, folders } : phase;
+			return checking ? { kind: 'loading' } : phase.kind === 'loaded' ? { kind: 'loaded', playlists: rows, folders } : phase;
 		},
-		get playlists() { return rows; },
-		get folders() { return folders; },
+		get playlists() { return checking ? [] : rows; },
+		get folders() { return checking ? [] : folders; },
 		get status() { return phase.kind === 'loaded' ? 'ready' : phase.kind === 'failed' ? 'error' : phase.kind; },
-		get: (id: string) => rows.find((row) => row.id === id),
+		get: (id: string) => checking ? undefined : rows.find((row) => row.id === id),
 		isListed: (id: string) => !unlisted.has(id),
 		isUnsettled: (slot: string) => unsettled.has(slot),
 		/** Reads the list again if this slot is still in doubt. Until there is a first list, `load` does that. */
@@ -1166,12 +1260,12 @@ function createMemberPlaylists() {
 		answered: () => pendingWrites > 0 && edits ? (async () => { for (let last; last !== edits;) await (last = edits); })() : undefined,
 		writeFailures: () => writeFailureEpoch,
 		writeRejections: () => writeRejections,
-		entriesOf: (id: string): readonly PlaylistEntry[] | undefined => entries.get(id),
-		tracksOf: (id: string): readonly string[] | undefined => { const list = entries.get(id); return list && recordings(list); },
-		holds: (id: string, mbid: RecordingId) => entries.get(id)?.some((entry) => entry.track_mbid === mbid) ?? false,
+		entriesOf: (id: string): readonly PlaylistEntry[] | undefined => checking ? [] : entries.get(id),
+		tracksOf: (id: string): readonly string[] | undefined => { const list = checking ? undefined : entries.get(id); return list && recordings(list); },
+		holds: (id: string, mbid: RecordingId) => !checking && (entries.get(id)?.some((entry) => entry.track_mbid === mbid) ?? false),
 
 		async read(id: string, signal?: AbortSignal): Promise<PlaylistRead | null> {
-			const api = await client(undefined, undefined, PLAYLIST_READ_FENCE), at = epoch;
+			const api = await client(undefined, PLAYLIST_READ_FENCE), at = epoch;
 			void captureSessionBinding();
 			const playlist = await ask(api, id, signal);
 			if (at !== epoch) throw new Error('No account session');
@@ -1238,7 +1332,7 @@ function createMemberPlaylists() {
 		},
 
 		/** What Edit details sent and the server did not save. */
-		unsavedDetails: (id: string): PlaylistDetails => Object.fromEntries(drafts.filter((one) => one.id === id && one.failed).map(({ key, value }) => [key, value])),
+		unsavedDetails: (id: string): PlaylistDetails => checking ? {} : Object.fromEntries(drafts.filter((one) => one.id === id && one.failed).map(({ key, value }) => [key, value])),
 		/** Drops only what the dialog opened with: another save can have failed behind it. */
 		discardDetails: (id: string, restored: PlaylistDetails) => void (drafts = drafts.filter((one) =>
 			one.id !== id || !one.failed || !(one.key in restored) || one.value !== restored[one.key as keyof PlaylistDetails])),

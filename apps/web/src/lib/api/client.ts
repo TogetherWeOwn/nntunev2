@@ -1434,7 +1434,8 @@ export class ApiClient {
 				credentials: 'include'
 			});
 			const intent = route === REVOKE_ALL ? { stale: staleSession(), revocation: { generation: expected } }
-				: route === LOGOUT ? { stale: staleSession() } : undefined;
+				: route === LOGOUT ? { stale: staleSession() }
+				: route === '/v1/auth/magic/finish' ? { magicLink: true } : undefined;
 			const pending = init.method === 'POST' && COOKIE_MUTATIONS.has(route)
 				? runAuthMutation(signal, dispatch, intent) : dispatch();
 			const response = await Promise.race([aborted, pending]);
