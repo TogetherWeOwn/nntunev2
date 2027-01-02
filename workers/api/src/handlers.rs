@@ -17908,6 +17908,19 @@ pub(crate) mod tests {
             checkout(&h, "free", Some(cookie.clone()), Some(ORIGIN)).status,
             400
         );
+        // A hidden owner plan has no selectable Stripe price, even with checkout active.
+        h.store.plans.borrow_mut().push(PlanRow {
+            id: "tester".into(),
+            price_cents: 500,
+            stream_hours_month: 100,
+            max_concurrent_streams: 1,
+            hidden: true,
+            enabled: true,
+        });
+        assert_eq!(
+            checkout(&h, "tester", Some(cookie.clone()), Some(ORIGIN)).status,
+            400
+        );
         assert!(h.stripe.customers_created.borrow().is_empty());
 
         let first = buy(&h);

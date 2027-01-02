@@ -150,12 +150,13 @@ async function post(page, path, body) {
 // Calls the API the way the app does: the bound routes carry the session binding header, the rest do not.
 async function api(page, method, path, body) {
   return page.evaluate(async ([method, path, body]) => {
-    const headers = { 'content-type': 'application/json' };
+    const headers = { 'content-type': 'application/json', 'x-nntune-page': '1' };
     let bindingStatus = null;
-    if (path.startsWith('/v1/admin/') || path.startsWith('/v1/me/') || path === '/v1/plays') {
-      const bound = await fetch('/v1/me/likes/session', { credentials: 'include' });
+    if (path.startsWith('/v1/admin/') || path.startsWith('/v1/me/') || path === '/v1/plays' || path === '/v1/billing/checkout') {
+      const bound = await fetch('/v1/me/likes/session', { credentials: 'include', cache: 'no-store', redirect: 'error', headers });
       bindingStatus = bound.status;
       const binding = (await bound.json().catch(() => ({})))?.session_binding;
+      if (method !== 'GET' && (!bound.ok || !binding)) throw new Error(`Missing session binding for ${path} (HTTP ${bound.status})`);
       if (typeof binding === 'string') headers['x-nntune-session-binding'] = binding;
     }
     const response = await fetch(path, { method, headers, credentials: 'include', ...(body && { body: JSON.stringify(body) }) });
@@ -418,18 +419,20 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
   const selfAssign = await api(tester, 'PUT', '/v1/admin/members/plan', { email: testerEmail, planId: PLAN, endsAt: null });
   check('member-self-assignment-refused', selfAssign.status === 404);
   const checkout = await api(tester, 'POST', '/v1/billing/checkout', { planId: PLAN });
-  check('member-checkout-of-hidden-plan-refused', checkout.status >= 400 && checkout.status !== 500);
+  // The preview has paid billing disabled, so the checkout route is unavailable.
+  check('member-checkout-of-hidden-plan-refused', checkout.status === 404);
   console.log(`self-service refusals: assign ${selfAssign.status}, checkout ${checkout.status} ${checkout.json?.code ?? checkout.json?.error ?? ''}`);
   await open(tester, origin, '/pricing');
   check('pricing-hides-tester-plan', !(await tester.getByText(PLAN, { exact: true }).count()));
   await shot('tester-pricing-without-hidden-plan', tester);
 
-  // A second member in their own browser.
+  // Smoke uses three magic finishes, devices six and the owner one, all within the
+  // ten-per-IP window. Both members enroll passkeys through the normal invite flow.
   const secondEmail = mailbox('member');
-  await mint(probe, secondEmail);
+  const secondLink = await issueInvite(owner, origin, secondEmail);
   const second = await fresh();
   watch(second, 'second');
-  await signIn(second, origin, secondEmail);
+  await signUp(second, secondLink, secondEmail);
   shown('second', 'before plan', await access(second));
 
   // The owner assigns the tester plan to both without checkout.
@@ -492,7 +495,11 @@ async function journey({ page: probe, origin, shot, check, fresh }) {
 
   // The tester signs out and back in through the app: sign-in works, everything else is refused.
   check('ended-tester-signed-out', await signOut(tester, origin).then(() => true, () => false));
-  await timed('ended-tester-sign-in', () => signIn(tester, origin, testerEmail));
+  await timed('ended-tester-sign-in', async () => {
+    await tester.locator('#login-email').fill(testerEmail);
+    await tester.getByRole('button', { name: 'Sign in with passkey', exact: true }).click();
+    await tester.waitForURL(/\/(library|account\/billing|pricing)/, { timeout: 30_000 });
+  });
   check('ended-tester-can-sign-in', Boolean(await session(tester)));
   const ended = await access(tester);
   shown('tester', 'after term ended', ended);
