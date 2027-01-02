@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
@@ -11,20 +12,23 @@ import { Server } from './server.mjs';
 
 const { values: args } = parseArgs({ options: {
 	candidate: { type: 'boolean', default: false },
+	'check-speed': { type: 'boolean', default: false },
 	cache: { type: 'string', default: join(tmpdir(), 'nntune-experiment-2') },
 	seeks: { type: 'string', default: '40' },
 	'first-byte-ms': { type: 'string', default: '120' },
 	mbps: { type: 'string', default: '20' },
 	'admit-ms': { type: 'string', default: '10' },
 	'lead-ms': { type: 'string' },
+	'listen-ms': { type: 'string', default: '10000' },
 	out: { type: 'string' }
 } });
 
 const FIRST_BYTE_MS = Number(args['first-byte-ms']);
 const BYTES_PER_MS = Number(args.mbps) * 125;
 const EXTRA_STORAGE_READ_MS = 50;
+const ARRIVES_EVERY_MS = 10;
 const ADMIT_MS = Number(args['admit-ms']);
-const LISTEN_MS = 10_000;
+const LISTEN_MS = Number(args['listen-ms']);
 const HOPS = 10;
 const HOP_LISTEN_MS = 1_000;
 const DRAG_MS = 1_000;
@@ -56,11 +60,11 @@ async function loadPlayer(candidate) {
 }
 
 function connect(host, server, log) {
-	return (n, signal, asked) => new Promise((done, refuse) => {
+	return (n, signal, receive, asked) => new Promise((done, refuse) => {
 		const read = asked && 'atMs' in asked && args['lead-ms'] ? { ...asked, leadMs: Number(args['lead-ms']) } : asked;
 		const entry = { n, sent: host.now, bytes: 0, stored: 0, kind: 'cancelled' };
 		log.push(entry);
-		let [size, firstAt] = [0, Infinity];
+		let [size, firstAt, body] = [0, Infinity, null];
 		let timer = host.after(FIRST_BYTE_MS / 2, () => {
 			const answer = !read ? server.piece(n, host.now)
 				: 'atMs' in read ? server.sliceAt(n, read.atMs, read.leadMs, host.now) : server.sliceFrom(n, read.from, read.length, host.now);
@@ -69,11 +73,23 @@ function connect(host, server, log) {
 			size = answer.sealed?.length ?? 0;
 			const wait = FIRST_BYTE_MS / 2 + EXTRA_STORAGE_READ_MS * ((answer.reads ?? 1) - 1);
 			firstAt = entry.firstAt = host.now + wait;
-			timer = host.after(wait + size / BYTES_PER_MS, () => {
-				entry.bytes = size;
+			const lastAt = firstAt + size / BYTES_PER_MS;
+			const received = answer.sealed && receive(new Response(new ReadableStream({ start: (stream) => void (body = stream) })));
+			received?.catch(() => {});
+			let sent = 0;
+			const arrive = async () => {
+				const until = host.now >= lastAt ? size : Math.floor((host.now - firstAt) * BYTES_PER_MS);
+				if (until > sent) body.enqueue(Uint8Array.from(answer.sealed.subarray(sent, until)));
+				entry.bytes = sent = until;
+				if (host.now < lastAt) {
+					timer = host.after(Math.min(ARRIVES_EVERY_MS, lastAt - host.now), arrive);
+					return;
+				}
 				entry.done = host.now;
-				done(answer.sealed ? { kind: 'piece', bytes: Uint8Array.from(answer.sealed).buffer, next: answer.next } : answer);
-			});
+				body?.close();
+				done(answer.sealed ? { kind: 'piece', bytes: await received, next: answer.next } : answer);
+			};
+			timer = host.after(wait, arrive);
 		});
 		signal.addEventListener('abort', () => {
 			if (entry.done !== undefined) return;
@@ -85,6 +101,7 @@ function connect(host, server, log) {
 			}
 			entry.bytes = Math.min(size, Math.max(0, Math.floor((host.now - firstAt) * BYTES_PER_MS)));
 			entry.done = host.now;
+			body?.error(signal.reason);
 			refuse(signal.reason);
 		});
 	});
@@ -145,18 +162,21 @@ const host = new Host(join(web, 'static/player-engine'));
 const { loadEngine, createProtectedPlay, EngineAudio } = await loadPlayer(args.candidate);
 let plays = 0;
 
-async function open(engine, track) {
+async function open(engine, track, speed) {
 	const id = `play-${++plays}`;
-	const server = new Server(track, id);
+	const server = new Server(track, id, engine.protocol);
 	const log = [];
 	const errors = [];
 	const { clientPub } = await host.until(engine.begin());
 	const playback = await host.until(engine.open({ trackId: 'track', playId: id, serverPub: server.agree(clientPub),
-		durationMs: track.durationMs, fetchPiece: connect(host, server, log), protocol: 2 }));
+		durationMs: track.durationMs, fetchPiece: connect(host, server, log), protocol: engine.protocol }));
 	playback.addEventListener('error', (event) => errors.push(event.detail));
+	if (speed !== undefined) playback.setRate(speed);
 	await host.until(playback.play());
-	await host.run(1000);
-	log.length = 0;
+	if (speed === undefined) {
+		await host.run(1000);
+		log.length = 0;
+	}
 	return { playback, log, errors, id, close: async () => {
 		playback.close();
 		await host.run(20);
@@ -175,7 +195,7 @@ async function jump(engine, track, targetMs) {
 	const recording = engine.context.record();
 	const started = host.now;
 	await host.until(playback.seek(targetMs));
-	const fetched = [...log];
+	const fetched = log.map(({ bytes, stored }) => ({ bytes, stored }));
 	const seekMs = round(host.now - started, 3);
 	await host.run(LISTEN_MS);
 	engine.context.recording = null;
@@ -221,6 +241,46 @@ async function drag(engine, track, fromMs, toMs) {
 	return { ...result, worstSilentMs: longestSilence([hear(recording, track, toMs)]) };
 }
 
+async function checkSpeed(engine, track, speed) {
+	const recording = engine.context.record();
+	const { playback, log, errors, close } = await open(engine, track, speed);
+	await host.run(track.durationMs / speed + 2000);
+	engine.context.recording = null;
+	const label = `${track.name} at ${speed}x`;
+	assert.equal(log.filter(({ kind }) => kind === 'budget').length, 0, `${label}: clock refusals`);
+	assert.deepEqual(errors, [], `${label}: playback errors`);
+	assert.equal(playback.state, 'ended', `${label}: finished within the expected time`);
+
+	// Count silent stretches between audible blocks, ignoring startup and the tail.
+	let heard = false;
+	let quietBlocks = 0;
+	let longestGap = 0;
+	for (const [i, left] of recording.left.entries()) {
+		const silent = left.every((sample) => sample === 0)
+			&& recording.right[i].every((sample) => sample === 0);
+		if (silent) quietBlocks++;
+		else {
+			if (heard) longestGap = Math.max(longestGap, quietBlocks);
+			heard = true;
+			quietBlocks = 0;
+		}
+	}
+	assert.ok(heard, `${label}: audible output`);
+	assert.ok(longestGap * 128 / track.rate < 0.01, `${label}: silence during playback`);
+	await close();
+	console.log(`${label}: completed without stalls or clock refusals`);
+}
+
+if (args['check-speed']) {
+	for (const spec of TRACKS.filter(({ rate }) => rate === 44_100)) {
+		const track = loadTrack(spec, args.cache);
+		const engine = await host.until(loadEngine({ context: new AudioContext({ sampleRate: track.rate }) }));
+		for (const speed of [1.5, 2]) await checkSpeed(engine, track, speed);
+		engine.dispose();
+	}
+	process.exit(0);
+}
+
 const report = [];
 for (const spec of TRACKS) {
 	const track = loadTrack(spec, args.cache);
@@ -250,7 +310,7 @@ for (const spec of TRACKS) {
 			meanSoundBytes: average(rows, 'soundBytes'),
 			medianSoundMs: round(quantile(rows.map((row) => row.soundMs), 0.5)), worstSoundMs: round(quantile(rows.map((row) => row.soundMs), 1)),
 			medianSeekMs: round(quantile(rows.map((row) => row.seekMs), 0.5)), worstSeekMs: round(quantile(rows.map((row) => row.seekMs), 1)),
-			tenSecondsLater: { meanBytes: average(rows, 'listenBytes'), meanStoredBytes: average(rows, 'listenStored'), meanRequests: average(rows, 'listenRequests') }
+			listening: { listenMs: LISTEN_MS, meanBytes: average(rows, 'listenBytes'), meanStoredBytes: average(rows, 'listenStored'), meanRequests: average(rows, 'listenRequests') }
 		},
 		hops: { jumpsEach: HOPS, meanBytes: average(hops, 'bytes'), meanStoredBytes: average(hops, 'stored'), meanRequests: average(hops, 'requests'),
 			meanRefused: average(hops, 'refused'), worstSilentMs: round(Math.max(...hops.map((row) => row.worstSilentMs))), soundless: sum(hops, 'soundless'), errors: sum(hops, 'errors') },

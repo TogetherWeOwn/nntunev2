@@ -19,6 +19,25 @@ async fn shared_parser_fetches_and_decodes_article_from_synthetic_server() {
     assert_eq!(parsed.files[0].segments.len(), 1);
     let message_id = parsed.files[0].segments[0].message_id.as_str();
 
+    let archive = corpus
+        .iter()
+        .find(|article| article.message_id == "<enc-rar-001@nntune.test>")
+        .expect("RAR fixture article");
+    let pair_xml = nzb_for(&[article, archive], "alt.binaries.nntune.test");
+    let pair = nzb::parse(pair_xml.as_bytes()).expect("parse two-file NZB");
+    let ids: Vec<_> = pair
+        .files
+        .iter()
+        .map(|file| {
+            assert_eq!(file.segments.len(), 1);
+            file.segments[0].message_id.as_str()
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        ["single-yenc-001@nntune.test", "enc-rar-001@nntune.test"]
+    );
+
     let server = TestNntpServer::spawn_for_test().await;
     let config = NntpConfig {
         host: "127.0.0.1".into(),

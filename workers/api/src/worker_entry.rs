@@ -38,7 +38,7 @@ pub(crate) mod billing_deadline_test;
 pub(crate) mod billing_webhook_ack_test;
 
 use crate::native_rest::{playlist_route, PlaylistRoute};
-use crate::postgres::{PgClient, PgConnect, PgQuery};
+use crate::postgres::{MirrorQuery, PgClient, PgConnect, PgQuery};
 use crate::session::SessionRecord;
 use crate::vault::{
     AuditEvent, ValidatedTarget, DIAL_TIMEOUT_MS, MAX_DIAL_ADDRESSES, TOTAL_TIMEOUT_MS,
@@ -48,7 +48,6 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 // TWO Music abandons a live request after 15 s, and the match is its slowest step.
-#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
 const COVER_READ_MS: u64 = 4_000;
 
@@ -56,10 +55,10 @@ mod suggest_cache {
     pub(super) const BUDGET_MS: u64 = 2_000;
     pub(super) const TTL_SECONDS: u32 = 3_600;
 
-    pub(super) fn key(q: &str, wide: bool) -> String {
+    pub(super) fn path(q: &str, wide: bool) -> String {
         let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
-        let wide = if wide { "&wide=1" } else { "" };
-        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}{wide}")
+        let wide = if wide { "-wide" } else { "" };
+        format!("suggest{wide}/{q}")
     }
 }
 
@@ -301,6 +300,7 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .map(|value| value.to_string())
         .filter(|key| !key.is_empty());
     config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
+    config.request_follow_ups = crate::music_source_runtime::source_config_from_env(env).is_ok();
     config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     config.service_account_requests = crate::track_requests::service_limit(
         env_string(env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS").as_deref(),
@@ -426,8 +426,9 @@ pub(crate) fn cors_headers(
         headers.push((
             "access-control-allow-headers",
             format!(
-                "content-type, authorization, if-none-match, {}",
-                handlers::SESSION_BINDING_HEADER
+                "content-type, authorization, if-none-match, {}, {}",
+                handlers::SESSION_BINDING_HEADER,
+                handlers::PAGE_HEADER
             ),
         ));
         headers.push(("access-control-max-age", "86400".to_string()));
@@ -621,7 +622,7 @@ pub(crate) async fn seal_lapsed_leases(
     Ok(())
 }
 
-async fn locked_concurrency_cap(
+pub(crate) async fn locked_concurrency_cap(
     client: &impl PgQuery,
     user_id: &str,
     now: u64,
@@ -684,6 +685,24 @@ async fn locked_concurrency_cap(
     }
 }
 
+/// Which of the member's devices play and how many may, under the account lock that a start also
+/// takes. False when the account is gone or being deleted.
+async fn locked_streams(
+    tx: &crate::postgres::PgTransaction<'_>,
+    user_id: &str,
+) -> Result<(bool, crate::member_devices::Sounding, u32), StoreError> {
+    let now = now_millis() / 1000;
+    let (timeout, locked, sounding, max_streams) = futures_util::future::join4(
+        tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS),
+        lock_playback_account(tx, user_id),
+        crate::member_devices::sounding(tx, user_id, now),
+        locked_concurrency_cap(tx, user_id, now),
+    )
+    .await;
+    timeout.map_err(|_| StoreError)?;
+    Ok((locked?, sounding?, max_streams?))
+}
+
 pub(crate) async fn live_extra_slot_lapse(
     client: &impl PgQuery,
     user_id: &str,
@@ -701,40 +720,65 @@ pub(crate) async fn live_extra_slot_lapse(
     lapse.map(u64_of).transpose()
 }
 
+/// Takes the slot that `choose_lease_slot` gave this play, and ends the leases that it named. The caller holds the account
+/// lock since before it read the slots.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire_browser_lease(
     client: &impl PgQuery,
     user_id: &str,
+    slot: u32,
+    ends: &[u32],
     session_id: &str,
     track_id: &str,
     play_id: &str,
     now: u64,
     expires_at: u64,
-    takeover: bool,
     receipt: &str,
-) -> Result<Option<u64>, StoreError> {
-    let rows = client
-        .query_typed(
-            crate::playback::playback_lease_acquire_with_receipt_statement(),
-            &[
-                (&user_id, Type::TEXT),
-                (&session_id, Type::TEXT),
-                (&track_id, Type::TEXT),
-                (&play_id, Type::TEXT),
-                (&i64_of(expires_at)?, Type::INT8),
-                (&i64_of(now)?, Type::INT8),
-                (&takeover, Type::BOOL),
-                (&i64_of(expires_at)?, Type::INT8),
-                (&receipt, Type::TEXT),
-            ],
+) -> Result<u64, StoreError> {
+    end_leases(client, user_id, ends).await?;
+    let (expires_at, now) = (i64_of(expires_at)?, i64_of(now)?);
+    let number = i32::try_from(slot).map_err(|_| StoreError)?;
+    let lease: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 8] = [
+        (&user_id, Type::TEXT),
+        (&session_id, Type::TEXT),
+        (&track_id, Type::TEXT),
+        (&play_id, Type::TEXT),
+        (&expires_at, Type::INT8),
+        (&now, Type::INT8),
+        (&true, Type::BOOL),
+        (&expires_at, Type::INT8),
+    ];
+    let mut params = lease.to_vec();
+    let statement = if slot == 0 {
+        crate::playback::playback_lease_acquire_with_receipt_statement()
+    } else {
+        params.push((&number, Type::INT4));
+        crate::playback::playback_lease_slot_acquire_with_receipt_statement()
+    };
+    params.push((&receipt, Type::TEXT));
+    let row = client
+        .query_typed_one(statement, &params)
+        .await
+        .map_err(|_| StoreError)?;
+    u64_of(row.try_get("epoch").map_err(|_| StoreError)?)
+}
+
+async fn end_leases(client: &impl PgQuery, user_id: &str, slots: &[u32]) -> Result<(), StoreError> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+    let slots = slots
+        .iter()
+        .map(|slot| i32::try_from(*slot).map_err(|_| StoreError))
+        .collect::<Result<Vec<_>, _>>()?;
+    client
+        .execute_typed(
+            crate::playback::playback_lease_end_statement(),
+            &[(&user_id, Type::TEXT), (&slots, Type::INT4_ARRAY)],
         )
         .await
         .map_err(|_| StoreError)?;
-    match rows.as_slice() {
-        [] => Ok(None),
-        [row] => Ok(Some(u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?)),
-        _ => Err(StoreError),
-    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -888,10 +932,15 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     takeover: bool,
 ) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
     seal_lapsed_leases(client, user_id, now).await?;
-    let slots = query_playback_lease_slots(client, user_id).await?;
+    let (slots, devices) = futures_util::future::join(
+        query_playback_lease_slots(client, user_id),
+        crate::member_devices::sounding(client, user_id, now),
+    )
+    .await;
     acquire_chosen_lease_slot(
         client,
-        &slots,
+        &slots?,
+        &devices?.reported(session_id),
         user_id,
         session_id,
         track_id,
@@ -909,6 +958,7 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
 pub(crate) async fn acquire_chosen_lease_slot(
     client: &impl PgQuery,
     slots: &[crate::playback::SlotRow],
+    reported: &crate::playback::Reported,
     user_id: &str,
     session_id: &str,
     track_id: &str,
@@ -920,11 +970,14 @@ pub(crate) async fn acquire_chosen_lease_slot(
     takeover: bool,
 ) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
     use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
-    let slot = match choose_lease_slot(slots, session_id, max_streams, takeover, now) {
+    let slot = match choose_lease_slot(slots, session_id, reported, max_streams, takeover, now) {
         SlotChoice::Held { retry_after_secs } => {
             return Ok((LeaseAcquire::Held { retry_after_secs }, 0))
         }
-        SlotChoice::Use(slot) => slot,
+        SlotChoice::Use { slot, ends } => {
+            end_leases(client, user_id, &ends).await?;
+            slot
+        }
     };
     let result = if slot == 0 {
         acquire_playback_lease_with_expiry(
@@ -936,7 +989,7 @@ pub(crate) async fn acquire_chosen_lease_slot(
             now,
             continuation_deadline,
             expires_at,
-            takeover,
+            true,
         )
         .await?
     } else {
@@ -950,7 +1003,7 @@ pub(crate) async fn acquire_chosen_lease_slot(
             now,
             continuation_deadline,
             expires_at,
-            takeover,
+            true,
         )
         .await?
     };
@@ -1246,6 +1299,14 @@ fn reuses_app_connection(gate: Option<Option<bool>>) -> bool {
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 thread_local! {
     static TEST_GATE: std::cell::Cell<Option<Option<bool>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, feature = "postgres-tests"))]
+thread_local! {
+    /// The music source and matcher that live requests use in place of the Worker's.
+    pub(crate) static TEST_LIVE_SOURCE: std::cell::RefCell<
+        Option<std::rc::Rc<crate::request_fulfilment::MemoryDeps>>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 struct PgStore {
@@ -1580,16 +1641,6 @@ impl DriverErrorCode for tokio_postgres::Error {
     }
 }
 
-fn mirror_page_key(env: Option<&Env>, slug: &str, mbid: &str) -> Option<String> {
-    catalogue_cache::key(
-        env,
-        &format!(
-            "{slug}/{}",
-            catalogue_cache::segment(&mbid.to_ascii_lowercase())
-        ),
-    )
-}
-
 impl PgStore {
     fn browser_settings(&self) -> Option<private_browser_worker::Settings> {
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
@@ -1603,6 +1654,36 @@ impl PgStore {
             let env = self.env.as_ref()?;
             private_browser_worker::Settings::load(env)
         })
+    }
+
+    /// The mirror checkpoint that cache keys name, read at most once a minute per isolate.
+    /// Only the Workers runtime caches, so elsewhere nothing is read.
+    async fn mirror_checkpoint(&self) -> Option<String> {
+        if cfg!(not(target_arch = "wasm32")) {
+            return None;
+        }
+        let now = worker::Date::now().as_millis();
+        if let Some(seen) = catalogue_cache::checkpoint_seen(now) {
+            return seen;
+        }
+        // An unreachable mirror is not remembered: the read this key is for fails as well.
+        let read = async {
+            let mirror = self.connect_mirror().await?;
+            Ok(catalogue_cache::read_checkpoint(&mirror).await)
+        };
+        let checkpoint = Self::bounded(read, TOTAL_TIMEOUT_MS).await.ok()?;
+        catalogue_cache::remember_checkpoint(now, checkpoint.clone());
+        checkpoint
+    }
+
+    async fn cache_key(&self, path: &str) -> Option<String> {
+        let checkpoint = self.mirror_checkpoint().await;
+        catalogue_cache::key(self.env.as_ref(), checkpoint.as_deref(), path)
+    }
+
+    async fn page_key(&self, slug: &str, mbid: &str) -> Option<String> {
+        let mbid = catalogue_cache::segment(&mbid.to_ascii_lowercase());
+        self.cache_key(&format!("{slug}/{mbid}")).await
     }
 
     fn art_origin(&self) -> Option<String> {
@@ -2192,12 +2273,11 @@ impl PgStore {
         let medium = cursor.map(|c| c.medium_no);
         let track = cursor.map(|c| c.track_no);
         let mirror = self.connect_mirror().await?;
+        let titles = crate::catalogue::track_titles(&mirror).await;
         let rows = mirror
-            .query_typed(
-                mirror.mirror_statement(
-                    crate::catalogue::tracks_page_statement(),
-                    crate::catalogue_compact::TRACKS_PAGE,
-                ),
+            .query_mirror(
+                crate::catalogue::tracks_page_statement(titles),
+                crate::catalogue_compact::tracks_page(titles),
                 &[
                     (&pair_releases, Type::TEXT_ARRAY),
                     (&pair_recordings, Type::TEXT_ARRAY),
@@ -2298,11 +2378,9 @@ impl PgStore {
         }
         let mirror = self.connect_mirror().await?;
         let rows = mirror
-            .query_typed(
-                mirror.mirror_statement(
-                    crate::meter_sink::track_meter_meta_mirror_statement(),
-                    crate::catalogue_compact::RECORDING_DURATION,
-                ),
+            .query_mirror(
+                crate::meter_sink::track_meter_meta_mirror_statement(),
+                crate::catalogue_compact::RECORDING_DURATION,
                 &[(&mbid, Type::TEXT)],
             )
             .await
@@ -2416,12 +2494,12 @@ impl PgStore {
         }
     }
 
-    fn record_open_failure<T>(
+    fn record_db_failure<T>(
         &self,
         event: &str,
-        opened: Result<T, StoreError>,
+        result: Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        if opened.is_err() {
+        if result.is_err() {
             let build_sha = self
                 .env
                 .as_ref()
@@ -2429,7 +2507,7 @@ impl PgStore {
                 .unwrap_or_default();
             let _ = Self::db_failure(event, &self.trace_id, &build_sha, None);
         }
-        opened
+        result
     }
 
     fn db_failure(
@@ -4366,6 +4444,9 @@ impl Store for PgStore {
                         Ok(crate::preference_rows::HistoryDbRow {
                             play_id,
                             track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+                            recording_mbid: row
+                                .try_get("recording_mbid")
+                                .map_err(|_| StoreError)?,
                             played_at: row.try_get("recorded_at").map_err(|_| StoreError)?,
                             stream_seconds: row
                                 .try_get("stream_seconds")
@@ -4686,11 +4767,23 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
+                // Either relation signals cutover. A partial schema fails closed,
+                // and the legacy statement rechecks absence at its own snapshot.
+                let normalized: bool = client
+                    .query_typed_one(crate::catalogue::NORMALIZED_LIBRARY_PRESENT, &[])
+                    .await
+                    .and_then(|row| row.try_get(0))
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.library_layout"))?;
+                let statement = if normalized {
+                    if !crate::catalogue::is_catalogue_mbid(target) {
+                        return Ok(false);
+                    }
+                    crate::catalogue::owned_track_target_statement()
+                } else {
+                    crate::catalogue::legacy_owned_track_target_statement()
+                };
                 let rows = client
-                    .query_typed(
-                        crate::catalogue::owned_track_target_statement(),
-                        &[(&user_id, Type::TEXT), (&target, Type::TEXT)],
-                    )
+                    .query_typed(statement, &[(&user_id, Type::TEXT), (&target, Type::TEXT)])
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.owned_track"))?;
                 Ok(!rows.is_empty())
@@ -4844,21 +4937,29 @@ impl Store for PgStore {
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
         recordings: &[&str],
+        releases: &[&str],
     ) -> Result<crate::catalogue::Playable, StoreError> {
+        use crate::private_catalogue_playable::playable_tracks;
         Self::bounded(
             async {
                 let Some(settings) = self.browser_settings() else {
                     return Ok(Default::default());
                 };
-                let db = self.connect().await?;
-                let found = crate::private_catalogue_playable::playable_tracks(
-                    &db,
-                    user_id,
-                    policy,
-                    settings.scope(),
-                    recordings,
-                )
-                .await?;
+                let (mut db, scope) = (self.connect().await?, settings.scope());
+                // PostgreSQL has no reason to compile a read this short.
+                if releases.is_empty() && recordings.len() <= 500 {
+                    let found =
+                        playable_tracks(&db, user_id, policy, scope, recordings, releases).await?;
+                    return Ok(found.into_iter().collect());
+                }
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
+                let found =
+                    playable_tracks(&tx, user_id, policy, scope, recordings, releases).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
                 Ok(found.into_iter().collect())
             },
             TOTAL_TIMEOUT_MS,
@@ -4881,6 +4982,7 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                     .await
                     .map_err(|_| StoreError)?;
+                tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
                 let all = crate::private_catalogue_playable::every_playable(
                     &tx,
                     user_id,
@@ -5469,11 +5571,11 @@ impl Store for PgStore {
         claims: &crate::session::SessionClaims,
         input: &crate::private_playback::browser::BrowserStart,
         cfg: &Config,
-    ) -> Result<Option<handlers::browser_playback_relay::BrowserReceipt>, StoreError> {
-        use private_browser_worker::{service, Settings};
+    ) -> Result<Option<(handlers::browser_playback_relay::BrowserReceipt, bool)>, StoreError> {
+        use private_browser_worker::service;
         Self::bounded(
             async {
-                let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
+                let Some(settings) = self.browser_settings() else {
                     return Ok(None);
                 };
                 let Some(service) = service(cfg) else {
@@ -5492,7 +5594,7 @@ impl Store for PgStore {
                         Some(&steps),
                     )
                     .await?
-                    .map(|receipt| receipt.relay().clone()))
+                    .map(|receipt| (receipt.relay().clone(), receipt.room)))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5551,6 +5653,11 @@ impl Store for PgStore {
                 let paused = state.is_none_or(|state| state.paused);
                 let volume = state.map_or(100, |state| i16::from(state.volume));
                 let has_state = state.is_some();
+                let queue = sync.queue.as_ref();
+                let has_queue = queue.is_some();
+                let queue_ids = queue.map(|queue| queue.ids.as_slice());
+                // Mark a coordinated device on insertion, before its first queue upload.
+                let queue_rev = queue.map(|queue| queue.rev.as_str()).or(sync.pending_rev);
                 let written = db
                     .query_typed_one(
                         devices::UPSERT_SQL,
@@ -5564,6 +5671,11 @@ impl Store for PgStore {
                             (&position_ms, Type::INT4),
                             (&paused, Type::BOOL),
                             (&volume, Type::INT2),
+                            (&has_queue, Type::BOOL),
+                            (&queue_ids, Type::TEXT_ARRAY),
+                            (&queue_rev, Type::TEXT),
+                            (&i64::from(sync.visit), Type::INT8),
+                            (&!sync.bounded, Type::BOOL),
                         ],
                     )
                     .await
@@ -5583,14 +5695,20 @@ impl Store for PgStore {
                     return Ok(devices::SyncOutcome::Throttled);
                 }
                 let mut views = Vec::new();
-                for row in db
-                    .query_typed(
+                let (listed, beside) = futures_util::future::join(
+                    db.query_typed(
                         devices::LIST_SQL,
-                        &[(&user_id, Type::TEXT), (&sync.device_id, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?
-                {
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&sync.device_id, Type::TEXT),
+                            (&sync.queue_of, Type::TEXT),
+                        ],
+                    ),
+                    devices::beside(&db, user_id, &sync.device_id),
+                )
+                .await;
+                let mut beside = beside?;
+                for row in listed.map_err(|_| StoreError)? {
                     let state_ago_ms: Option<i64> =
                         row.try_get("state_ago_ms").map_err(|_| StoreError)?;
                     views.push(devices::DeviceView {
@@ -5602,6 +5720,8 @@ impl Store for PgStore {
                         .ok_or(StoreError)?,
                         is_self: row.try_get("is_self").map_err(|_| StoreError)?,
                         seen_ago_ms: row.try_get("seen_ago_ms").map_err(|_| StoreError)?,
+                        queue_rev: row.try_get("queue_rev").map_err(|_| StoreError)?,
+                        queue: row.try_get("queue").map_err(|_| StoreError)?,
                         state: match state_ago_ms {
                             None => None,
                             Some(state_ago_ms) => Some(devices::StateView {
@@ -5614,25 +5734,70 @@ impl Store for PgStore {
                         },
                     });
                 }
-                let mut commands = Vec::new();
-                for row in db
-                    .query_typed(
-                        devices::POP_SQL,
-                        &[(&user_id, Type::TEXT), (&sync.device_id, Type::TEXT)],
-                    )
-                    .await
+                let shared = views.len() > 1 || beside.any || beside.solo.is_some();
+                let answers = sync.answers();
+                let stepped: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 4] = [
+                    (&user_id, Type::TEXT),
+                    (&sync.device_id, Type::TEXT),
+                    (&sync.accepted, Type::INT8),
+                    (&answers, Type::INT8),
+                ];
+                let (step, max_streams) = futures_util::future::join(
+                    db.query_typed_one(devices::STEP_SQL, &stepped),
+                    async {
+                        if shared {
+                            locked_concurrency_cap(&db, user_id, now_millis() / 1000).await
+                        } else {
+                            Ok(1)
+                        }
+                    },
+                )
+                .await;
+                let step = step.map_err(|_| StoreError)?;
+                let max_streams = max_streams?;
+                beside.for_plan(max_streams);
+                let mut commands: Vec<devices::PendingCommand> = serde_json::from_str(
+                    &step
+                        .try_get::<_, String>("commands")
+                        .map_err(|_| StoreError)?,
+                )
+                .map_err(|_| StoreError)?;
+                if let Some(seq) = step
+                    .try_get::<_, Option<i64>>("delivered_seq")
                     .map_err(|_| StoreError)?
                 {
-                    let args: String = row.try_get("args").map_err(|_| StoreError)?;
-                    commands.push(devices::PendingCommand {
-                        id: row.try_get("id").map_err(|_| StoreError)?,
-                        kind: row.try_get("kind").map_err(|_| StoreError)?,
-                        args: serde_json::from_str(&args).map_err(|_| StoreError)?,
-                    });
+                    commands.extend(devices::delivered_command(
+                        seq,
+                        step.try_get::<_, Option<bool>>("resume")
+                            .map_err(|_| StoreError)?
+                            .unwrap_or(false),
+                        step.try_get("displaced").map_err(|_| StoreError)?,
+                        step.try_get("track_id").map_err(|_| StoreError)?,
+                        step.try_get("position_ms").map_err(|_| StoreError)?,
+                        step.try_get("queue").map_err(|_| StoreError)?,
+                    ));
                 }
+                commands.extend(beside.pause(paused));
+                let handoff = match step
+                    .try_get::<_, Option<i64>>("seq")
+                    .map_err(|_| StoreError)?
+                {
+                    Some(seq) => Some(devices::HandoffView {
+                        seq,
+                        source: step.try_get("source").map_err(|_| StoreError)?,
+                        pending: step.try_get("pending").map_err(|_| StoreError)?,
+                        accepted: step.try_get("accepted").map_err(|_| StoreError)?,
+                        destination: step.try_get("destination").map_err(|_| StoreError)?,
+                        heard: step.try_get("heard").map_err(|_| StoreError)?,
+                    }),
+                    None => None,
+                };
                 Ok(devices::SyncOutcome::Synced(devices::SyncReply {
                     devices: views,
                     commands,
+                    handoff,
+                    beside,
+                    max_streams,
                 }))
             },
             TOTAL_TIMEOUT_MS,
@@ -5670,17 +5835,194 @@ impl Store for PgStore {
     }
 
     #[cfg(not(feature = "browser-playback-worker"))]
-    async fn device_remove(&self, user_id: &str, device_id: &str) -> Result<(), StoreError> {
+    async fn device_handoff(
+        &self,
+        user_id: &str,
+        destination: &str,
+        handoff: &crate::member_devices::Handoff,
+    ) -> Result<crate::member_devices::HandoffOutcome, StoreError> {
+        use crate::member_devices::{
+            Handoff, HandoffOutcome, SoloRule, CANCEL_SQL, CONCERNS_SQL, HANDOFF_SQL,
+        };
+        let Handoff {
+            from,
+            after,
+            local,
+            displaced,
+            follow,
+            solo,
+        } = handoff;
+        let holds = *solo == Some(SoloRule::Wait);
+        // On the heap: a transaction makes this future large.
+        Self::bounded(
+            async {
+                Box::pin(async {
+                    let mut db = self.connect().await?;
+                    if *solo == Some(SoloRule::Cancel) {
+                        let ended = db
+                            .query_typed_opt(
+                                CANCEL_SQL,
+                                &[
+                                    (&user_id, Type::TEXT),
+                                    (&destination, Type::TEXT),
+                                    (after, Type::INT8),
+                                ],
+                            )
+                            .await
+                            .map_err(|_| StoreError)?;
+                        return Ok(match (ended, after) {
+                            (Some(_), Some(seq)) => HandoffOutcome::Accepted(*seq),
+                            _ => HandoffOutcome::Superseded,
+                        });
+                    }
+                    let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                    let (known, sounding, max_streams) = locked_streams(&tx, user_id).await?;
+                    if !known {
+                        return Ok(HandoffOutcome::Unknown);
+                    }
+                    let yielding = (max_streams > 1).then(|| {
+                        let source = (from != destination).then_some(from.as_str());
+                        sounding.yielding(destination, source, holds, max_streams)
+                    });
+                    let row = tx
+                        .query_typed_one(
+                            HANDOFF_SQL,
+                            &[
+                                (&user_id, Type::TEXT),
+                                (&destination, Type::TEXT),
+                                (from, Type::TEXT),
+                                (after, Type::INT8),
+                                (local, Type::BOOL),
+                                (displaced, Type::BOOL),
+                                (follow, Type::TEXT),
+                                (&holds, Type::BOOL),
+                                (&yielding, Type::TEXT_ARRAY),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| StoreError)?;
+                    if row.try_get::<_, i64>("named").map_err(|_| StoreError)? == 0 {
+                        return Ok(HandoffOutcome::Unknown);
+                    }
+                    let Some(seq) = row
+                        .try_get::<_, Option<i64>>("seq")
+                        .map_err(|_| StoreError)?
+                    else {
+                        return Ok(HandoffOutcome::Superseded);
+                    };
+                    if yielding.is_some() {
+                        let replaced: Vec<&str> = sounding.waiting().into_iter().collect();
+                        tx.execute_typed(
+                            CONCERNS_SQL,
+                            &[
+                                (&user_id, Type::TEXT),
+                                (&seq, Type::INT8),
+                                (&replaced, Type::TEXT_ARRAY),
+                                (&i32::try_from(max_streams).unwrap_or(i32::MAX), Type::INT4),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| StoreError)?;
+                    }
+                    tx.commit().await.map_err(|_| StoreError)?;
+                    Ok(HandoffOutcome::Accepted(seq))
+                })
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_remove(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        sign_off: &crate::member_devices::SignOff,
+    ) -> Result<(), StoreError> {
         Self::bounded(
             async {
                 let db = self.connect().await?;
                 db.execute_typed(
                     crate::member_devices::REMOVE_SQL,
-                    &[(&user_id, Type::TEXT), (&device_id, Type::TEXT)],
+                    &[
+                        (&user_id, Type::TEXT),
+                        (&device_id, Type::TEXT),
+                        (&sign_off.visit.map(i64::from), Type::INT8),
+                    ],
                 )
                 .await
                 .map_err(|_| StoreError)?;
                 Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_remove_session(
+        &self,
+        user_id: &str,
+        account_session: Option<&str>,
+    ) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                db.execute_typed(
+                    crate::member_devices::REMOVE_SESSION_SQL,
+                    &[(&user_id, Type::TEXT), (&account_session, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn device_stop_others(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        visit: u32,
+    ) -> Result<(bool, Option<crate::member_devices::Solo>), StoreError> {
+        // On the heap: a transaction makes this future large.
+        Self::bounded(
+            async {
+                Box::pin(async {
+                    use crate::member_devices::stop_others;
+                    let mut db = self.connect().await?;
+                    let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                    let (_, sounding, max_streams) = locked_streams(&tx, user_id).await?;
+                    let yielding = (max_streams > 1)
+                        .then(|| sounding.yielding(device_id, None, false, max_streams));
+                    let (playing, solo) =
+                        stop_others(&tx, user_id, device_id, visit, yielding.as_deref()).await?;
+                    tx.commit().await.map_err(|_| StoreError)?;
+                    let solo = solo.filter(|solo| max_streams == 1 || solo.lost >= max_streams);
+                    Ok((playing, solo))
+                })
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn device_unsynced(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        visit: u32,
+        report: &crate::member_devices::Unsynced,
+    ) -> Result<Option<bool>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                crate::member_devices::unsynced(&db, user_id, device_id, visit, report).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5702,14 +6044,13 @@ impl Store for PgStore {
         StoreError,
     > {
         use crate::private_playback::browser::ServiceOpen;
-        use private_browser_worker::{service, Settings};
+        use private_browser_worker::service;
         if !cfg.headless_playback {
             return Ok(ServiceOpen::NotService);
         }
         let opened = Self::bounded(
             async {
-                let (Some(settings), Some(service)) =
-                    (self.env.as_ref().and_then(Settings::load), service(cfg))
+                let (Some(settings), Some(service)) = (self.browser_settings(), service(cfg))
                 else {
                     return Ok(ServiceOpen::NotService);
                 };
@@ -5731,7 +6072,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await;
-        self.record_open_failure("api.plays.service_open_failed", opened)
+        self.record_db_failure("api.plays.service_open_failed", opened)
     }
 
     async fn open_live_playback(
@@ -5768,7 +6109,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await;
-        self.record_open_failure("api.plays.live_open_failed", opened)
+        self.record_db_failure("api.plays.live_open_failed", opened)
     }
 
     async fn browser_playback_receipt(
@@ -5783,10 +6124,10 @@ impl Store for PgStore {
         )>,
         StoreError,
     > {
-        use private_browser_worker::{service, Settings};
+        use private_browser_worker::service;
         Self::bounded(
             async {
-                let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
+                let Some(settings) = self.browser_settings() else {
                     return Ok(None);
                 };
                 let Some(service) = service(cfg) else {
@@ -6060,27 +6401,29 @@ impl Store for PgStore {
     }
 
     async fn insert_magic(&self, record: &MagicLinkRecord) -> Result<(), StoreError> {
-        Self::bounded(async {
-        let client = self.connect().await?;
-        client
-            .query_typed(
-                "WITH pruned AS (DELETE FROM magic_link_tokens WHERE user_id = $2 AND expires_at <= $4 \
-                 AND token_hash IN (SELECT token_hash FROM magic_link_tokens \
-                 WHERE user_id = $2 AND expires_at <= $4 FOR UPDATE SKIP LOCKED)) \
-                 INSERT INTO magic_link_tokens (token_hash, user_id, email, issued_at, expires_at, used) \
-                 VALUES ($1, $2, $3, $4, $5, FALSE)",
-                &[
-                    (&record.token_hash, Type::TEXT),
-                    (&record.user_id, Type::TEXT),
-                    (&record.email, Type::TEXT),
-                    (&i64_of(record.issued_at)?, Type::INT8),
-                    (&i64_of(record.expires_at)?, Type::INT8),
-                ],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-        Ok(())
-        }, TOTAL_TIMEOUT_MS).await
+        let result = Self::bounded(
+            async {
+                let client = self.connect().await?;
+                client
+                    .query_typed(
+                        include_str!("insert_magic.sql"),
+                        &[
+                            (&record.token_hash, Type::TEXT),
+                            (&record.user_id, Type::TEXT),
+                            (&record.email, Type::TEXT),
+                            (&i64_of(record.issued_at)?, Type::INT8),
+                            (&i64_of(record.expires_at)?, Type::INT8),
+                            (&record.return_path, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await;
+        self.record_db_failure("api.db.magic_insert_failed", result)
     }
 
     async fn magic_by_hash(&self, token_hash: &str) -> Result<Option<MagicLinkRecord>, StoreError> {
@@ -6089,8 +6432,7 @@ impl Store for PgStore {
                 let client = self.connect().await?;
                 let rows = client
                     .query_typed(
-                        "SELECT token_hash, user_id, email, issued_at, expires_at, used \
-                 FROM magic_link_tokens WHERE token_hash = $1",
+                        include_str!("magic_by_hash.sql"),
                         &[(&token_hash, Type::TEXT)],
                     )
                     .await
@@ -6107,6 +6449,7 @@ impl Store for PgStore {
                             issued_at: u64_of(r.try_get("issued_at").map_err(|_| StoreError)?)?,
                             expires_at: u64_of(r.try_get("expires_at").map_err(|_| StoreError)?)?,
                             used: r.try_get("used").map_err(|_| StoreError)?,
+                            return_path: r.try_get("return_path").map_err(|_| StoreError)?,
                         })
                     })
                     .transpose()
@@ -6859,6 +7202,23 @@ impl Store for PgStore {
         .await
     }
 
+    async fn earlier_sign_in(
+        &self,
+        user_id: &str,
+        mark: &[u8],
+        now: u64,
+        end: bool,
+    ) -> Result<Option<bool>, StoreError> {
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                crate::member_playlists::earlier_sign_in(&mut db, user_id, mark, now, end).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn session_with_private_library(
         &self,
         id: &str,
@@ -7407,11 +7767,9 @@ impl Store for PgStore {
                 release_mbids.dedup();
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::library_enrichment_statement(),
-                            crate::catalogue_compact::LIBRARY_ENRICHMENT,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::library_enrichment_statement(),
+                        crate::catalogue_compact::LIBRARY_ENRICHMENT,
                         &[
                             (&release_mbids, Type::TEXT_ARRAY),
                             (&recording_mbids, Type::TEXT_ARRAY),
@@ -7500,11 +7858,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_artists");
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::artists_list_statement(),
-                            crate::catalogue_compact::ARTISTS,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::artists_list_statement(),
+                        crate::catalogue_compact::ARTISTS,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7552,11 +7908,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_releases");
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::releases_list_with_group_statement(),
-                            crate::catalogue_compact::RELEASES_WITH_GROUP,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::releases_list_with_group_statement(),
+                        crate::catalogue_compact::RELEASES_WITH_GROUP,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7602,12 +7956,11 @@ impl Store for PgStore {
                 let mirror = self.connect_mirror().await?;
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_tracks");
+                let titles = crate::catalogue::track_titles(&mirror).await;
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::tracks_list_statement(),
-                            crate::catalogue_compact::TRACKS,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::tracks_list_statement(titles),
+                        crate::catalogue_compact::tracks(titles),
                         &[
                             (&pair_releases, Type::TEXT_ARRAY),
                             (&pair_recordings, Type::TEXT_ARRAY),
@@ -7715,28 +8068,34 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("search/{}", query.cache_key());
-                let key = catalogue_cache::key(self.env.as_ref(), &path).filter(|_| only.is_none());
+                let key = self.cache_key(&path).await.filter(|_| only.is_none());
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                let search = async {
-                    crate::catalogue_search::search_mirror(&tx, query, only)
-                        .await
-                        .inspect_err(|_| {
-                            self.statement_failed("api.db.statement_failed.catalogue_search");
-                        })
-                };
-                let timeout = async {
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                        .await
-                        .map_err(|_| StoreError)
-                };
-                let (_, mut found) = futures_util::future::try_join(timeout, search).await?;
-                self.attach_credits(&tx, &mut found.tracks).await;
-                drop(tx);
+                let found = mirror
+                    .mirror_snapshot(async |tx| {
+                        let search = async {
+                            crate::catalogue_search::search_mirror(tx, query, only)
+                                .await
+                                .inspect_err(|_| {
+                                    self.statement_failed(
+                                        "api.db.statement_failed.catalogue_search",
+                                    );
+                                })
+                        };
+                        let timeout = async {
+                            tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                                .await
+                                .map_err(|_| StoreError)
+                        };
+                        let (_, mut found) =
+                            futures_util::future::try_join(timeout, search).await?;
+                        self.attach_credits(tx, &mut found.tracks).await;
+                        Ok(found)
+                    })
+                    .await?;
                 let ttl = catalogue_cache::SEARCH_TTL_SECS;
                 catalogue_cache::put(key.as_deref(), ttl, &found).await;
                 Ok(found)
@@ -7801,16 +8160,19 @@ impl Store for PgStore {
             async {
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::radio_mirror::read(&tx, seeds, recordings)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.radio");
-                        StoreError
+                mirror
+                    .mirror_snapshot(async |tx| {
+                        tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                            .await
+                            .map_err(|_| StoreError)?;
+                        crate::radio_mirror::read(tx, seeds, recordings)
+                            .await
+                            .map_err(|_| {
+                                self.statement_failed("api.db.statement_failed.radio");
+                                StoreError
+                            })
                     })
+                    .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7836,23 +8198,29 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
         Self::bounded(
             async {
-                let key = suggest_cache::key(&query.q, query.playable);
-                let cache = Some(key.as_str());
+                let key = self
+                    .cache_key(&suggest_cache::path(&query.q, query.playable))
+                    .await;
+                let cache = key.as_deref();
                 if let Some(hit) = catalogue_cache::get(cache).await {
                     return Ok(hit);
                 }
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                let mut found = crate::catalogue_suggest::suggest_mirror(&tx, query)
-                    .await
-                    .inspect_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_suggest");
-                    })?;
-                self.attach_credits(&tx, &mut found).await;
+                let found = mirror
+                    .mirror_snapshot(async |tx| {
+                        tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
+                            .await
+                            .map_err(|_| StoreError)?;
+                        let mut found = crate::catalogue_suggest::suggest_mirror(tx, query)
+                            .await
+                            .inspect_err(|_| {
+                            self.statement_failed("api.db.statement_failed.catalogue_suggest");
+                        })?;
+                        self.attach_credits(tx, &mut found).await;
+                        Ok(found)
+                    })
+                    .await?;
                 catalogue_cache::put(cache, suggest_cache::TTL_SECONDS, &found).await;
                 Ok(found)
             },
@@ -7868,7 +8236,9 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("new-releases/{}", query.cache_key());
-                let key = catalogue_cache::key(self.env.as_ref(), &path)
+                let key = self
+                    .cache_key(&path)
+                    .await
                     .filter(|_| query.artists.is_empty());
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
@@ -7916,25 +8286,29 @@ impl Store for PgStore {
         only: Option<&crate::catalogue::Playable>,
     ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
         let slug = match kind {
-            crate::catalogue_detail::Kind::Artist => "artist-page",
+            crate::catalogue_detail::Kind::Artist => "artist-page-v2",
             crate::catalogue_detail::Kind::ReleaseGroup => "release-group-page",
         };
-        let key = mirror_page_key(self.env.as_ref(), slug, mbid).filter(|_| only.is_none());
         Self::bounded(
             async {
+                let key = self.page_key(slug, mbid).await.filter(|_| only.is_none());
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
-                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                        .await
-                        .map_err(|_| StoreError)?;
-                    crate::catalogue_detail::read(&tx, kind, mbid, only)
-                        .await
-                        .map_err(|_| {
-                            self.statement_failed("api.db.statement_failed.catalogue_page");
-                            StoreError
+                    mirror
+                        .mirror_snapshot(async |tx| {
+                            tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                                .await
+                                .map_err(|_| StoreError)?;
+                            tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
+                            crate::catalogue_detail::read(tx, kind, mbid, only)
+                                .await
+                                .map_err(|_| {
+                                    self.statement_failed("api.db.statement_failed.catalogue_page");
+                                    StoreError
+                                })
                         })
+                        .await
                 })
                 .await
             },
@@ -7943,18 +8317,31 @@ impl Store for PgStore {
         .await
     }
 
-    async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
-        let key = mirror_page_key(self.env.as_ref(), "artist-recordings", mbid);
+    async fn artist_list(
+        &self,
+        list: crate::catalogue_detail::ArtistList,
+        mbid: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        // The lists that sort or look past every song, and the page can do without
+        // them.
+        let budget = match list {
+            crate::catalogue_detail::ArtistList::SharedSongs
+            | crate::catalogue_detail::ArtistList::SongPage(_)
+            | crate::catalogue_detail::ArtistList::SongBlock(_) => COVER_READ_MS,
+            _ => TOTAL_TIMEOUT_MS,
+        };
         let found = Self::bounded(
             async {
+                let key = self.page_key(list.slug(), mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
                     let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    tx.set_local_statement_timeout(budget)
                         .await
                         .map_err(|_| StoreError)?;
-                    crate::catalogue_detail::artist_recordings(&tx, mbid)
+                    tx.set_local_no_compiling().await.map_err(|_| StoreError)?;
+                    crate::catalogue_detail::artist_list(&tx, list, mbid)
                         .await
                         .map(Some)
                         .map_err(|_| {
@@ -7998,9 +8385,9 @@ impl Store for PgStore {
         &self,
         mbid: &str,
     ) -> Result<Option<crate::catalogue_artist_extras::About>, StoreError> {
-        let key = mirror_page_key(self.env.as_ref(), "artist-about", mbid);
         Self::bounded(
             async {
+                let key = self.page_key("artist-about-v2", mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8026,9 +8413,9 @@ impl Store for PgStore {
         &self,
         mbid: &str,
     ) -> Result<Option<crate::catalogue_artist_extras::PickCandidates>, StoreError> {
-        let key = mirror_page_key(self.env.as_ref(), "artist-pick", mbid);
         Self::bounded(
             async {
+                let key = self.page_key("artist-pick", mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8065,7 +8452,7 @@ impl Store for PgStore {
         use crate::catalogue_charts as charts;
         Self::bounded(
             async {
-                let key = catalogue_cache::key(self.env.as_ref(), &chart.cache_path());
+                let key = self.cache_key(&chart.cache_path()).await;
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
@@ -8090,22 +8477,25 @@ impl Store for PgStore {
         section: crate::catalogue_artist_extras::Section,
     ) -> Result<Option<crate::catalogue_artist_extras::SectionPage>, StoreError> {
         let slug = format!("artist-section-{section:?}");
-        let key = mirror_page_key(self.env.as_ref(), &slug, mbid);
         Self::bounded(
             async {
+                let key = self.page_key(&slug, mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
-                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                        .await
-                        .map_err(|_| StoreError)?;
-                    crate::catalogue_artist_extras::read_section(&tx, mbid, section)
-                        .await
-                        .map_err(|_| {
-                            self.statement_failed("api.db.statement_failed.artist_section");
-                            StoreError
+                    mirror
+                        .mirror_snapshot(async |tx| {
+                            tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                                .await
+                                .map_err(|_| StoreError)?;
+                            crate::catalogue_artist_extras::read_section(tx, mbid, section)
+                                .await
+                                .map_err(|_| {
+                                    self.statement_failed("api.db.statement_failed.artist_section");
+                                    StoreError
+                                })
                         })
+                        .await
                 })
                 .await
             },
@@ -8135,12 +8525,18 @@ impl Store for PgStore {
         &self,
         extra: &crate::catalogue_extras::Extra,
     ) -> Result<Option<serde_json::Value>, StoreError> {
-        let key = catalogue_cache::key(
-            self.env.as_ref(),
-            &format!("extra/{}", catalogue_cache::segment(&format!("{extra:?}"))),
-        );
         Self::bounded(
             async {
+                let prefix = match extra {
+                    crate::catalogue_extras::Extra::ArtistAbout(_) => "extra-v2",
+                    _ => "extra",
+                };
+                let key = self
+                    .cache_key(&format!(
+                        "{prefix}/{}",
+                        catalogue_cache::segment(&format!("{extra:?}"))
+                    ))
+                    .await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8172,7 +8568,7 @@ impl Store for PgStore {
         use crate::catalogue_charts as charts;
         Self::bounded(
             async {
-                let key = catalogue_cache::key(self.env.as_ref(), &chart.cache_path());
+                let key = self.cache_key(&chart.cache_path()).await;
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
@@ -8195,15 +8591,14 @@ impl Store for PgStore {
         &self,
         wanted: &[String],
     ) -> Result<crate::catalogue_detail::Titles, StoreError> {
-        let key = catalogue_cache::key(
-            self.env.as_ref(),
-            &format!(
-                "titles/{}",
-                catalogue_cache::segment(&wanted.join(",").to_ascii_lowercase())
-            ),
-        );
         let found = Self::bounded(
             async {
+                let key = self
+                    .cache_key(&format!(
+                        "titles/{}",
+                        catalogue_cache::segment(&wanted.join(",").to_ascii_lowercase())
+                    ))
+                    .await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let db = self.connect_mirror().await?;
@@ -8273,9 +8668,10 @@ impl Store for PgStore {
             async {
                 self.require_mirror()?;
                 let db = self.connect_mirror().await?;
+                let titles = crate::catalogue::track_titles(&db).await;
                 let rows = db
                     .query_typed(
-                        crate::catalogue::recordings_occurrence_statement(),
+                        crate::catalogue::recordings_occurrence_statement(titles),
                         &[(&mbids, Type::TEXT_ARRAY)],
                     )
                     .await
@@ -8473,6 +8869,7 @@ impl Store for PgStore {
                             &mirror,
                             crate::track_requests::TargetKind::Recording,
                             &row.recording_mbid,
+                            None,
                         )
                         .await?
                         .and_then(|target| target.artist_name);
@@ -8533,11 +8930,9 @@ impl Store for PgStore {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::release_read_statement(),
-                            crate::catalogue_compact::RELEASE,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::release_read_statement(),
+                        crate::catalogue_compact::RELEASE,
                         &[(&mbid, Type::TEXT)],
                     )
                     .await
@@ -8565,12 +8960,11 @@ impl Store for PgStore {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let limit = i64::from(crate::catalogue::CATALOGUE_RELEASE_TRACKS_MAX);
+                let titles = crate::catalogue::track_titles(&mirror).await;
                 let rows = mirror
-                    .query_typed(
-                        mirror.mirror_statement(
-                            crate::catalogue::release_tracks_statement(),
-                            crate::catalogue_compact::RELEASE_TRACKS,
-                        ),
+                    .query_mirror(
+                        crate::catalogue::release_tracks_statement(titles),
+                        crate::catalogue_compact::release_tracks(titles),
                         &[(&mbid, Type::TEXT), (&limit, Type::INT8)],
                     )
                     .await
@@ -8609,21 +9003,35 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("recording/{}", recording_mbid.to_ascii_lowercase());
-                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                let key = self.cache_key(&path).await;
                 if let Some(row) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(Some(row));
                 }
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
-                let rows = mirror
-                    .query_typed(
-                        crate::catalogue::recording_occurrence_statement(),
-                        &[(&recording_mbid, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_tracks")
-                    })?;
+                let titles = crate::catalogue::track_titles(&mirror).await;
+                let occurrence = |mbid: String| {
+                    let mirror = &mirror;
+                    async move {
+                        mirror
+                            .query_typed(
+                                crate::catalogue::recording_occurrence_statement(titles),
+                                &[(&mbid, Type::TEXT)],
+                            )
+                            .await
+                            .map_err(|_| {
+                                self.statement_failed("api.db.statement_failed.catalogue_tracks")
+                            })
+                    }
+                };
+                let mut rows = occurrence(recording_mbid.to_string()).await?;
+                if rows.is_empty() {
+                    let entity = crate::catalogue::Entity::Recording;
+                    let current = crate::catalogue::current(&mirror, entity, recording_mbid);
+                    if let Some(merged) = current.await.map_err(|_| StoreError)? {
+                        rows = occurrence(merged).await?;
+                    }
+                }
                 let row = rows.first().map(catalogue_track_from_row).transpose()?;
                 if let Some(row) = &row {
                     let ttl = catalogue_cache::LOOKUP_TTL_SECS;
@@ -8663,7 +9071,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("credit/{recording_mbid}");
-                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                let key = self.cache_key(&path).await;
                 if let Some(credit) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(Some(credit));
                 }
@@ -9249,6 +9657,48 @@ impl Store for PgStore {
         .await
     }
 
+    async fn admin_plan_streams(
+        &self,
+        actor_user_id: &str,
+    ) -> Result<Option<Vec<crate::plan_streams::PlanStreams>>, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::plan_streams::list_on(&mut client, actor_user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn admin_set_plan_streams(
+        &self,
+        actor_user_id: &str,
+        plan_id: &str,
+        expected: u32,
+        max_concurrent_streams: u32,
+        source_ip: &str,
+        now: u64,
+    ) -> Result<crate::plan_streams::SetOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::plan_streams::set_on(
+                    &mut client,
+                    actor_user_id,
+                    plan_id,
+                    expected,
+                    max_concurrent_streams,
+                    source_ip,
+                    now,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn record_play_signal(
         &self,
         signal: &crate::ripping::Signal<'_>,
@@ -9379,6 +9829,24 @@ impl Store for PgStore {
         .await
     }
 
+    async fn follow_up_stages(
+        &self,
+        kind: crate::request_fulfilment::TargetKind,
+        mbids: &[&str],
+    ) -> Result<HashMap<String, Option<String>>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let jobs = crate::request_fulfilment::follow_up_jobs(&client, kind, mbids)
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.1)).collect())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn member_request_job_states(
         &self,
         user_id: &str,
@@ -9402,8 +9870,8 @@ impl Store for PgStore {
     ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
-                let client = self.connect().await?;
-                crate::request_fulfilment::retry_owner_request(&client, owner, id, version, now)
+                let mut client = self.connect().await?;
+                crate::request_fulfilment::retry_owner_request(&mut client, owner, id, version, now)
                     .await
                     .map_err(|_| StoreError)
             },
@@ -9420,9 +9888,12 @@ impl Store for PgStore {
         month: (u64, u64),
         now: u64,
         new_id: &str,
+        playing: Option<&crate::track_requests::Playing<'_>>,
     ) -> Result<crate::track_requests::CreateOutcome, StoreError> {
         Self::bounded(
             async {
+                let settings = self.browser_settings();
+                let scope = settings.as_ref().map(|settings| settings.scope());
                 let mut client = self.connect().await?;
                 crate::track_requests::create_on(
                     &mut client,
@@ -9432,6 +9903,7 @@ impl Store for PgStore {
                     month,
                     now,
                     new_id,
+                    playing.zip(scope),
                 )
                 .await
             },
@@ -9444,11 +9916,25 @@ impl Store for PgStore {
         &self,
         actor_user_id: &str,
         now: u64,
-    ) -> Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError> {
+    ) -> Result<Option<Vec<crate::track_requests::AdminRequestRow>>, StoreError> {
         Self::bounded(
             async {
                 let mut client = self.connect().await?;
                 crate::track_requests::admin_queue_on(&mut client, actor_user_id, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_edition_names(
+        &self,
+        releases: &[String],
+    ) -> Result<HashMap<String, crate::track_requests::EditionName>, StoreError> {
+        Self::bounded(
+            async {
+                let mirror = self.connect_mirror().await?;
+                crate::track_requests::edition_names_on(&mirror, releases).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -9503,9 +9989,7 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 match supporter {
                     Some(user_id) => {
-                        crate::track_requests::member_sweep_on(&mut client, user_id, now)
-                            .await
-                            .map(u64::from)
+                        crate::track_requests::member_sweep_on(&mut client, user_id, now).await
                     }
                     None => crate::track_requests::sweep_fulfilled_on(&client, now, None).await,
                 }
@@ -9566,6 +10050,7 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::track_requests::ReleaseHit>, StoreError> {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
                 crate::track_requests::search_releases_on(&mut mirror, query).await
             },
@@ -9586,6 +10071,7 @@ impl Store for PgStore {
     > {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 crate::track_requests::release_on(&mirror, mbid).await
             },
@@ -9599,12 +10085,12 @@ impl Store for PgStore {
         mbid: &str,
         now: i64,
     ) -> Result<crate::request_fulfilment::LiveMatch, StoreError> {
-        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-        if let Some(env) = &self.env {
-            return Self::bounded(
-                async {
+        Self::bounded(
+            async {
+                #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                if let Some(env) = &self.env {
                     let mirror = self.connect_mirror().await?;
-                    crate::request_fulfilment::runtime::live_match(
+                    return crate::request_fulfilment::runtime::live_match(
                         env,
                         mirror,
                         &self.trace_id,
@@ -9612,14 +10098,20 @@ impl Store for PgStore {
                         now,
                     )
                     .await
-                    .map_err(|_| StoreError)
-                },
-                LIVE_MATCH_TIMEOUT_MS,
-            )
-            .await;
-        }
-        let _ = (mbid, now);
-        Err(StoreError)
+                    .map_err(|_| StoreError);
+                }
+                #[cfg(all(test, feature = "postgres-tests"))]
+                if let Some(source) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
+                    return crate::request_fulfilment::match_live(&*source, mbid, now)
+                        .await
+                        .map_err(|_| StoreError);
+                }
+                let _ = (mbid, now);
+                Err(StoreError)
+            },
+            LIVE_MATCH_TIMEOUT_MS,
+        )
+        .await
     }
 
     async fn admit_service_recording(
@@ -9656,22 +10148,31 @@ impl Store for PgStore {
         chosen: &crate::request_fulfilment::Chosen,
         now: i64,
     ) -> Result<crate::request_fulfilment::LiveStart, StoreError> {
-        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-        if let Some(env) = &self.env {
-            return Self::bounded(
-                async {
+        Self::bounded(
+            async {
+                #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                if let Some(env) = &self.env {
                     let app = self.connect_owned().await?;
                     let live = (request_id, mbid, chosen.clone());
-                    crate::request_fulfilment::runtime::live_start(env, app, live, now)
+                    return crate::request_fulfilment::runtime::live_start(env, app, live, now)
                         .await
-                        .map_err(|_| StoreError)
-                },
-                TOTAL_TIMEOUT_MS,
-            )
-            .await;
-        }
-        let _ = (request_id, mbid, chosen, now);
-        Err(StoreError)
+                        .map_err(|_| StoreError);
+                }
+                #[cfg(all(test, feature = "postgres-tests"))]
+                if let Some(live) = TEST_LIVE_SOURCE.with_borrow(Clone::clone) {
+                    use crate::request_fulfilment::{start_live, PgFulfilmentStore};
+                    let store = PgFulfilmentStore::new(self.connect_owned().await?);
+                    let (source, chosen) = (&live.source, chosen.clone());
+                    return start_live(source, &store, None, request_id, mbid, chosen, now)
+                        .await
+                        .map_err(|_| StoreError);
+                }
+                let _ = (request_id, mbid, chosen, now);
+                Err(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
     }
 
     async fn decline_live_request(&self, request_id: &str, now: u64) -> Result<(), StoreError> {
@@ -9689,11 +10190,21 @@ impl Store for PgStore {
         &self,
         kind: crate::track_requests::TargetKind,
         mbid: &str,
+        release_mbid: Option<&str>,
+        place: Option<crate::member_playlists::Place>,
     ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
         Self::bounded(
             async {
+                self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
-                crate::track_requests::resolve_target_on(&mirror, kind, mbid).await
+                crate::track_requests::resolve_selection_on(
+                    &mirror,
+                    kind,
+                    mbid,
+                    release_mbid,
+                    place,
+                )
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -10452,6 +10963,10 @@ impl crate::turnstile::Verifier for SiteverifyTransport {
                 .with_body(Some(form.finish().into()));
             let request =
                 Request::new_with_init(TURNSTILE_SITEVERIFY_URL, &init).map_err(|_| ())?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Open: this waits for Turnstile without a limit. A limit would change sign-in."
+            )]
             let mut response = Fetch::Request(request).send().await.map_err(|_| ())?;
             if response.status_code() != 200 {
                 return Err(());
@@ -10520,6 +11035,10 @@ impl WorkerStripeTransport {
             init.with_body(Some(req.body.clone().into()));
         }
         let request = Request::new_with_init(&url, &init).map_err(|_| StripeError::transport())?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Open: this waits for Stripe without a limit. A limit would change billing."
+        )]
         let mut response = Fetch::Request(request)
             .send()
             .await
@@ -10599,6 +11118,20 @@ impl crate::stripe::StripeTransport for WorkerStripeTransport {
                 &session_id,
             ))
             .await
+        })
+    }
+    fn list_checkout_sessions(
+        &self,
+        customer_id: String,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = crate::stripe::StripeResult<crate::stripe::CheckoutSessionList>>
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            self.send(&crate::stripe::list_checkout_sessions_request(&customer_id))
+                .await
         })
     }
     fn expire_checkout_session(
@@ -10790,10 +11323,12 @@ fn render(
         .with_headers(headers))
 }
 
+#[cfg(not(feature = "browser-playback-worker"))]
 async fn account_export_response<M, D, N>(
     ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
     req: &handlers::Request,
     collected: &CollectedBody,
+    names_itself: bool,
     trace: &str,
 ) -> WorkerResult<Response>
 where
@@ -10803,6 +11338,9 @@ where
 {
     let cors = |status| cors_headers(status, req.origin.as_deref(), &ctx.cfg.origin);
     let refuse = |error: handlers::Response| render(&error, &cors(error.status), trace);
+    if let Some(refusal) = handlers::refuse_older_page(req, names_itself) {
+        return refuse(refusal);
+    }
     if req.authorization.is_some() {
         return refuse(handlers::not_found());
     }
@@ -10981,6 +11519,10 @@ where
     if let Some(response) = handlers::dbsc::route(ctx, &request, headers).await {
         return response;
     }
+    let names_itself = headers.contains_key(handlers::PAGE_HEADER);
+    if let Some(refusal) = handlers::refuse_older_page(&request, names_itself) {
+        return refusal;
+    }
     let expected_session_binding = headers
         .get(handlers::SESSION_BINDING_HEADER)
         .map(String::as_str);
@@ -11085,6 +11627,13 @@ fn served_display_path(path: &str) -> String {
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/me/devices/{id}/commands".to_string()
+    } else if !cfg!(feature = "browser-playback-worker")
+        && bare
+            .strip_prefix("/v1/me/devices/")
+            .and_then(|rest| rest.strip_suffix("/handoff"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        "/v1/me/devices/{id}/handoff".to_string()
     } else if bare
         .strip_prefix("/v1/releases/")
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
@@ -11266,8 +11815,9 @@ pub(crate) fn route_path(
             Method::Get,
             "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",
         ) => (),
-        (Method::Get, "/v1/radio") => (),
+        (Method::Get, "/v1/radio") | (Method::Post, "/v1/me/playlists") => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
+        (Method::Get, path) if crate::native_rest::track_page_id(path).is_some() => (),
         (Method::Get, path)
             if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
@@ -11279,12 +11829,35 @@ pub(crate) fn route_path(
                         | crate::native_rest::PlaylistRoute::Search
                 )
             ) => {}
+        (Method::Put, path)
+            if matches!(
+                crate::native_rest::playlist_route(path),
+                Some(crate::native_rest::PlaylistRoute::Order(_))
+            ) => {}
         _ => return path,
     }
     match url().as_ref().and_then(url::Url::query) {
         Some(query) if !query.is_empty() => format!("{path}?{query}"),
         _ => path,
     }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+const READY_CHECK_PATH: &str = "/internal/ready-check";
+
+// Only the default fetch handler gets the API's database-region placement.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn dispatch_ready_check(env: &Env) -> WorkerResult<()> {
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_redirect(worker::RequestRedirect::Manual);
+    let response = private_browser_custody::service_fetcher(env, "READY_CHECK")?
+        .fetch(format!("https://nntune-api{READY_CHECK_PATH}"), Some(init))
+        .await?;
+    if response.status() != 204 {
+        return Err(worker::Error::RustError("ready check refused".into()));
+    }
+    Ok(())
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
@@ -11314,16 +11887,18 @@ pub(crate) async fn owner_playable(
     env: &Env,
     db: &impl crate::postgres::PgQuery,
     recordings: &[&str],
+    editions: &[&str],
 ) -> Result<crate::catalogue::Playable, StoreError> {
     let cohort = env_string_raw(env, "PRIVATE_LISTENING_COHORT").ok_or(StoreError)?;
     let policy = crate::private_listening::PrivateListening::parse(&cohort).ok_or(StoreError)?;
     let settings = private_browser_worker::Settings::load(env).ok_or(StoreError)?;
-    let found = crate::private_catalogue_playable::playable_tracks(
+    let found = crate::private_catalogue_playable::audit_tracks(
         db,
         &policy.owner_user_id,
         &policy,
         settings.scope(),
         recordings,
+        editions,
     )
     .await?;
     Ok(found.into_iter().collect())
@@ -11452,6 +12027,7 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
         "secure-session-response",
         "stripe-signature",
         handlers::SESSION_BINDING_HEADER,
+        handlers::PAGE_HEADER,
         "x-nntune-browser-playback",
         "x-nntune-smoke-scope",
     ]
@@ -11640,6 +12216,18 @@ pub async fn dispatch(
         return finish_early(result, "/v1/art/{image}");
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if path == READY_CHECK_PATH {
+        // Only the cron's service binding sets this property. HTTP callers cannot set it.
+        let from_cron = context
+            .props::<serde_json::Value>()
+            .is_ok_and(|p| p["ready_check"] == true);
+        if req.method() != Method::Post || !from_cron {
+            return Response::error("Not found", 404);
+        }
+        boxed(crate::request_fulfilment::ready_check::run(&env, &trace_id)).await;
+        return Ok(Response::empty()?.with_status(204));
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if path == crate::request_fulfilment::runtime::CALLBACK_PATH {
         let result = boxed(crate::request_fulfilment::runtime::receive_callback(
             req, &env,
@@ -11714,7 +12302,6 @@ pub async fn dispatch(
     } else {
         body_cap
     };
-    let collected = collect_worker_body(&mut req, body_cap).await;
     let mut headers_map = read_dispatch_headers(req.headers());
     if let Some(asn) = req.cf().and_then(|cf| cf.asn()) {
         headers_map.insert(crate::ripping::ASN_HEADER.to_owned(), asn.to_string());
@@ -11735,7 +12322,7 @@ pub async fn dispatch(
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         webhook_script: None,
     };
-    let ctx = handlers::Ctx {
+    let mut ctx = handlers::Ctx {
         cfg: &config,
         store: &PgStore {
             app_client: Default::default(),
@@ -11765,10 +12352,40 @@ pub async fn dispatch(
         now: worker::Date::now().as_millis() / 1000,
         source_ip: client_source_ip(&headers_map),
     };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    use crate::request_fulfilment::manual_album::worker as manual_album;
+    // An album track may be 64 MiB, so only the owner's is ever read.
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let album_owner = if manual_album::route(&request.method, &path).is_some() {
+        match boxed(handlers::album_owner(&ctx, &request, &env)).await {
+            Ok(owner) => Some(owner),
+            Err(refusal) => {
+                let cors = cors_headers(refusal.status, request.origin.as_deref(), &config.origin);
+                return finish_early(
+                    render(&refusal, &cors, &trace_id),
+                    "/v1/admin/albums/{release}/{action}",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let body_cap = if album_owner.is_some() {
+        manual_album::TRACK_BODY_CAP
+    } else {
+        body_cap
+    };
+    let collected = collect_worker_body(&mut req, body_cap).await;
+    // A slow body takes time to arrive, so every later check uses the clock after it.
+    ctx.now = worker::Date::now().as_millis() / 1000;
     #[cfg(not(feature = "browser-playback-worker"))]
     if req.method() == Method::Get && path.starts_with(crate::catalogue_share::PREFIX) {
-        let query = req.url().ok().is_some_and(|url| url.query().is_some());
-        let response = boxed(catalogue_share_public::serve(ctx.store, &path, query)).await;
+        let url = req.url()?;
+        let target = url
+            .query()
+            .map_or_else(|| path.clone(), |q| format!("{path}?{q}"));
+        let response = boxed(catalogue_share_public::serve(ctx.store, &target)).await;
         return finish_early(render(&response, &[], &trace_id), "/v1/share/{kind}/{mbid}");
     }
     if let Some(target) = catalogue_art::Target::path(&request.path) {
@@ -11776,8 +12393,11 @@ pub async fn dispatch(
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
         return finish_early(result, "/v1/{catalogue}/artwork");
     }
+    #[cfg(not(feature = "browser-playback-worker"))]
     if request.method == "POST" && request.path == handlers::account_export::PATH {
-        let result = account_export_response(&ctx, &request, &collected, &trace_id).await;
+        let names_itself = headers_map.contains_key(handlers::PAGE_HEADER);
+        let result =
+            account_export_response(&ctx, &request, &collected, names_itself, &trace_id).await;
         return finish_early(result, handlers::account_export::PATH);
     }
     if !cfg!(feature = "browser-playback-worker") {
@@ -11877,6 +12497,10 @@ pub async fn dispatch(
         collected,
         request,
         async |collected_request| {
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if let Some(owner) = album_owner.as_deref() {
+                return boxed(handlers::manual_album(owner, collected_request, &env)).await;
+            }
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
             if let Some(plan) = music_fixture.as_ref() {
                 return boxed(handlers::publish_music_fixture(

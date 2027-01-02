@@ -1,5 +1,8 @@
 """Apply the live projector's row changes over an immutable packed snapshot."""
 
+from typing import BinaryIO
+
+from live_projection import Projection
 from refresh import TABLES, emit
 
 STATE = "mb_pruned.mb_cc0_refresh_state"
@@ -28,7 +31,7 @@ CURRENT = {
 }
 
 
-def packed(rows):
+def packed(rows: Projection) -> Projection:
     """The projected rows that the packed snapshot holds. It has no audio-only links and no URL without a link.
 
     The projector returns every link of each URL in scope, so a URL whose first link appears or whose last link goes
@@ -39,7 +42,7 @@ def packed(rows):
             "url": {key: row for key, row in rows["url"].items() if key[0] in linked}}
 
 
-def write_compact_changes(sql):
+def write_compact_changes(sql: BinaryIO):
     for table, (names, indices, _) in TABLES.items():
         columns = names.split()
         key_columns = [columns[i] for i in indices]
@@ -62,16 +65,22 @@ def write_compact_changes(sql):
         values = ",".join(columns)
         using_columns = ",".join(f"changes.{name}" for name in columns)
         updates = ",".join(f"{name}=EXCLUDED.{name}" for i, name in enumerate(columns) if i not in indices)
-        title_column, title, title_join = "", "", ""
+        extra_column, extra_value, extra_join = "", "", ""
         if table == "recording":
-            title_column = ",base_title"
-            title = ",base.title"
-            title_join = "LEFT JOIN LATERAL mb_pruned.base_recording_lookup(ARRAY[changes.mbid]) base ON true"
-        emit(sql, f"INSERT INTO mb_pruned.delta_{table} ({values},deleted{title_column})",
-             f"SELECT {using_columns},changes.deleted{title} FROM (",
+            extra_column = ",base_title"
+            extra_value = ",base.title"
+            extra_join = "LEFT JOIN LATERAL mb_pruned.base_recording_lookup(ARRAY[changes.mbid]) base ON true"
+        elif table == "release":
+            # Release disambiguation comes from the dump loader, outside the replay projection.
+            extra_column = ",disambiguation"
+            extra_value = ",live.disambiguation"
+            updates += ",disambiguation=EXCLUDED.disambiguation"
+            extra_join = "LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[changes.mbid]) live ON true"
+        emit(sql, f"INSERT INTO mb_pruned.delta_{table} ({values},deleted{extra_column})",
+             f"SELECT {using_columns},changes.deleted{extra_value} FROM (",
              f"SELECT {values},false AS deleted FROM new_{table}",
              f"UNION ALL SELECT {values},true FROM old_{table} old",
              f"WHERE NOT EXISTS (SELECT FROM new_{table} new WHERE ({','.join('new.' + c for c in key.split(','))})",
              f"IS NOT DISTINCT FROM ({','.join('old.' + c for c in key.split(','))}))",
-             f") changes {title_join} WHERE true ON CONFLICT ({key}) DO UPDATE SET deleted=EXCLUDED.deleted"
+             f") changes {extra_join} WHERE true ON CONFLICT ({key}) DO UPDATE SET deleted=EXCLUDED.deleted"
              f"{',' + updates if updates else ''};")

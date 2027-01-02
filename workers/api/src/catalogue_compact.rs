@@ -1,4 +1,12 @@
-use crate::catalogue::{display_title, display_title_join};
+use crate::catalogue::{display_title, track_title, TrackTitles};
+
+macro_rules! packed_display_title_join {
+    () => {
+        " LEFT JOIN mb_pruned.mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
+    };
+}
+
+pub(crate) use packed_display_title_join;
 
 // `to_regclass` would raise for a reader without USAGE on `mb_pruned`, which is every
 // reader until the marker exists.
@@ -73,7 +81,7 @@ pub(crate) const LIBRARY_ENRICHMENT: &str = concat!(
            NULL::smallint AS medium_no, NULL::smallint AS track_no,
            NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name
     FROM mb_pruned.mb_recording_lookup($2::uuid[]) rec",
-    display_title_join!(),
+    packed_display_title_join!(),
     "
     UNION ALL
     SELECT 'track', r.recording_mbid::text, NULL, NULL, r.release_mbid::text,
@@ -126,15 +134,16 @@ pub(crate) const RELEASES_WITH_GROUP: &str = "
     ORDER BY r.mbid LIMIT $2";
 
 pub(crate) const RELEASE: &str = "
-    SELECT r.mbid::text, r.title, r.release_type, r.year,
+    SELECT r.mbid::text, r.title, to_jsonb(r) ->> 'disambiguation' AS disambiguation, r.release_type, r.year,
            r.artist_mbid::text, a.name AS artist_name, r.release_group_mbid::text
     FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid]) r
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true";
 
-pub(crate) const RELEASE_TRACKS: &str = concat!(
+const RELEASE_TRACKS: &str = concat!(
     "
     WITH tracks AS MATERIALIZED (
-        SELECT recording_mbid, medium_no, track_no
+        SELECT recording_mbid, medium_no, track_no, title,
+               count(*) OVER () <= $2 AS complete_listing
         FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
         ORDER BY medium_no, track_no, recording_mbid LIMIT $2
     ), releases AS MATERIALIZED (
@@ -143,13 +152,13 @@ pub(crate) const RELEASE_TRACKS: &str = concat!(
     performers!("t.recording_mbid", "tracks t LEFT JOIN releases r ON true"),
     "
     SELECT t.recording_mbid::text, ",
-    display_title!(),
-    " AS title, rec.duration_ms, t.medium_no, t.track_no,
+    track_title!(),
+    " AS title, rec.duration_ms, t.medium_no, t.track_no, t.complete_listing,
            a.mbid::text AS artist_mbid, a.name AS artist_name
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
       ON rec.mbid = t.recording_mbid",
-    display_title_join!(),
+    packed_display_title_join!(),
     "
     LEFT JOIN releases r ON true",
     performer_join!("t.recording_mbid"),
@@ -162,7 +171,7 @@ macro_rules! member_tracks {
         concat!(
             "
     WITH tracks AS MATERIALIZED (
-        SELECT r.rel, t.recording_mbid, t.medium_no, t.track_no
+        SELECT r.rel, t.recording_mbid, t.medium_no, t.track_no, t.title
         FROM (SELECT DISTINCT unnest($1::uuid[]) AS rel) r
         CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(r.rel) t
         JOIN unnest($1::uuid[], $2::uuid[]) AS member(rel, rec)
@@ -183,13 +192,13 @@ macro_rules! member_tracks {
             ),
             "
     SELECT t.rel::text AS release_mbid, t.recording_mbid::text, ",
-            display_title!(),
+            track_title!(),
             " AS title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title,
            a.mbid::text AS artist_mbid, a.name AS artist_name
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
       ON rec.mbid = t.recording_mbid",
-            display_title_join!(),
+            packed_display_title_join!(),
             "
     JOIN releases r ON r.mbid = t.rel",
             performer_join!("t.recording_mbid"),
@@ -199,9 +208,24 @@ macro_rules! member_tracks {
     };
 }
 
-pub(crate) const TRACKS: &str = member_tracks!("", "$3");
-pub(crate) const TRACKS_PAGE: &str = member_tracks!(
+const TRACKS: &str = member_tracks!("", "$3");
+const TRACKS_PAGE: &str = member_tracks!(
     "WHERE $3::text IS NULL
            OR (r.rel, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2)",
     "$6"
 );
+
+pub(crate) fn release_tracks(titles: TrackTitles) -> &'static str {
+    static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    titles.shown(&RECORDED, RELEASE_TRACKS)
+}
+
+pub(crate) fn tracks_page(titles: TrackTitles) -> &'static str {
+    static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    titles.shown(&RECORDED, TRACKS_PAGE)
+}
+
+pub(crate) fn tracks(titles: TrackTitles) -> &'static str {
+    static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    titles.shown(&RECORDED, TRACKS)
+}
