@@ -524,7 +524,10 @@ fn is_follow_up(job: &FulfilmentJob) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreError;
 
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "Worker adapters can return futures that are local to the isolate"
+)]
 pub trait FulfilmentStore {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;

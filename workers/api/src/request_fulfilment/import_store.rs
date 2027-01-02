@@ -139,7 +139,10 @@ async fn ready(
 
 /// Calls `flac_import_record` for one import through `query`, and refuses an
 /// import the entry point did not verify.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Import operations take each storage and write input explicitly"
+)]
 async fn record_import(
     query: impl AsyncFnOnce(&str, &[Param<'_>]) -> Result<Row, Error>,
     scope: Scope<'_>,
@@ -206,7 +209,10 @@ async fn record_import(
 }
 
 /// Records the import and every cover it carries, committed before uploads.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Import operations take each storage and write input explicitly"
+)]
 pub(crate) async fn record(
     writer: &mut Client,
     scope: Scope<'_>,

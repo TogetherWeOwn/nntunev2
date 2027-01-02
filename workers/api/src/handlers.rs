@@ -183,7 +183,10 @@ pub(crate) fn admitted_stream_origin(api_origin: &str, origin: Option<&str>) -> 
 }
 
 impl Config {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The handler takes its request context and injected services explicitly"
+    )]
     pub fn new(
         rp_id: &str,
         origin: &str,
@@ -599,7 +602,10 @@ pub enum BrowserPlayAccess {
     Denied,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The handler takes its request context and injected services explicitly"
+)]
 pub trait Store {
     fn browser_playback_enabled(&self) -> bool {
         false
@@ -1620,7 +1626,10 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError>> {
         async { Err(StoreError) }
     }
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The handler takes its request context and injected services explicitly"
+    )]
     fn admin_set_track_request_plan_feature(
         &self,
         _actor_user_id: &str,
@@ -1683,7 +1692,10 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The handler takes its request context and injected services explicitly"
+    )]
     fn create_track_request(
         &self,
         _user_id: &str,
@@ -1775,7 +1787,10 @@ pub trait Store {
     ) -> impl Future<Output = Result<u64, StoreError>> {
         async { Err(StoreError) }
     }
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The handler takes its request context and injected services explicitly"
+    )]
     fn admin_set_track_request_status(
         &self,
         _actor_user_id: &str,
@@ -1801,7 +1816,10 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::track_requests::ReleaseHit>, StoreError>> {
         async { Err(StoreError) }
     }
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "The method returns a future over a typed store response"
+    )]
     fn track_request_release(
         &self,
         _mbid: &str,
@@ -7472,14 +7490,17 @@ mod owner_plans_http;
 #[path = "live_requests_http.rs"]
 mod live_requests_http;
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "The receiver is used by the Worker routes")]
 #[path = "listen_history_receiver.rs"]
 mod listen_history_receiver;
 
 #[path = "browser_playback_relay.rs"]
 pub mod browser_playback_relay;
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Playlist helpers are shared by feature-gated routes"
+)]
 #[path = "private_playlists.rs"]
 mod private_playlists;
 
@@ -8166,7 +8187,7 @@ where
     )
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "The proxy is used by the Worker routes")]
 #[path = "admin_flac_proxy.rs"]
 mod admin_flac_proxy;
 #[cfg(feature = "encrypted-upload-caller")]
@@ -17708,7 +17729,10 @@ pub(crate) mod tests {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The handler takes its request context and injected services explicitly"
+    )]
     fn test_invoice(
         id: &str,
         customer: &str,
@@ -37413,10 +37437,10 @@ pub(crate) mod tests {
              README + caller updates plus this pin"
         );
 
-        fn drive<F: Future>(mut future: F) -> F::Output {
+        fn drive<F: Future>(future: F) -> F::Output {
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
-            let mut future = unsafe { std::pin::Pin::new_unchecked(&mut future) };
+            let mut future = std::pin::pin!(future);
             let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
             loop {
                 if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut cx) {

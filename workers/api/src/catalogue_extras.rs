@@ -1,4 +1,11 @@
-#![cfg_attr(feature = "browser-playback-worker", allow(dead_code, unused_imports))]
+#![cfg_attr(
+    feature = "browser-playback-worker",
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "The playback-only build excludes the catalogue and account routes"
+    )
+)]
 
 use std::collections::HashMap;
 

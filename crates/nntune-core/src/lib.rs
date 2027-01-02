@@ -18,32 +18,68 @@ pub mod digest_readback;
 mod digest_test_fixture;
 pub mod digest_verifier;
 pub mod flac_check;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_continuity;
 #[cfg(feature = "fingerprint")]
 mod flac_fingerprint;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_frame;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_frame_footer;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_frame_header;
 pub mod flac_import;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_preamble;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_predictor;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_prepare;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_residual;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_samples;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_stereo;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_stream;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The internal FLAC parser exposes staged decoding helpers"
+)]
 mod flac_subframe;
 #[cfg(test)]
 mod flac_test_writer;

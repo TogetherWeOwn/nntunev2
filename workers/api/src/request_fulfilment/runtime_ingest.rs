@@ -698,7 +698,10 @@ pub(crate) struct Stored {
 /// key, and stage it: it takes no position until its release publishes it.
 /// If the writer loses access mid-tick, retry after rollout instead of
 /// treating the file as rejected.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The runtime adapter forwards separate ingest and service inputs"
+)]
 pub(crate) async fn store_import<R, S, B, O>(
     uploader: &Uploader<'_, R, S>,
     writer: &mut Client,
@@ -737,7 +740,10 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The runtime adapter forwards separate ingest and service inputs"
+)]
 async fn store<R, S, B, O>(
     uploader: &Uploader<'_, R, S>,
     writer: &mut Client,

@@ -105,7 +105,10 @@ async fn authorized(
     .map_err(|_| StoreError)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Playback authorization takes the caller and lease inputs explicitly"
+)]
 pub(crate) fn mint_grant(
     secret: &[u8],
     user: &str,
@@ -146,7 +149,10 @@ pub mod browser;
 pub mod live;
 
 impl PrivatePlayback<'_> {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Playback authorization takes the caller and lease inputs explicitly"
+    )]
     pub async fn issue(
         &self,
         db: &mut impl PgConnect,

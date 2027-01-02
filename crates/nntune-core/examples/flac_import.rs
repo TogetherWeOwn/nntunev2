@@ -66,11 +66,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(64 << 10);
     let out = args.next();
     let mut file = File::open(&path)?;
+    let mut stdout = std::io::stdout().lock();
     let started = Instant::now();
     let imported = match import(&mut file, chunk)? {
         Ok(imported) => imported,
         Err(error) => {
-            println!("{}", json!({ "file": path, "error": format!("{error:?}") }));
+            writeln!(
+                stdout,
+                "{}",
+                json!({ "file": path, "error": format!("{error:?}") })
+            )?;
             return Ok(());
         }
     };
@@ -80,7 +85,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?;
     let source = &imported.source;
     let audio = &imported.audio;
-    println!(
+    writeln!(
+        stdout,
         "{}",
         json!({
             "file": path,
@@ -117,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "fingerprint": fingerprint(&imported),
             "import_seconds": import_seconds,
         })
-    );
+    )?;
     Ok(())
 }
 
