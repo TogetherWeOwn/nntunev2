@@ -250,8 +250,11 @@ fn import_item(item: ImportItem) -> Option<ImportRow> {
         .iter()
         .filter(|m| is_mbid(m))
         .map(|m| m.to_ascii_lowercase())
-        .take(MAX_TRACKS)
-        .collect();
+        .take(MAX_TRACKS + 1)
+        .collect::<Vec<_>>();
+    if tracks.len() > MAX_TRACKS {
+        return None;
+    }
     Some(ImportRow {
         local_id,
         name: imported_name(&item.name),

@@ -929,7 +929,10 @@ async fn write(
                         return Ok(Outcome::Invalid(why));
                     }
                 }
-                mapping.push(json!({"local_id": item.local_id, "id": id}));
+                // A retry can find a playlist made by an older, deduplicating API.
+                let track_count = count(tx, COUNT_TRACKS, &id).await?;
+                mapping
+                    .push(json!({"local_id": item.local_id, "id": id, "track_count": track_count}));
             }
             if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
                 return Ok(Outcome::Invalid("too many playlists"));

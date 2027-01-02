@@ -98,7 +98,9 @@ async function answer(path: string, method: string, headers: HeadersInit | undef
 		if (status === 422 || status === 412) return Response.json({}, { status });
 		sent.push(...playlists.map((playlist: object) => ({ by: of, ...playlist })));
 		if (takes) for (const { local_id, track_mbids } of playlists) if (!kept.some((row) => row.of === of && row.local_id === local_id)) kept.push({ of, local_id, track_mbids });
-		return Response.json({}, { status });
+		return Response.json({ playlists: playlists.map(({ local_id }: { local_id: string }) => ({
+			local_id, id: local_id, track_count: kept.find((row) => row.of === of && row.local_id === local_id)?.track_mbids.length
+		})) }, { status });
 	}
 	const own = () => Response.json({ items: library.filter((entry) => entry.of === of).map(({ row }) => row), ...(api !== 'today' && { session_binding: name }) });
 	if (path === '/v1/me/library') return own();

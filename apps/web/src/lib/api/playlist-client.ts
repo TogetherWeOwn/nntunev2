@@ -268,7 +268,16 @@ export class PlaylistClient extends ApiClient {
 
 	/** `signIn` is the session binding that the playlists belong to. The server refuses them with 412 if the request goes out with the cookie of another sign-in. */
 	async importPlaylists(playlists: readonly LocalPlaylist[], signIn: string): Promise<void> {
-		await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { session_binding: signIn, playlists });
+		const result = record(await this.playlistJson<unknown>(`${PLAYLISTS}/import`, 'POST', { session_binding: signIn, playlists }));
+		// Older servers returned only IDs and could silently collapse repeated songs.
+		const rows = result?.playlists;
+		if (!Array.isArray(rows) || rows.length !== playlists.length || !playlists.every(({ local_id, track_mbids }, i) => {
+			const row = record(rows[i]);
+			return row?.local_id === local_id.trim() && row.track_count === track_mbids.length;
+		})) {
+			console.warn('Playlist import did not confirm every track. Keeping device copies.');
+			throw invalidPlaylists(200);
+		}
 	}
 
 	/** Reads only. `playlist_id` names the playlist this file already made, if any. */

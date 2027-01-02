@@ -321,6 +321,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     let first = done(&mut db, &alice, import()).await;
     let again = done(&mut db, &alice, import()).await;
     assert_eq!(first, again);
+    assert_eq!(first["playlists"][0]["track_count"], 3);
     let imported = first["playlists"][0]["id"].as_str().unwrap().to_owned();
     let reopened = done(&mut db, &alice, Command::Read(&imported)).await;
     assert_eq!(tracks(&reopened), [a.clone(), b.clone()]);

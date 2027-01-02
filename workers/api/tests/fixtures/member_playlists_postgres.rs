@@ -133,6 +133,29 @@ impl<S: Store + SingleUseStore> Listener<S> {
 }
 
 #[tokio::test]
+async fn retry_reports_the_stored_count_without_replaying_an_older_import() {
+    let db = connect().await;
+    let alice = listener(&db).await;
+    let id = alice.import("old", &[1, 2]).await;
+    let (status, body) = alice.send_import("old", &[1, 2, 1]).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["playlists"][0]["id"], id);
+    assert_eq!(body["playlists"][0]["track_count"], 2);
+    alice.holds(&[(&id, "Old player", None, &[1, 2])]).await;
+}
+
+#[tokio::test]
+async fn oversized_legacy_import_rejects_the_whole_playlist() {
+    let db = connect().await;
+    let alice = listener(&db).await;
+    let mut songs = vec![1; 5000];
+    songs.push(2);
+    let (status, _) = alice.send_import("large", &songs).await;
+    assert_eq!(status, 422);
+    alice.holds(&[]).await;
+}
+
+#[tokio::test]
 async fn an_import_and_a_saved_daylist_stay_apart_whatever_the_import_is_called() {
     let db = connect().await;
     let ids = [
