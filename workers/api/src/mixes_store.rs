@@ -65,7 +65,9 @@ const EDITIONS_SQL: &str = concat!(
     "\
 SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
     r.mbid::text AS release_mbid, r.title AS release, r.year, \
-    ra.mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
+    CASE WHEN r.mbid IS NOT NULL THEN ra.mbid::text END AS artist_mbid, \
+    CASE WHEN r.mbid IS NOT NULL THEN a.name END AS artist, \
+    CASE WHEN r.mbid IS NOT NULL THEN a.country::text END AS country, \
     t.medium_no, t.track_no \
 FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::smallint[], $4::smallint[]) \
     AS w(k, edition, disc, slot) \

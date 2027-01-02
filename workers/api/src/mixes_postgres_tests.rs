@@ -90,7 +90,7 @@ async fn compilation_tracks_keep_the_release_and_credit_the_performer() {
         CREATE TEMP VIEW mb_release(mbid, title, year, release_type, artist_mbid, release_group_mbid) AS
             SELECT md5(n::text)::uuid, 'Release ' || n, 2000+n, 'Album'::text,
                 CASE WHEN n = 1 THEN '89ad4ac3-39f7-470e-963a-56509c546377'::uuid
-                     ELSE md5('artist')::uuid END, NULL::uuid
+                     ELSE md5('artist')::uuid END, md5('group ' || n)::uuid
             FROM generate_series(1,3) n;
         CREATE TEMP VIEW mb_track(release_mbid, recording_mbid, medium_no, track_no) AS
             SELECT mbid, md5('song')::uuid, 1::smallint, 2::smallint FROM mb_release;
@@ -98,7 +98,7 @@ async fn compilation_tracks_keep_the_release_and_credit_the_performer() {
     ).await.unwrap();
     let ids = db
         .query_one(
-            "SELECT md5('song'), md5('1'), md5('artist')::uuid::text",
+            "SELECT md5('song'), md5('1'), md5('artist')::uuid::text, md5('missing release')",
             &[],
         )
         .await
@@ -118,5 +118,24 @@ async fn compilation_tracks_keep_the_release_and_credit_the_performer() {
         assert_eq!(row.get::<_, String>("artist_mbid"), ids.get::<_, String>(2));
         assert_eq!(row.get::<_, String>("artist"), "Performer");
         assert_eq!(row.get::<_, String>("country"), "GB");
+    }
+
+    let missing_releases = vec![ids.get::<_, String>(3)];
+    let row = db
+        .query_one(
+            EDITIONS_SQL,
+            &[&recordings, &missing_releases, &vec![1_i16], &vec![2_i16]],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>("title"), "Song");
+    for column in [
+        "release_mbid",
+        "release",
+        "artist_mbid",
+        "artist",
+        "country",
+    ] {
+        assert_eq!(row.get::<_, Option<String>>(column), None, "{column}");
     }
 }
