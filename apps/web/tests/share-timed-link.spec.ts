@@ -517,7 +517,7 @@ for (const [path, title] of [
 			await signIn(page, origin, []);
 			await page.route(`${origin}/v1/release-groups/${album.mbid}*`, (route) => route.fulfill({ json: { album, tracks: [song], versions: [] } }));
 			await page.route(`${origin}/v1/me/playlists`, (route) => route.fulfill({ json: { folders: [], playlists: [playlist] } }));
-			await page.route(`${origin}/v1/me/playlists/${playlist.id}`, (route) => route.fulfill({ json: { ...playlist, track_mbids: [mbid] } }));
+			await page.route(`${origin}/v1/me/playlists/${playlist.id}?positions=0`, (route) => route.fulfill({ json: { ...playlist, track_mbids: [mbid] } }));
 			const session = `${origin}/v1/me/likes/session`;
 			let unavailable = false;
 			await page.route(session, (route) => unavailable ? route.fulfill({ status: 503 }) : route.fallback());
