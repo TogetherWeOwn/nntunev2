@@ -765,7 +765,7 @@ export class ApiClient {
 					return { kind: 'budget', retryAfterSeconds: error.retryAfterSeconds ?? null };
 				}
 				if (error.status === 409 && error.code === 'superseded') return { kind: 'superseded' };
-				if (error.status === 404) return { kind: 'not_found' };
+				if (error.status === 404 && error.code === 'not_found') return { kind: 'not_found' };
 			}
 			throw error;
 		}

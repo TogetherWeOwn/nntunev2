@@ -342,7 +342,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.budgetWait = false;
 	}
 
-	private changeLayout(job: SeekJob, short: boolean): void {
+	private changeLayout(job: SeekJob | null, short: boolean): void {
 		this.dropFlight();
 		this.cache.clear();
 		this.canShorten = false;
@@ -351,7 +351,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.map = new PieceMap(this.durationMs, ms);
 		this.lastIndex = Math.ceil(this.durationMs / ms) - 1;
 		this.maxIndex = this.lastIndex + (this.durationMs % ms === 0 ? 1 : 0);
-		job.piece = this.map.pieceAt(job.ms);
+		if (job) job.piece = this.map.pieceAt(job.ms);
 	}
 
 	private async restartSeek(job: SeekJob): Promise<void> {
@@ -384,10 +384,13 @@ export class Playback extends EventTarget implements EnginePlayback {
 			const fetched = await this.obtain(n, signal);
 			if (signal.aborted || this.closed) return;
 			if (fetched.kind === 'missing') {
-				if (this.shortPieces && this.seekJob && n <= this.lastIndex) {
+				if (this.shortPieces && n <= this.lastIndex) {
 					// Older workers only serve ten-second pieces.
 					this.changeLayout(this.seekJob, false);
-					return this.restartSeek(this.seekJob);
+					if (this.seekJob) return this.restartSeek(this.seekJob);
+					// Let the pump process the new seek reports after this feed returns.
+					void this.seek(this.positionMs());
+					return;
 				}
 				if (n <= this.lastIndex) return this.fail('unavailable');
 				return this.finishInput();
