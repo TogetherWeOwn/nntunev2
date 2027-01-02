@@ -254,7 +254,7 @@ SELECT h.mbid::text AS mbid, coalesce(/* titles:begin */to_jsonb(printed) ->> 't
        t.artist_mbid::text AS artist_mbid, h.artist_name AS artist,
        h.release_mbid::text AS release_mbid, rel.title AS release_title, rel.year, t.duration_ms,
        CASE WHEN h.edition IS NOT NULL THEN printed.medium_no END AS medium_no,
-       CASE WHEN h.edition IS NOT NULL THEN printed.track_no END AS track_no
+       CASE WHEN h.edition IS NOT NULL THEN printed.track_no END AS track_no, h.score::float8 AS score
 FROM (SELECT b.mbid, b.title, b.artist_name, b.release_mbid, b.edition, b.score
       FROM (SELECT DISTINCT ON (c.mbid) c.mbid, coalesce(c.edition, d.title, c.title) AS title,
                    c.artist_name, c.release_mbid, c.edition, c.score

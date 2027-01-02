@@ -323,11 +323,11 @@ fn command<'a>(
     })
 }
 
-fn search_command(raw: &str) -> Option<Command<'static>> {
+pub(crate) fn search_command(raw: &str) -> Option<Command<'static>> {
     let (mut q, mut limit) = (None, None);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
-            "q" if q.is_none() => q = Some(value.into_owned()),
+            "q" if q.is_none() => q = Some(crate::catalogue_search::typed(&value)),
             "limit" if limit.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 limit = Some(value.parse().unwrap_or(0))
             }

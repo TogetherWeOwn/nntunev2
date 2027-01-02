@@ -191,7 +191,7 @@ cand AS (
            OR (position(' ' in $1) > 0 AND $1 <% s.search_text))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[])))
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
-       a.artist_mbid::text AS artist_mbid, h.artist_name AS artist
+       a.artist_mbid::text AS artist_mbid, h.artist_name AS artist, h.score::float8 AS score
 FROM (SELECT c.mbid, c.name, c.artist_name,
              -- An unfinished ASCII word of k = 2 or 3 characters shares its first k
              -- padded trigrams with the title. If the last pair never occurs again,

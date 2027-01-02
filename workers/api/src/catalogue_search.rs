@@ -5,6 +5,7 @@ use tokio_postgres::{
     types::{ToSql, Type},
     Error, Row,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     catalogue::{release_art_path, TrackTitles},
@@ -114,11 +115,17 @@ impl SearchQuery {
     }
 }
 
+/// Collapse whitespace and compose accents before counting code points and parsing tags.
+pub(crate) fn typed(value: &str) -> String {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    words.join(" ").nfc().collect()
+}
+
 pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
     let (mut q, mut limit, mut types, mut playable) = (None, None, Vec::new(), false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
-            "q" if q.is_none() => q = Some(value.split_whitespace().collect::<Vec<_>>().join(" ")),
+            "q" if q.is_none() => q = Some(typed(&value)),
             "limit" if limit.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 limit = Some(value.parse().unwrap_or(0))
             }
@@ -300,15 +307,40 @@ pub(crate) fn searched(q: &str) -> String {
         .join("İ")
 }
 
-/// `q` as the LIKE pattern that finds candidates through the indexes: punctuation is `_`,
-/// any one character. [`exact_pattern`] then holds each mark to its spellings.
+/// PostgreSQL lowercases NFC names without recomposing them. For example, H plus
+/// a line below becomes two characters, while lowercase ẖ is one.
+fn lower_variant(c: char) -> Option<String> {
+    if c.is_ascii() || c.to_uppercase().count() == 1 {
+        return None;
+    }
+    // Uppercase only the base. Full uppercase turns a Greek iota subscript
+    // into a separate capital iota, which cannot compose back into the vowel.
+    let mut parts = std::iter::once(c).nfd();
+    let lower: String = parts
+        .next()?
+        .to_uppercase()
+        .chain(parts)
+        .nfc()
+        .flat_map(char::to_lowercase)
+        .collect();
+    (lower.chars().count() > 1 && lower.nfc().eq([c])).then_some(lower)
+}
+
+/// Keep the first letter literal for the prefix index. `prefixes` reads
+/// both spellings when a capital and its lowercase form compose differently.
 pub(crate) fn like_pattern(q: &str) -> String {
+    like(q, true)
+}
+
+fn like(q: &str, indexed_prefix: bool) -> String {
     let mut pattern = String::new();
     for c in searched(q).chars() {
         // lower('İ') is i on English libc and i plus a dot on English ICU.
         // LIKE has no optional character. The exact pattern checks the original name.
         if c == 'İ' {
             pattern.push_str("i%");
+        } else if (!indexed_prefix || !pattern.is_empty()) && lower_variant(c).is_some() {
+            pattern.push_str("_%");
         } else {
             pattern.push(if spellings(c).is_some() { '_' } else { c });
         }
@@ -316,16 +348,22 @@ pub(crate) fn like_pattern(q: &str) -> String {
     pattern
 }
 
-/// Check the original spelling only where the LIKE pattern uses a wildcard.
+/// Check the original spelling so wildcards cannot match unrelated letters or marks.
 pub(crate) fn exact_pattern(q: &str) -> Option<String> {
     let q = searched(q);
-    let needs_exact = q.chars().any(|c| c == 'İ' || spellings(c).is_some());
+    let needs_exact = q
+        .chars()
+        .any(|c| c == 'İ' || spellings(c).is_some() || lower_variant(c).is_some());
     needs_exact.then(|| {
         let mut pattern = String::new();
         for c in q.chars() {
+            if let Some(other) = lower_variant(c) {
+                pattern.push_str(&format!("(?:{c}|{other})"));
+                continue;
+            }
             let Some(all) = spellings(c) else {
                 match c {
-                    'İ' => pattern.push_str("(?:İ|i\u{307}?)"),
+                    'İ' => pattern.push_str("(?:İ|i\u{307})"),
                     'i' => pattern.push_str("[iİ]"),
                     _ => pattern.push(c),
                 }
@@ -449,7 +487,7 @@ impl From<Error> for Failure {
 }
 
 fn contains(value: &str) -> String {
-    format!("%{}%", like_pattern(value))
+    format!("%{}%", like(value, false))
 }
 
 async fn run<T>(
@@ -463,8 +501,76 @@ async fn run<T>(
     if !wanted {
         return Ok(Vec::new());
     }
-    let rows = search_rows(db, statement, query, only).await?;
-    Ok(rows.iter().map(hit).collect::<Result<_, _>>()?)
+    let mut rows = Vec::new();
+    let mut reads = 0;
+    for spelling in std::iter::once(query).chain(query.decomposed().as_ref()) {
+        for pattern in prefixes(&spelling.text) {
+            reads += 1;
+            rows.extend(search_rows(db, statement, spelling, only, pattern).await?);
+        }
+    }
+    if reads == 1 {
+        return Ok(rows.iter().map(hit).collect::<Result<_, _>>()?);
+    }
+    Ok(ranked(rows, hit, |_| 0)?
+        .into_iter()
+        .take(query.limit)
+        .collect())
+}
+
+impl SearchQuery {
+    // Bind a second spelling only when necessary. Keep indexed columns untouched.
+    fn decomposed(&self) -> Option<Self> {
+        if self.q.is_ascii() {
+            return None;
+        }
+        let q: String = self.q.nfd().collect();
+        if q == self.q {
+            return None;
+        }
+        let (filters, text) = Filters::split(&q);
+        Some(Self {
+            q,
+            filters,
+            text,
+            ..self.clone()
+        })
+    }
+}
+
+pub(crate) fn prefixes(text: &str) -> impl Iterator<Item = String> {
+    let pattern = like_pattern(text);
+    let mut chars = pattern.chars();
+    let alternate = chars.next().and_then(lower_variant).map(|mut other| {
+        other.push_str(chars.as_str());
+        other
+    });
+    std::iter::once(pattern).chain(alternate)
+}
+
+// Stable sorting keeps SQL tie-breaks within each spelling. Keep the highest
+// scoring edition of each recording before applying the caller's limits.
+pub(crate) fn ranked<T>(
+    rows: Vec<Row>,
+    hit: fn(&Row) -> Result<T, Error>,
+    kind: fn(&T) -> u8,
+) -> Result<Vec<T>, Error> {
+    let mut ranked = Vec::new();
+    for row in &rows {
+        let item = hit(row)?;
+        ranked.push((
+            kind(&item),
+            row.try_get::<_, f64>("score")?,
+            row.try_get::<_, String>("mbid")?,
+            item,
+        ));
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+    let mut seen = std::collections::HashSet::new();
+    Ok(ranked
+        .into_iter()
+        .filter_map(|(kind, _, id, item)| seen.insert((kind, id)).then_some(item))
+        .collect())
 }
 
 // Share parameter construction and the overlay query across all three hit types.
@@ -473,9 +579,9 @@ async fn search_rows(
     (kind, editions, pairs): (Kind, Editions, Pairs),
     query: &SearchQuery,
     only: Option<&[String]>,
+    pattern: String,
 ) -> Result<Vec<Row>, Failure> {
     let bound = i64::try_from(query.limit).map_err(|_| Failure::Other)?;
-    let pattern = like_pattern(&query.text);
     let filters = &query.filters;
     let [artist, album, track] = [&filters.artist, &filters.album, &filters.track]
         .map(|value| value.as_deref().map(contains));
@@ -485,7 +591,7 @@ async fn search_rows(
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
     let [genre, label] =
-        [&filters.genre, &filters.label].map(|value| value.as_deref().map(like_pattern));
+        [&filters.genre, &filters.label].map(|value| value.as_deref().map(|q| like(q, false)));
     let text_exact = exact_pattern(&query.text);
     let [artist_exact, album_exact, track_exact, genre_exact, label_exact] = [
         &filters.artist,
@@ -501,15 +607,20 @@ async fn search_rows(
         (&pattern, Type::TEXT),
         (&only, Type::TEXT_ARRAY),
     ];
+    let artist_text;
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
-        Kind::Artists => vec![
-            (&artist, Type::TEXT),
-            (&wide, Type::TEXT),
-            (&genre, Type::TEXT),
-            (&text_exact, Type::TEXT),
-            (&artist_exact, Type::TEXT),
-            (&genre_exact, Type::TEXT),
-        ],
+        Kind::Artists => {
+            artist_text = searched(&query.text);
+            vec![
+                (&artist, Type::TEXT),
+                (&wide, Type::TEXT),
+                (&genre, Type::TEXT),
+                (&text_exact, Type::TEXT),
+                (&artist_exact, Type::TEXT),
+                (&genre_exact, Type::TEXT),
+                (&artist_text, Type::TEXT),
+            ]
+        }
         Kind::Albums => vec![
             (&artist, Type::TEXT),
             (&album, Type::TEXT),
