@@ -1,8 +1,10 @@
 use crate::catalogue::{display_title, track_title, TrackTitles};
 
+/// Keep this as a lookup per recording because PostgreSQL cannot join the packed view by index.
 macro_rules! packed_display_title_join {
     () => {
-        " LEFT JOIN mb_pruned.mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
+        " LEFT JOIN LATERAL (SELECT title FROM mb_pruned.mb_recording_display_title
+                             WHERE recording_mbid = rec.mbid OFFSET 0) dt ON true"
     };
 }
 

@@ -41,14 +41,14 @@ labelled AS MATERIALIZED (
 starts AS MATERIALIZED (
     SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.pop, s.search_text
     FROM (SELECT mbid, title, artist_mbid, artist_name, release_mbid, release_group_mbid, pop,
-                 title || ' ' || coalesce(artist_name, '') AS search_text
+                 title || ' ' || coalesce(artist_name, '') AS search_text, search_text AS indexed
           FROM public.mb_search_track) s
     -- A wide pattern comes from free text. An empty prefix with one would match every title.
     WHERE ($3 <> '' OR $11::text IS NULL)
       AND lower(s.title) LIKE $3 || '%'
       AND ($14::text IS NULL OR s.title ~* ('^' || $14))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR ((s.search_text ILIKE $5 OR s.search_text ILIKE $20) AND (s.artist_name ILIKE $5 OR s.artist_name ILIKE $20)))
+      AND ($5::text IS NULL OR ((s.indexed ILIKE $5 OR s.indexed ILIKE $20) AND (s.artist_name ILIKE $5 OR s.artist_name ILIKE $20)))
       AND ($15::text IS NULL OR s.artist_name ~* $15)
       AND ($6::text IS NULL
            OR (s.release_group_mbid = ANY (ARRAY(SELECT mbid FROM albums))
@@ -56,7 +56,7 @@ starts AS MATERIALIZED (
                AND s.mbid = ANY (ARRAY(SELECT t.recording_mbid FROM albums g
                                        JOIN public.mb_release r ON r.release_group_mbid = g.mbid
                                        JOIN public.mb_track t ON t.release_mbid = r.mbid))))
-      AND ($7::text IS NULL OR ((s.search_text ILIKE $7 OR s.search_text ILIKE $22) AND (s.title ILIKE $7 OR s.title ILIKE $22)))
+      AND ($7::text IS NULL OR ((s.indexed ILIKE $7 OR s.indexed ILIKE $22) AND (s.title ILIKE $7 OR s.title ILIKE $22)))
       AND ($17::text IS NULL OR s.title ~* $17)
       AND (($8::int IS NULL AND NOT $10::bool)
            OR EXISTS (SELECT 1 FROM public.mb_release r
@@ -228,13 +228,11 @@ cand AS (
               HAVING count(*) = $2) - 1.001, 0)) m
     /* editions:end *//* titles:end */
     ),
-scored AS (
-    SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.edition,
-           greatest(similarity(s.title, $1), similarity(s.search_text, $1),
-                    0.8 * word_similarity($1, s.search_text))
-           + CASE WHEN lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14)) THEN 0.35 ELSE 0 END
-           + CASE WHEN lower(s.title) LIKE $3 AND ($14::text IS NULL OR s.title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END
-           + 0.3 * ln(1 + s.pop) AS score
+kept AS MATERIALIZED (
+    SELECT s.mbid, s.title, s.artist_name, s.release_mbid, s.edition, s.search_text,
+           CASE WHEN lower(s.title) LIKE $3 || '%' AND ($14::text IS NULL OR s.title ~* ('^' || $14)) THEN 0.35 ELSE 0 END AS starting,
+           CASE WHEN lower(s.title) LIKE $3 AND ($14::text IS NULL OR s.title ~* ('^' || $14 || '$')) THEN 0.5 ELSE 0 END AS whole,
+           0.3 * ln(1 + s.pop) AS weight
     FROM cand s
     WHERE ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR ((s.search_text ILIKE $5 OR s.search_text ILIKE $20) AND (s.artist_name ILIKE $5 OR s.artist_name ILIKE $20)))
@@ -250,7 +248,21 @@ scored AS (
            OR EXISTS (SELECT 1 FROM public.mb_release r
                       WHERE r.mbid = s.release_mbid
                         AND ($8::int IS NULL OR r.year BETWEEN $8 AND $9)
-                        AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC')))))
+                        AND (NOT $10::bool OR r.year = extract(year FROM now() AT TIME ZONE 'UTC'))))),
+scored AS (
+    -- Apply the score bound across all candidates: a row goes when even a similarity of 1 would score it under a
+    -- full page of others. A common word ("man man") brings 20,000 candidates, and most go here.
+    SELECT k.mbid, k.title, k.artist_name, k.release_mbid, k.edition,
+           greatest(similarity(k.title, $1), similarity(k.search_text, $1),
+                    0.8 * word_similarity($1, k.search_text))
+           + k.starting + k.whole + k.weight AS score
+    FROM kept k
+    WHERE k.starting + k.whole + k.weight >= coalesce((
+        SELECT min(least) FROM (
+            SELECT max(0.8 * word_similarity($1, f.search_text) + f.starting + f.whole + f.weight) AS least
+            FROM (SELECT * FROM kept ORDER BY starting + whole + weight DESC LIMIT 2 * $2) f
+            GROUP BY f.mbid ORDER BY least DESC LIMIT $2) p
+        HAVING count(*) = $2) - 1.001, 0))
 SELECT h.mbid::text AS mbid, coalesce(/* titles:begin */to_jsonb(printed) ->> 'title', /* titles:end */h.title) AS title,
        t.artist_mbid::text AS artist_mbid, h.artist_name AS artist,
        h.release_mbid::text AS release_mbid, rel.title AS release_title, rel.year, t.duration_ms,

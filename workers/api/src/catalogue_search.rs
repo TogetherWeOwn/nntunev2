@@ -60,7 +60,16 @@ macro_rules! search_statement {
 
 const ARTISTS_SQL: &str = search_statement!(include_str!("catalogue_search/artists.sql"));
 const ALBUMS_SQL: &str = search_statement!(include_str!("catalogue_search/albums.sql"));
+const UNICODE_ALBUMS_SQL: &str =
+    search_statement!(include_str!("catalogue_search/albums_unicode.sql"));
 const TRACKS_SQL: &str = search_statement!(include_str!("catalogue_search/tracks.sql"));
+/// The word similarity a row needs to match. A kind's strict rows are the answer when they fill a
+/// page, its loose ones otherwise.
+const STRICT: &str = "0.8";
+const LOOSE: &str = "0.6";
+/// This many distinct words seldom fill a page at [`STRICT`]. Repeats add little selectivity.
+/// Every strict match is also a loose one, so a short loose page needs no strict read.
+const LONG_SEARCH_WORDS: usize = 5;
 const RECORDINGS_SQL: &str = include_str!("catalogue_search/recordings.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,11 +402,16 @@ enum Kind {
 }
 
 impl Kind {
-    fn statement(self, editions: Editions, pairs: Pairs) -> &'static str {
+    fn statement(self, editions: Editions, pairs: Pairs, unicode: bool) -> &'static str {
         static TRACKS: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
         static ALBUMS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        static UNICODE_ALBUMS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         match self {
             Self::Artists => ARTISTS_SQL,
+            Self::Albums if unicode && pairs == Pairs::Read => UNICODE_ALBUMS_SQL,
+            Self::Albums if unicode => {
+                UNICODE_ALBUMS.get_or_init(|| crate::catalogue::cut(UNICODE_ALBUMS_SQL, "pairs"))
+            }
             Self::Albums if pairs == Pairs::Read => ALBUMS_SQL,
             Self::Albums => ALBUMS.get_or_init(|| crate::catalogue::cut(ALBUMS_SQL, "pairs")),
             Self::Tracks => editions.statement(&TRACKS, TRACKS_SQL),
@@ -717,8 +731,16 @@ async fn search_rows(
             (&label.alternate, Type::TEXT),
         ],
     };
-    let params: Vec<_> = base.into_iter().chain(own).collect();
-    db.query_with_overlays(kind.statement(editions, pairs), &params)
+    // Ordinary album reads need neither cross-spelling rank columns nor extra tag bindings.
+    let unicode = !query.text.is_ascii()
+        || [&artist, &album, &genre, &label]
+            .iter()
+            .any(|tag| tag.alternate.is_some());
+    let mut params: Vec<_> = base.into_iter().chain(own).collect();
+    if matches!(kind, Kind::Albums) && !unicode {
+        params.truncate(17);
+    }
+    db.query_with_overlays(kind.statement(editions, pairs, unicode), &params)
         .await
         .map_err(Failure::from)
 }
@@ -844,6 +866,17 @@ async fn search_as(
         .map_err(|_| StoreError)
 }
 
+fn try_loose_first(text: &str, editions: Editions) -> bool {
+    if editions == Editions::Searched || text.split(' ').count() < LONG_SEARCH_WORDS {
+        return false;
+    }
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        >= LONG_SEARCH_WORDS
+}
+
 async fn search_once(
     db: &impl PgQuery,
     query: &SearchQuery,
@@ -857,12 +890,18 @@ async fn search_once(
         keep(|o| &o.recordings),
     );
     let several = query.text.contains(' ');
+    let loose_first = try_loose_first(&query.text, editions);
+    let (first, second) = if loose_first {
+        (LOOSE, STRICT)
+    } else {
+        (STRICT, LOOSE)
+    };
     let filters = &query.filters;
     let wants_artists = query.artists && filters.fits_artists();
     let wants_albums = query.albums && filters.fits_albums();
     let wants_tracks = query.tracks && filters.fits_tracks(&query.text);
     let (_, artists, albums, tracks) = try_join4(
-        word_floor(db, several.then_some("0.8")),
+        word_floor(db, several.then_some(first)),
         run(
             db,
             wants_artists,
@@ -895,14 +934,15 @@ async fn search_once(
         tracks,
     };
     let page = query.limit.min(SEARCH_MAX_LIMIT);
-    let short_albums = wants_albums && results.albums.len() < page;
-    let short_tracks = wants_tracks && results.tracks.len() < page;
-    if several && (short_albums || short_tracks) {
+    let again = |wanted: bool, found: usize| several && wanted && (found >= page) == loose_first;
+    let again_albums = again(wants_albums, results.albums.len());
+    let again_tracks = again(wants_tracks, results.tracks.len());
+    if again_albums || again_tracks {
         let (_, albums, tracks) = try_join3(
-            word_floor(db, Some("0.6")),
+            word_floor(db, Some(second)),
             run(
                 db,
-                short_albums,
+                again_albums,
                 (Kind::Albums, editions, pairs),
                 query,
                 albums_only,
@@ -910,7 +950,7 @@ async fn search_once(
             ),
             run(
                 db,
-                short_tracks,
+                again_tracks,
                 (Kind::Tracks, editions, pairs),
                 query,
                 tracks_only,
@@ -918,12 +958,24 @@ async fn search_once(
             ),
         )
         .await?;
-        if short_albums {
+        if again_albums && (!loose_first || albums.len() >= page) {
             results.albums = albums;
         }
-        if short_tracks {
+        if again_tracks && (!loose_first || tracks.len() >= page) {
             results.tracks = tracks;
         }
     }
     Ok(results)
+}
+
+#[test]
+fn loose_first_requires_five_distinct_words_without_edition_search() {
+    assert!(!try_loose_first("love me love me love", Editions::Hidden));
+    assert!(!try_loose_first("Love me like you love", Editions::Shown));
+    assert!(try_loose_first("love me like you do", Editions::Hidden));
+    assert!(try_loose_first(
+        "love me like you do tonight",
+        Editions::Shown
+    ));
+    assert!(!try_loose_first("love me like you do", Editions::Searched));
 }

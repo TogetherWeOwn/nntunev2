@@ -168,7 +168,7 @@ def execute(args: Sequence[str], *, input: str, alternate: str | None, text: str
 
 
 def run_prefix(dsn, kind, query, limit, runs, floor, prefix: str | None, text: str):
-    sql = (SQL / f"{kind}.sql").read_text()
+    sql = (SQL / ("albums_unicode.sql" if kind == "albums" else f"{kind}.sql")).read_text()
     script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
               f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]
     script += [f"EXECUTE q(:'q', {limit}, :'p', {FILTERS[kind]});"] * runs

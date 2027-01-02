@@ -99,7 +99,9 @@ CASTS = {
 SLOW_FILTERS = {
     ("catalogue_search.rs", "mb_search_artist"): {7},
     ("catalogue_search.rs", "mb_search_album"): {5, 6, 7, 9, 11},
-    ("catalogue_search.rs", "mb_search_track"): {5, 7, 8, 10, 12, 13},
+    # The Unicode album statement has the same single-filter plans. Pin its exact SQL.
+    ("catalogue_search.rs:e2aca927", "mb_search_album"): {5, 6, 7, 9, 11},
+    ("catalogue_search.rs", "mb_search_track"): {7, 8, 10, 12, 13},
 }
 # Statements that name the album's artist next to a song, by file and digest. Editing one ends its exception.
 ALBUM_CREDITS = {
@@ -297,6 +299,8 @@ def check(url: str) -> tuple[list[str], str]:
     used = {}
     for place, given, what, message in found:
         file, identity, _ = statements[place]
+        if isinstance(identity, str) and (identity, what) in SLOW_FILTERS:
+            file = identity
         known = identity if what == "credit" else (file, what, given)
         if known not in excepted or used.setdefault(known, place) != place:
             failures.append(f"{place}: {message}")

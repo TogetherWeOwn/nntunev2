@@ -1,7 +1,4 @@
 //! The packed mirror's twins of the statements in `mirror.rs`.
-//!
-//! Barcodes have no packed copy yet (#3288): `mb_release_barcode` stays a table of its own,
-//! and its rows count only for releases the packed mirror still holds.
 
 use super::{title_key_sql, various_artists, whitespace};
 
@@ -28,7 +25,7 @@ pub(super) const RECORDING_HINTS: &str = "
                SELECT DISTINCT CASE WHEN b.barcode LIKE '0%' THEN substr(b.barcode, 2)
                                     ELSE b.barcode END AS ean, t.release_mbid = rec.release_mbid AS own
                FROM mb_pruned.mb_tracks_for_recording(rec.mbid) t
-               JOIN mb_release_barcode b ON b.release_mbid = t.release_mbid
+               JOIN mb_pruned.mb_release_barcode b ON b.release_mbid = t.release_mbid
            ) found ORDER BY own DESC, ean LIMIT 12) AS barcodes
     FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) rec
     LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) r ON true
@@ -46,7 +43,7 @@ pub(super) const RELEASE_HINTS: &str = "
                FROM (SELECT r.mbid UNION
                      SELECT s.mbid
                      FROM mb_pruned.mb_linked_releases(r.release_group_mbid, 'group') AS s(mbid)) e
-               JOIN mb_release_barcode b ON b.release_mbid = e.mbid
+               JOIN mb_pruned.mb_release_barcode b ON b.release_mbid = e.mbid
                GROUP BY 1
            ) found ORDER BY own DESC, ean LIMIT 12) AS barcodes
     FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid]) r
@@ -165,7 +162,7 @@ pub(super) const BARCODE_AT: &str = concat!(
         SELECT r.mbid, COALESCE($1 AND (r.mbid = e.mbid OR (",
     packed_pressing!(),
     ")), false) AS pressing
-        FROM mb_release_barcode b
+        FROM mb_pruned.mb_release_barcode b
         CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]) r
         LEFT JOIN edition e ON true
         WHERE b.barcode = $5 AND EXISTS (SELECT FROM mb_cc0_refresh_state s
@@ -189,11 +186,11 @@ pub(super) const BARCODE_AT: &str = concat!(
 
 pub(super) const GROUP_BARCODE: &str = concat!(
     "WITH ", packed_edition!(), " SELECT EXISTS (
-        SELECT FROM mb_release_barcode b
+        SELECT FROM mb_pruned.mb_release_barcode b
         CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[b.release_mbid]) r
         JOIN edition e ON e.release_group_mbid = r.release_group_mbid
         WHERE b.barcode = $1 AND r.mbid <> e.mbid
-          AND (NOT EXISTS (SELECT FROM mb_release_barcode WHERE release_mbid = e.mbid AND barcode = $1)
+          AND (NOT EXISTS (SELECT FROM mb_pruned.mb_release_barcode WHERE release_mbid = e.mbid AND barcode = $1)
                OR NOT COALESCE(", packed_pressing!(), ", false))
     ) AS known"
 );
@@ -269,9 +266,9 @@ pub(super) const MISNAMED: &str = "
     WHERE CASE c.claim
         WHEN 'isrc' THEN EXISTS (SELECT FROM mb_pruned.mb_isrc_recordings(ARRAY[c.code]))
             AND c.code NOT IN (SELECT mb_pruned.mb_recording_isrcs(c.of::uuid))
-        ELSE (EXISTS (SELECT FROM mb_release_barcode b WHERE b.release_mbid = c.of::uuid)
-            OR EXISTS (SELECT FROM mb_release_barcode b WHERE b.barcode = c.code))
-            AND NOT EXISTS (SELECT FROM mb_release_barcode b
+        ELSE (EXISTS (SELECT FROM mb_pruned.mb_release_barcode b WHERE b.release_mbid = c.of::uuid)
+            OR EXISTS (SELECT FROM mb_pruned.mb_release_barcode b WHERE b.barcode = c.code))
+            AND NOT EXISTS (SELECT FROM mb_pruned.mb_release_barcode b
                 WHERE b.release_mbid = c.of::uuid AND b.barcode = c.code)
     END";
 
