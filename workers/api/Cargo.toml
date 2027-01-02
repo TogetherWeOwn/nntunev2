@@ -30,6 +30,8 @@ nntune-core = { version = "0.1.0", path = "../../crates/nntune-core", default-fe
 nntune-ingest = { version = "0.1.0", path = "../ingest", default-features = false }
 zeroize = { version = "1", features = ["derive"] }
 url = "2"
+percent-encoding = "2"
+unicode-normalization = "0.1"
 subtle = "2"
 p256 = { version = "0.14", default-features = false, features = ["alloc", "arithmetic", "ecdsa"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
@@ -95,11 +97,11 @@ tokio-postgres = { version = "0.7", default-features = false, features = ["runti
 
 [workspace]
 
+# Optimize the API release for the compressed Worker Wasm budget.
 [profile.release]
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 
-# Preserve worker-build's speed optimization. Its implicit release flags
-# also retain Wasm function names, which add bytes to every upload.
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O"]
+wasm-opt = ["-Oz"]

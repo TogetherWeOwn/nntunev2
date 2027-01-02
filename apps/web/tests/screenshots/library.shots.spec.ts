@@ -125,3 +125,27 @@ for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['pho
 		await context.close();
 	});
 }
+
+test('playlist import previews a repeated song once and confirms both positions', async ({ page, origin }) => {
+	await open(page, origin + '?import');
+	const track = { trackName: 'Tide', artistName: 'Quartet', albumName: 'Night', trackUri: 'fixture:track:a' };
+	const file = { playlists: [{ name: 'Road', items: [{ track }, { track }] }] };
+	const names = { title: 'Tide', artist: 'Quartet', album: 'Night' };
+	let confirmed: unknown;
+	await page.route('**/v1/me/playlists/import/preview', async (route) => {
+		expect(route.request().postDataJSON().rows).toEqual([names]);
+		await route.fulfill({ json: { preview: 'receipt', rows: [{ match: 'not_found', choices: [] }] } });
+	});
+	await page.route('**/v1/me/playlists/import/confirm', async (route) => {
+		confirmed = route.request().postDataJSON();
+		await route.fulfill({ json: { id: 'mix', created: true } });
+	});
+	await page.getByLabel('Playlist file').setInputFiles({
+		name: 'Playlist1.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file))
+	});
+	await page.getByRole('button', { name: 'Preview' }).click();
+	await expect(page.getByRole('heading', { name: 'Road' })).toBeVisible();
+	expect(confirmed).toBeUndefined();
+	await page.getByRole('button', { name: 'Import 2 rows' }).click();
+	await expect.poll(() => confirmed).toMatchObject({ name: 'Road', preview: 'receipt', rows: [names, names] });
+});

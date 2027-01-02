@@ -1,8 +1,7 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError } from '../api/client.js';
+import { type ApiClient, ApiError, accountApi as client } from '../api/client.js';
 import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
 import {
-	LIBRARY_SAVED_KEY, parseLegacy, savedEntries, storageOwner, storedLegacy, UNSENT_KEY, UNSENT_TAB_KEY, unsentTabs, type LegacyPlaylist, type SnapshotStorage
+	browserStorage, LIBRARY_SAVED_KEY, parseLegacy, savedEntries, storageOwner, storedLegacy, UNSENT_KEY, UNSENT_TAB_KEY, unsentTabs, type LegacyPlaylist, type SnapshotStorage
 } from './cache.js';
 
 /** Encrypted playlists to import. The name has the mark of their sign-in, or a hash of their tab's context
@@ -21,8 +20,13 @@ const toBase64 = (data: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Arr
 const fromBase64 = (text: string) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
 /** What this browser keeps of a sign-in that can have left it. The server knows it by this too, but it names no sign-in of the member who comes after. */
 export const signInMark = async (binding: string) => toBase64(await digest(fromBase64(binding)));
-const names = (prefix: string) => Object.keys(window.localStorage).filter((name) => name.startsWith(`${prefix}.`));
-const client = (owner: AccountSession) => new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+function requireLocal(): SnapshotStorage {
+	const local = browserStorage('local');
+	if (!local) throw new DOMException('Playlist storage unavailable', 'SecurityError');
+	return local;
+}
+
+const names = (prefix: string) => Object.keys(requireLocal()).filter((name) => name.startsWith(`${prefix}.`));
 const keyOf = (api: ApiClient, mark: string, nonce?: string) => api.post<{ nonce: string; key: string }>('/v1/me/playlists/import/key', { sign_in: mark, ...(nonce && { nonce }) });
 
 const FIRST = 0x3400, BITS = 15;
@@ -64,7 +68,7 @@ async function lock(name: string, key: BufferSource, playlists: readonly Unsent[
 	return [name, pack(new Uint8Array([...iv, ...new Uint8Array(locked)]))];
 }
 async function open(name: string, key: BufferSource): Promise<Unsent[]> {
-	const data = unpack(window.localStorage.getItem(name)!);
+	const data = unpack(requireLocal().getItem(name)!);
 	const text = await crypto.subtle.decrypt(cipher(name, data.slice(0, 12)), await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['decrypt']), data.slice(12));
 	return (JSON.parse(new TextDecoder().decode(text)) as [string, string, string[], string?, string?][])
 		.map(([id, title, trackIds, signIn, under]) => ({ id, title, trackIds, ...(signIn && { signIn }), ...(under && { under }) }));
@@ -89,7 +93,7 @@ const lockFor = async (api: ApiClient, signIn: string | undefined, context: stri
 
 /** Puts parcels in the place of `from`, with the first of `rests` that there is room for. `from` goes last, unless a full storage has no room for both. */
 function put(parcels: readonly Parcel[], from: string, rests: readonly unknown[][]) {
-	const local = window.localStorage, before = local.getItem(from);
+	const local = requireLocal(), before = local.getItem(from);
 	let failed: unknown;
 	for (const full of [false, true]) for (const rest of rests) {
 		try {
@@ -109,7 +113,7 @@ function put(parcels: readonly Parcel[], from: string, rests: readonly unknown[]
 
 /** What is not of `binding`, or waits, or has no known sign-in. The rest is skipped, because the version before reads it. */
 function readable(session: SnapshotStorage, binding: string): Found[] {
-	const tabs = new Map(unsentTabs(session)), [generation, under] = storageOwner(), replaced = !!generation && generation !== window.localStorage.getItem(AUTH_GENERATION_KEY);
+	const tabs = new Map(unsentTabs(session)), [generation, under] = storageOwner(), replaced = !!generation && generation !== requireLocal().getItem(AUTH_GENERATION_KEY);
 	return names(LIBRARY_SAVED_KEY).flatMap((from) => {
 		const context = from.slice(LIBRARY_SAVED_KEY.length + 1), tab = tabs.get(context), playlists: Unsent[] = [], taken = new Set<string>();
 		for (const entry of savedEntries(from)) {
@@ -195,7 +199,7 @@ export async function openOwn(owner: AccountSession): Promise<Opened[]> {
 
 /** The server has these now. */
 export async function forget(signIn: string, ids: readonly string[], opened: readonly Opened[]) {
-	const local = window.localStorage;
+	const local = requireLocal();
 	for (const parcel of opened) {
 		const rest = parcel.playlists.filter(({ id }) => !ids.includes(id));
 		if (rest.length === parcel.playlists.length) continue;

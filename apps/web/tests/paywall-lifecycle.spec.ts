@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { servePublicPlans } from './fixtures/public-plans.js';
 
 const T0 = new Date('2026-10-19T12:00:00Z');
 const PRIVATE_MARKERS: string[] = [];
@@ -244,6 +245,7 @@ for (const dismissal of ['Escape', 'backdrop', 'Not now'] as const) {
 }
 
 test('Upgrade closes and restores focus when its pricing destination is already current', async ({ page }) => {
+	await servePublicPlans(page);
 	await page.route('**/v1/billing/checkout', (route) => route.fulfill({
 		status: 402, contentType: 'application/json', body: JSON.stringify({ code: 'plan_limit_exceeded' })
 	}));

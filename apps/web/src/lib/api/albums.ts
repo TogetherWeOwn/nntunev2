@@ -1,6 +1,7 @@
-import type { ApiClient } from './client.js';
+import type { AdminTrackRequest, ApiClient } from './client.js';
 import { ApiError } from './errors.js';
 import type { Audio, Comment } from '#lib/admin-albums/flac.js';
+import { placeLabel } from '#lib/trackRequests.js';
 
 /** The API refuses a larger track body, so the page refuses it before uploading. */
 export const MAX_TRACK_BYTES = 64 * 1024 * 1024;
@@ -126,15 +127,23 @@ function refusal(cause: ApiError): string | undefined {
  */
 export type HeardAt = 'original' | 'not_the_reference' | 'no_reference' | 'fulfilment_invalid_flac';
 
+type Failure = { message: string; lost: boolean };
+
+/** The owner can't go on until they regain access. A sign-in that is only too old is not renewed by a refresh. */
+function lostAccess(cause: unknown): Failure | undefined {
+	if (!(cause instanceof ApiError) || ![401, 403, 404].includes(cause.status)) return;
+	return { lost: true, message: cause.code === 'reauth_required' ? 'Sign out and sign in again, then reopen this page to upload.'
+		: 'Access was lost. Refresh this page to check access again.' };
+}
+
 /**
  * `lost` means the owner no longer has access, so the remaining uploads should stop. A file refused for its tags is
  * told to fix them only when its audio is the original; otherwise new tags won't save it, and `heard` says why.
  */
-export function trackFailure(cause: unknown, heard: HeardAt): { message: string; lost: boolean } {
+export function trackFailure(cause: unknown, heard: HeardAt): Failure {
+	const lost = lostAccess(cause);
+	if (lost) return lost;
 	const status = cause instanceof ApiError ? cause.status : 0;
-	if ([401, 403, 404].includes(status)) {
-		return { message: 'Access was lost. Refresh this page to check access again.', lost: true };
-	}
 	let message = 'Upload could not be confirmed. Publish again; held tracks are kept.';
 	if (status === 400) message = 'This file could not be read as FLAC.';
 	else if (status === 413) message = 'This track is too large to upload.';
@@ -145,22 +154,20 @@ export function trackFailure(cause: unknown, heard: HeardAt): { message: string;
 	return { message, lost: false };
 }
 
-export function identifyFailure(cause: unknown): { message: string; lost: boolean } {
+export function identifyFailure(cause: unknown): Failure {
+	const lost = lostAccess(cause);
+	if (lost) return lost;
 	const status = cause instanceof ApiError ? cause.status : 0;
-	if ([401, 403, 404].includes(status)) {
-		return { message: 'Access was lost. Refresh this page to check access again.', lost: true };
-	}
 	const refused = status === 409 && cause instanceof ApiError ? refusal(cause) : undefined;
 	return { message: refused ?? 'The files could not be matched. Try again.', lost: false };
 }
 
 const MISSING_SHOWN = 20;
 
-export function completeFailure(cause: unknown): { message: string; lost: boolean } {
+export function completeFailure(cause: unknown): Failure {
+	const lost = lostAccess(cause);
+	if (lost) return lost;
 	const status = cause instanceof ApiError ? cause.status : 0;
-	if ([401, 403, 404].includes(status)) {
-		return { message: 'Access was lost. Refresh this page to check access again.', lost: true };
-	}
 	const gaps = status === 409 && cause instanceof ApiError ? readGaps(cause.body) : undefined;
 	if (gaps) {
 		const list = (label: string, at: AlbumPosition[]) => {
@@ -181,7 +188,7 @@ export function publishedMessage({ tracks, fulfilled, open, reopened }: Publishe
 	// Without `reopened`, any open request may be one reopened by hand, which no rule serves, so nothing is promised.
 	const waiting = open.filter(({ id }) => !reopened?.some((request) => request.id === id));
 	if (waiting.length) {
-		const promise = reopened ? ' Requests other members support are fulfilled automatically once member requests are on.' : '';
+		const promise = reopened ? ' A request closes on its own once every edition its members chose is published and member requests are on.' : '';
 		parts.push(`Still open: ${titles(waiting)}.${promise}`);
 	}
 	if (reopened?.length) {
@@ -254,6 +261,34 @@ export function albumGuidance(view: { heard: boolean; matched: boolean; selected
 	const skipped = view.skipped === 1 ? 'One file that isn’t FLAC was skipped.'
 		: view.skipped ? `${view.skipped} files that aren’t FLAC were skipped.` : '';
 	return [why, next, skipped].filter(Boolean).join(' ');
+}
+
+/** Where on this edition the requested song is still to be uploaded. */
+export const wantedOn = (release: string, { wanted }: AdminTrackRequest) =>
+	wanted.filter((choice) => choice.release_mbid === release && !choice.published).map(({ place }) => placeLabel(place)).join(', ');
+
+/** What publishing this edition would do for the request the owner came from. */
+export function requestNote(target: ListedRelease, request: AdminTrackRequest): string {
+	if (request.status !== 'open') return 'The request is no longer open, so it isn’t waiting for this album.';
+	const reopened = request.reopened ? ['It was reopened by hand, so it stays open until you fulfil or decline it.'] : [];
+	if (request.kind === 'release') {
+		return [target.release === request.mbid ? 'This is the edition the request names.' : 'This isn’t the edition the request names.', ...reopened].join(' ');
+	}
+	const lists = (at?: { medium_no: number; track_no: number } | null) => target.tracks.some((t) =>
+		t.recording === request.mbid && (!at || (t.disc === at.medium_no && t.track === at.track_no)));
+	const here = request.wanted.filter((choice) => choice.release_mbid === target.release);
+	const due = wantedOn(target.release, request), moved = here.filter(({ place, published }) => !published && !lists(place));
+	const others = request.wanted.some((choice) => choice.release_mbid && choice.release_mbid !== target.release && !choice.published);
+	return [
+		!lists() ? `This edition doesn’t have the requested track${here.length ? ', though a member chose it here' : ''}.`
+			: due ? `The requested track is still wanted on this edition: ${due}.`
+			: here.length ? 'What members chose on this edition is already published.'
+			: request.wanted.some((choice) => !choice.release_mbid) ? 'This edition has the requested track. Nobody waiting chose it, but a member who chose no edition will get the track from it.'
+			: `This edition has the requested track, but ${request.wanted.length ? 'everyone waiting chose another edition' : 'nobody is waiting for it'}.`,
+		...(lists() && moved.length ? [`The track isn’t at ${moved.map(({ place }) => placeLabel(place)).join(' or ')} there now, so publishing it can’t complete that choice.`] : []),
+		...(others ? ['The request stays open until the other editions listed above are published too.'] : []),
+		...reopened
+	].join(' ');
 }
 
 /**

@@ -91,10 +91,10 @@ class ComposeTests(unittest.TestCase):
             f'[[migration]]\nfile = "{name}"\ntarget = "app"\n'
             f'sha256 = "{sha}"\n{alias_line}', encoding="utf-8")
 
-    def compose(self, name="0002_alpha.sql", **kwargs):
-        kwargs.setdefault("expect_database", "nntune_apply_test")
+    def compose(self, name="0002_alpha.sql", *, expect_database: str = "nntune_apply_test", record_only: bool = False):
         return apply_migration.compose(
-            self.root / name, self.root / "manifest.toml", "operator (test)", **kwargs)
+            self.root / name, self.root / "manifest.toml", "operator (test)",
+            expect_database=expect_database, record_only=record_only)
 
     def test_compose_refuses_symlinked_sql(self):
         self.fixture()

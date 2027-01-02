@@ -2,10 +2,9 @@
 	import '../design/signed-in.css';
 	import { onDestroy, tick } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiError } from '../api/client.js';
-	import { PlaylistClient, type ImportChoice, type ImportPreviewRow } from '../api/playlist-client.js';
-	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
+	import { playlistClient, type PlaylistClient, type ImportChoice, type ImportPreviewRow } from '../api/playlist-client.js';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
@@ -28,9 +27,9 @@
 	let busy = $state(false);
 	let problem = $state<{ message: string; reference?: string } | null>(null);
 	let operation = new AbortController();
-	let owner: AccountSession | undefined;
-	const account = observeAccountSession(clearFile);
-	onDestroy(() => { operation.abort(); account.dispose(); });
+	let owner: ListenerOwner | undefined;
+	const unsubscribe = listener.onSwitch(clearFile);
+	onDestroy(() => { operation.abort(); unsubscribe(); });
 
 	function resetPreview() {
 		operation.abort();
@@ -64,14 +63,13 @@
 
 	async function choose(event: Event) {
 		if (busy) return;
-		account.prepare();
 		resetPreview();
 		playlists = [];
 		pickedList = 0;
 		const file = (event.currentTarget as HTMLInputElement).files?.[0];
 		if (!file) return;
 		const { signal } = operation;
-		const session = await account.capture();
+		const session = await listener.acquire(signal);
 		if (signal.aborted) return;
 		if (!session?.isCurrent()) return clearFile();
 		owner = session;
@@ -94,7 +92,7 @@
 		busy = true;
 		problem = null;
 		try {
-			const api = new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+			const api = playlistClient(owner);
 			const source = await sourceOf(playlist);
 			const wanted = lookups(playlist.rows);
 			const answers = new Map<string, ImportPreviewRow>();

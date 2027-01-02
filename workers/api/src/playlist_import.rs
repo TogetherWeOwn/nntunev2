@@ -74,8 +74,10 @@ impl From<Vec<Choice>> for Row {
 impl Choice {
     pub fn set_playable(&mut self, available: &Playable) {
         let place = self.place.map(|p| (p.medium_no, p.track_no));
-        let copy = available.exact(&self.track_mbid, &self.release_mbid, place);
-        self.available = copy.is_some();
+        self.available = available.copies(&self.track_mbid).iter().any(|copy| {
+            copy.release.as_deref() == Some(&self.release_mbid)
+                && place.is_none_or(|at| copy.position == Some(at))
+        });
     }
 }
 

@@ -9,6 +9,7 @@ use crate::{
     playlist_import::{Names, Row, MAX_ROWS},
 };
 use hmac::{Hmac, KeyInit, Mac};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 const DEFAULT_NAME: &str = "New playlist";
@@ -30,6 +31,7 @@ struct CreateBody {
     description: Option<String>,
     folder_id: Option<String>,
     track_mbids: Option<Vec<String>>,
+    request_key: Option<String>,
     tracks: Option<Vec<SongBody>>,
 }
 
@@ -47,6 +49,7 @@ struct SongBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SongsBody {
+    request_key: Option<String>,
     track_mbids: Option<Vec<String>>,
     tracks: Option<Vec<SongBody>>,
 }
@@ -82,6 +85,11 @@ fn new_songs(mbids: Option<Vec<String>>, songs: Option<Vec<SongBody>>) -> Option
         _ => None,
     }
 }
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuplicateBody {
+    request_key: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +111,12 @@ struct NameBody {
 #[serde(deny_unknown_fields)]
 struct TracksBody {
     track_mbids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndoEnhanceBody {
+    request_key: String,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +207,24 @@ fn is_mbid(mbid: &str) -> bool {
 fn lower_mbids(mbids: Vec<String>) -> Option<Vec<String>> {
     (mbids.len() <= MAX_TRACKS && mbids.iter().all(|m| is_mbid(m)))
         .then(|| mbids.iter().map(|m| m.to_ascii_lowercase()).collect())
+}
+
+/// The stored key covers the whole request, so a key sent with another one never answers with the wrong playlist.
+pub(super) fn once<'a>(
+    req: &Request,
+    key: Option<String>,
+    command: Command<'a>,
+) -> Result<(u16, Command<'a>), Response> {
+    let Some(key) = key else {
+        return Ok((201, command));
+    };
+    if !is_mbid(&key) {
+        return invalid("invalid request_key");
+    }
+    let body: serde_json::Value = json_body(req)?;
+    let request = serde_json::json!([req.path, body]).to_string();
+    let stored = Sha256::digest(request).to_vec();
+    Ok((201, Command::Once(stored, Box::new(command))))
 }
 
 /// Serde structs also accept positional arrays without the object check.
@@ -312,6 +344,17 @@ fn daylist_slot(query: &str) -> Result<Option<String>, Response> {
     }
 }
 
+/// The hash of the order that a new one changes, in `?from=`. It is not in the body, so an API from before it still saves the new order.
+fn order_from(query: &str) -> Result<Option<String>, Response> {
+    let from = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "from");
+    match from {
+        Some((_, hash)) if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Err(validation_failed("invalid from"))
+        }
+        from => Ok(from.map(|(_, hash)| hash.into_owned())),
+    }
+}
+
 fn command<'a>(
     req: &'a Request,
     route: PlaylistRoute<'a>,
@@ -336,8 +379,9 @@ fn command<'a>(
             let (Some(name), Some(description), Some(tracks)) = (name, description, tracks) else {
                 return invalid("invalid playlist");
             };
-            (
-                201,
+            once(
+                req,
+                body.request_key,
                 Command::Create {
                     name,
                     description,
@@ -345,7 +389,7 @@ fn command<'a>(
                     tracks,
                     daylist: daylist_slot(query)?,
                 },
-            )
+            )?
         }
         ("POST", Import) => {
             let body: ImportBody = json_body(req)?;
@@ -394,18 +438,43 @@ fn command<'a>(
             (200, patch)
         }
         ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
-        ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
+        ("POST", Duplicate(id)) => {
+            let body: DuplicateBody = match req.body.is_empty() {
+                true => DuplicateBody::default(),
+                false => json_body(req)?,
+            };
+            once(req, body.request_key, Command::Duplicate(id))?
+        }
         ("POST", Tracks(id)) => {
             let body: SongsBody = json_body(req)?;
-            let songs = (body.track_mbids.is_some() || body.tracks.is_some())
+            let tracks = (body.track_mbids.is_some() || body.tracks.is_some())
                 .then(|| new_songs(body.track_mbids, body.tracks))
                 .flatten();
-            let Some(songs) = songs else {
+            let Some(tracks) = tracks else {
                 return Err(validation_failed("invalid track_mbids"));
             };
-            (200, Command::AddTracks(id, songs))
+            match body.request_key {
+                Some(key) if is_mbid(&key) && (1..=10).contains(&tracks.len()) => {
+                    (200, Command::Enhance(id, key.to_ascii_lowercase(), tracks))
+                }
+                Some(_) => return invalid("invalid enhance batch"),
+                None => (200, Command::AddTracks(id, tracks)),
+            }
         }
-        ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
+        ("DELETE", Tracks(id)) => {
+            let body: UndoEnhanceBody = json_body(req)?;
+            if !is_mbid(&body.request_key) {
+                return invalid("invalid request_key");
+            }
+            (
+                200,
+                Command::UndoEnhance(id, body.request_key.to_ascii_lowercase()),
+            )
+        }
+        ("PUT", Order(id)) => (
+            204,
+            Command::Reorder(id, track_list(req)?, order_from(query)?),
+        ),
         ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {
             (204, Command::RemoveTrack(id, mbid.to_ascii_lowercase()))
         }
@@ -448,11 +517,11 @@ fn command<'a>(
     })
 }
 
-fn search_command(raw: &str) -> Option<Command<'static>> {
+pub(crate) fn search_command(raw: &str) -> Option<Command<'static>> {
     let (mut q, mut limit) = (None, None);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
-            "q" if q.is_none() => q = Some(value.into_owned()),
+            "q" if q.is_none() => q = Some(crate::catalogue_search::typed(&value)),
             "limit" if limit.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 limit = Some(value.parse().unwrap_or(0))
             }
@@ -488,7 +557,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _) = match preference_authenticate(ctx, req, req.method != "GET").await {
+    let (claims, _) = match member_data_authenticate(ctx, req, req.method != "GET").await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
@@ -896,7 +965,7 @@ where
     if req.method != "GET" {
         return Err(not_found());
     }
-    let (claims, _) = preference_authenticate(ctx, req, false).await?;
+    let (claims, _) = member_data_authenticate(ctx, req, false).await?;
     match ctx
         .store
         .member_playlists(&claims.user_id, ctx.now, Command::ReadCover(id))

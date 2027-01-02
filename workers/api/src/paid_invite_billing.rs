@@ -114,7 +114,7 @@ pub(super) fn selectable_price<'a>(
     livemode: bool,
     plan: &str,
 ) -> Option<&'a str> {
-    if crate::plan_limits::PlanId::parse_id(plan)? == crate::plan_limits::PlanId::Free {
+    if plan == crate::billing::FREE_PLAN_ID {
         return None;
     }
     let mut eligible = bindings

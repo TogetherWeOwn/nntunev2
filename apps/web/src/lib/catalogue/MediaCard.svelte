@@ -1,9 +1,13 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import Artwork from '../player/Artwork.svelte';
 	import type { TrackRequestKind } from '../api/client.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { saved, type SavedKind, type SavedTarget } from '../library/saved.svelte.js';
+	import { listener } from '../listener/index.svelte.js';
+	import { artistImagePath, readAlbum, readArtist } from './client.js';
+	import { togglePublicSave } from './public-save.js';
 	import RequestButton from './RequestButton.svelte';
 
 	let { title, lines = [], art = null, color = null, href, round = false, available = true, onplay, request, save, pin, cover }: {
@@ -15,6 +19,29 @@
 	const isSaved = $derived(!!save && saved.has(save.kind, save.id));
 	const follows = $derived(save?.kind === 'artist');
 	const pinned = $derived(!!pin && saved.isPinned(pin.kind, pin.id));
+
+	function toggleCardSave() {
+		const target = save;
+		if (!target) return;
+		void togglePublicSave({
+			owner: untrack(() => listener.current),
+			wasSaved: isSaved,
+			target,
+			revalidate: async (nextOwner) => {
+				const playableOnly = await catalogueVisibility.playableOnly();
+				if (!nextOwner.isCurrent()) return null;
+				if (target.kind === 'artist') {
+					const fresh = await readArtist(nextOwner, target.id, nextOwner.signal, playableOnly);
+					if (!nextOwner.isCurrent()) return null;
+					return { kind: 'artist', id: target.id, title: fresh.artist.name, subtitle: 'Artist', artPath: artistImagePath(target.id, 250) };
+				}
+				const fresh = await readAlbum(nextOwner, target.id, nextOwner.signal, playableOnly);
+				if (!nextOwner.isCurrent()) return null;
+				const id = target.id.toLowerCase() === fresh.album.mbid ? fresh.album.mbid : (fresh.album.release_mbid ?? fresh.album.mbid);
+				return { kind: 'album', id, title: fresh.album.title, subtitle: fresh.album.artist ?? '', artPath: fresh.album.art_url };
+			}
+		});
+	}
 </script>
 
 <article class="card" class:round>
@@ -23,7 +50,7 @@
 		{#if !available}<span class="chip">Not in catalogue</span>{/if}
 		{#if save}
 			<button type="button" class="toggle" class:on={isSaved} aria-pressed={isSaved} aria-label={`${follows ? 'Follow' : 'Save'} ${title}`}
-				onclick={() => save && saved.toggle(save)}>
+				onclick={toggleCardSave}>
 				<Icon name={isSaved ? 'check' : 'plus'} size={16} />{#if isSaved}<span>{follows ? 'Following' : 'Saved'}</span>{/if}
 			</button>
 		{/if}
@@ -36,7 +63,7 @@
 		<div class="action">
 			{#if available && onplay}
 				<button type="button" class="play" aria-label={`Play ${title}`} onclick={onplay}><Icon name="play" size={20} /></button>
-			{:else if !available && request}
+			{:else if !available && request && catalogueVisibility.showUnavailable}
 				<RequestButton {...request} {title} round />
 			{/if}
 		</div>
@@ -66,6 +93,6 @@
 	.card button.toggle.on { opacity: 1; }
 	.card button.toggle.on :global(svg) { color: var(--nt-accent); }
 	.card:hover button.toggle, .card:focus-within button.toggle { opacity: 1; }
-	@media (hover: none) { .action { display: none; } .card button.toggle { opacity: 1; } }
+	@media (hover: none) { .card button.play { display: none; } .action { opacity: 1; transform: none; } .card button.toggle { opacity: 1; } }
 	@media (prefers-reduced-motion: reduce) { .action { transform: none; } }
 </style>

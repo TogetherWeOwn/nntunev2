@@ -24,7 +24,7 @@ struct Rig {
 impl Rig {
     fn seeded(track: &str, plaintext: Vec<u8>) -> Self {
         let mut cache = ContentCache::new();
-        cache.put_track(track, plaintext);
+        cache.put_track_at(track, plaintext, NOW_UNIX);
         Self {
             pool: Pool::new(1),
             cache,

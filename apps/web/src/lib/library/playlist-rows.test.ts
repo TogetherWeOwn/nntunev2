@@ -3,7 +3,7 @@ import { parseAlbum, type CatalogueTrack } from '../catalogue/client.js';
 import { albumRows, catalogueRow } from '../catalogue/track-rows.js';
 import { queuedTrack } from '../catalogue/play.js';
 import { rowFromCatalogue } from './library-rows.js';
-import { editionTrack, moved, placeChoices, readEditions, recordingIds, savedSongs, trackRow, unavailable, type Edition, type Place } from './playlist-rows.js';
+import { retainedSongs, requestedPlace, editionTrack, moved, placeChoices, readEditions, recordingIds, savedSongs, trackRow, unavailable, type Edition, type Place } from './playlist-rows.js';
 
 it('moves one entry and leaves the list alone when the move goes nowhere', () => {
 	expect(moved(['a', 'b', 'c', 'd'], 0, 2)).toEqual(['b', 'c', 'a', 'd']);
@@ -40,7 +40,7 @@ it('keeps disc two when filing a missing album row and the played copy when fili
 	expect(savedSongs([queuedTrack(song)])).toEqual([{ track_mbid: MBID, track_id: LIBRARY_TRACK }]);
 });
 
-const unplaced = { mbid: MBID, release_mbid: release, place: null };
+const unplaced = { mbid: MBID, release_mbid: release, title: null, artist: null, album: null };
 const placed = { ...unplaced, place: { medium_no: 2, track_no: 1 } };
 
 it('does not turn a repeated recording’s display position into a saved selection', () => {
@@ -61,6 +61,24 @@ it('keeps the saved place on a Liked Songs row and in bulk even when the song di
 		expect(savedSongs([row])).toEqual([expected]);
 		expect(savedSongs([row, trackRow(unavailable(LIBRARY_TRACK))])).toEqual([expected, { track_mbid: LIBRARY_TRACK }]);
 	}
+});
+
+it('asks for a missing song where its release lists it now, after MusicBrainz renumbered it', () => {
+	const listed = { ...unavailable(MBID), release_mbid: release, medium_no: 2, track_no: 9 };
+	expect(requestedPlace(placed, listed)).toEqual({ medium_no: 2, track_no: 9 });
+	expect(requestedPlace(unplaced, listed)).toBeUndefined();
+	expect(requestedPlace({ mbid: MBID }, listed)).toBeUndefined();
+});
+
+it('requires a new edition read when a removed recording returns, even at the same index', () => {
+	const first = { id: MBID, track_mbid: MBID, release_mbid: release, title: null, artist: null, album: null };
+	const other = { ...first, id: LIBRARY_TRACK, track_mbid: LIBRARY_TRACK };
+	const initial = { id: 'a', name: 'Mix', description: '', is_public: false, folder_id: null, track_count: 2, cover_url: null, updated_at: 1, track_mbids: [MBID, LIBRARY_TRACK], entries: [first, other] };
+	const remaining = retainedSongs(initial, [LIBRARY_TRACK]);
+	const readded = retainedSongs(remaining, initial.track_mbids);
+	expect(readded.entries).toEqual([other]);
+	expect(initial.track_mbids.filter((id) => !readded.track_mbids.includes(id))).toEqual([MBID]);
+	expect(retainedSongs(initial, [LIBRARY_TRACK, MBID])).toBe(initial);
 });
 
 it('plays a song a release lists twice only from the place the member chose, through withdrawal and restoration', async () => {

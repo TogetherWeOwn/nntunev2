@@ -10,6 +10,7 @@ async function mockBilling(
 		currentPeriodEnd = null as string | null,
 		subscriptionStatus = 200,
 		usageStatus = 200,
+		canChangePlan = undefined as boolean | undefined,
 		plans = null as Array<Record<string, unknown>> | null
 	} = {}
 ): Promise<void> {
@@ -24,7 +25,8 @@ async function mockBilling(
 				status,
 				currentPeriodEnd,
 				graceUntil: null,
-				cancelAtPeriodEnd: false
+				cancelAtPeriodEnd: false,
+				canChangePlan
 			})
 		})
 	);
@@ -70,11 +72,6 @@ for (const { label, options, notice } of [
 		notice: "We couldn't confirm an active plan"
 	},
 	{
-		label: 'unknown plan',
-		options: { planId: 'unknown-plan' },
-		notice: "We couldn't confirm an active plan"
-	},
-	{
 		label: 'paused subscription',
 		options: { status: 'paused' },
 		notice: 'Subscription is paused'
@@ -82,7 +79,7 @@ for (const { label, options, notice } of [
 	{
 		label: 'active free plan (reserved row never entitled)',
 		options: { planId: 'free' },
-		notice: 'Subscription is active'
+		notice: 'Subscription has no current payment'
 	},
 	{
 		label: 'never subscribed',
@@ -116,6 +113,16 @@ for (const { label, options, notice } of [
 	});
 }
 
+// An owner-made plan has no client copy: it keeps its own name, and with no /v1/plans row there is no cap to meter.
+test('an unknown plan id keeps its own name and shows no meter', async ({ page }) => {
+	await mockBilling(page, { planId: 'unknown-plan' });
+	await page.goto('/account/billing');
+
+	await expect(page.locator('main')).toContainText('Current plan: unknown-plan');
+	await expect(page.locator('main')).not.toContainText('Current plan: No plan');
+	await expect(page.getByRole('progressbar')).toHaveCount(0);
+});
+
 test('meter and warnings score against the /v1/plans cap, not the mirror', async ({ page }) => {
 	await mockBilling(page, { streamSecondsMonth: 90 * 3600, plans: planRows(200) });
 	await page.goto('/account/billing');
@@ -129,4 +136,15 @@ test('meter and warnings score against the /v1/plans cap, not the mirror', async
 	await expect(page.locator('main')).not.toContainText("You've crossed 80%");
 	const shown = await page.evaluate(() => localStorage.getItem('nntune:usage-warning:2026-10:80'));
 	expect(shown).toBeNull();
+});
+
+test('a capped member who cannot change plans is offered no upgrade', async ({ page }) => {
+	await mockBilling(page, { streamSecondsMonth: 120 * 3600, canChangePlan: false, plans: planRows(120) });
+	await page.goto('/account/billing');
+
+	const usage = page.getByRole('region', { name: 'Usage for 2026-10' });
+	await expect(usage).toContainText('Streaming: 120.0 / 120 hrs (100%)');
+	await expect(usage).toContainText('New playback pauses until your hours reset');
+	await expect(usage).toContainText('Resets 1 Nov, 00:00 UTC');
+	await expect(page.locator('main')).not.toContainText(/upgrade/i);
 });

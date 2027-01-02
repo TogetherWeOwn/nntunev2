@@ -1,7 +1,6 @@
-use nntune_api::plan_limits::PlanId;
 use nntune_api::plan_limits::{
-    check_concurrent, CONCURRENT_RETRY_AFTER_SECS, DAILY_INGEST_LIMIT, LIMIT_HEADER,
-    PLAN_LIMIT_MESSAGE, RATE_LIMIT_MESSAGE, RESET_HEADER, RETRY_AFTER_HEADER,
+    check_concurrent_with_caps, PlanCaps, CONCURRENT_RETRY_AFTER_SECS, DAILY_INGEST_LIMIT,
+    LIMIT_HEADER, PLAN_LIMIT_MESSAGE, RATE_LIMIT_MESSAGE, RESET_HEADER, RETRY_AFTER_HEADER,
 };
 
 #[test]
@@ -38,9 +37,12 @@ fn concurrent_429_carries_30s_retry_after() {
         CONCURRENT_RETRY_AFTER_SECS, 30,
         "concurrent 429 retry hint must stay exactly 30s"
     );
-    for plan in PlanId::all() {
-        let caps = plan.caps();
-        let denial = check_concurrent(plan, caps.max_concurrent_streams)
+    for max_concurrent_streams in [1, 2, 16] {
+        let caps = PlanCaps {
+            stream_seconds_month: 3600,
+            max_concurrent_streams,
+        };
+        let denial = check_concurrent_with_caps(&caps, caps.max_concurrent_streams)
             .denial()
             .expect("at-cap concurrency must deny");
         assert_eq!(denial.status, 429);
@@ -54,16 +56,16 @@ fn concurrent_429_carries_30s_retry_after() {
         };
         assert!(
             get(LIMIT_HEADER).is_some(),
-            "{plan:?}: 429 must name the limit"
+            "{max_concurrent_streams}: 429 must name the limit"
         );
         assert!(
             get(RESET_HEADER).is_some(),
-            "{plan:?}: 429 must name the reset hint"
+            "{max_concurrent_streams}: 429 must name the reset hint"
         );
         assert_eq!(
             get(RETRY_AFTER_HEADER),
             Some("30"),
-            "{plan:?}: 429 retry-after header must carry exactly 30"
+            "{max_concurrent_streams}: 429 retry-after header must carry exactly 30"
         );
     }
 }
