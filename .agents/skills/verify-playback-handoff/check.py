@@ -66,7 +66,7 @@ GUARDS = {
     "DropsOldReplies": (PLAYER, "sync", "if (Date.now() - sentAt.wall < RIGHT_MS) reply = found;", 2),
     "IgnoresOldSignOffs": (SQL, "REMOVE_SQL", "AND ($3::int8 IS NULL OR visit <= $3)", 2),
     "KeepsNewestVisit": (SQL, "UPSERT_SQL", "visit = GREATEST(d.visit, EXCLUDED.visit)", 2),
-    "KeepsNames": (SQL, "UPSERT_SQL", "SELECT $1, device_id, label, kind, visit, seen_at FROM evicted WHERE solo", 1),
+    "KeepsNames": (SQL, "UPSERT_SQL", "SELECT $1, device_id, label, kind, visit, seen_at, account_session FROM evicted WHERE solo", 1),
     "AloneUnlessItKnows": (SQL, "UPSERT_SQL", "AND ($14 OR NOT EXISTS (", 1),
     "KeepsNewerNames": (SQL, "REMOVE_SQL", "AND NOT (holds AND EXISTS (SELECT 1 FROM public.member_away", 2),
     "KeepsItsLimit": (SQL, "BESIDE_SQL", "OR NOT me.paused AND NOT me.solo", 1),
