@@ -209,6 +209,7 @@
 		};
 		const scrolled = (node: Node) => node instanceof Element ? `${node.scrollLeft},${node.scrollTop}` : `${window.scrollX},${window.scrollY}`;
 		const opened = new Map<Node, string>([[document, scrolled(document)]]);
+		const anchor = invoker.getBoundingClientRect();
 		for (let node = invoker.parentElement; node; node = node.parentElement) opened.set(node, scrolled(node));
 		const scroll = (event: Event) => {
 			if (event.target instanceof Node && menu.contains(event.target)) {
@@ -220,7 +221,17 @@
 			}
 			// A click can scroll its invoker before this listener mounts, with
 			// delivery deferred until the next frame. That is not a new scroll.
-			if (event.target instanceof Node && opened.get(event.target) === scrolled(event.target)) return;
+			if (event.target instanceof Node && opened.has(event.target)) {
+				const position = scrolled(event.target);
+				if (opened.get(event.target) === position) return;
+				// Scroll anchoring can compensate for a layout shift above the
+				// invoker, with up to a pixel of rounding in its position.
+				const current = invoker.getBoundingClientRect();
+				if (Math.abs(current.left - anchor.left) < 1 && Math.abs(current.bottom - anchor.bottom) < 1) {
+					opened.set(event.target, position);
+					return;
+				}
+			}
 			close();
 		};
 		const resize = () => {
