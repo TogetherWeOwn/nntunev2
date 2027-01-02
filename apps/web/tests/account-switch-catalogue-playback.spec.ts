@@ -1086,6 +1086,43 @@ test('search without words does not ask a signed-in listener without a library t
 	await expect(main(page)).toContainText('Sign in to search');
 });
 
+test('search recovers when another tab sends an account event during the first no-library read', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await signIn(page, origin, 'A');
+	const other = await context.newPage();
+	await other.goto(`${origin}/robots.txt`);
+
+	const firstRead = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	await page.route('**/api/library', async (route) => {
+		firstRead.resolve();
+		await release.promise;
+		await route.fulfill({ status: 403, json: { code: 'forbidden', message: 'x', retryable: false } });
+	});
+	const key = 'nntune.library.auth-transition.v1';
+	await page.addInitScript((key) => {
+		addEventListener('storage', (event) => {
+			if (event.key === key) document.documentElement.dataset.accountEvent = 'received';
+		});
+	}, key);
+	let receivedRefusal = false;
+	page.on('response', (response) => {
+		if (response.url() === `${origin}/api/library` && response.status() === 403) receivedRefusal = true;
+	});
+	await page.goto(`${origin}/search`);
+	try {
+		await firstRead.promise;
+		await other.evaluate((key) => localStorage.setItem(key, 'late'), key);
+		await expect(page.locator('html')).toHaveAttribute('data-account-event', 'received');
+	} finally {
+		release.resolve();
+	}
+
+	await expect.poll(() => receivedRefusal).toBe(true);
+	await expect(main(page).getByRole('link', { name: 'New releases', exact: true })).toBeVisible();
+	await expect(main(page)).not.toContainText('Sign in to search');
+});
+
 test('two search pages of a listener without a library do not keep each other asking', async ({ context, page, origin }) => {
 	await serve(context, origin);
 	await refuseLibrary(context, 'A');
