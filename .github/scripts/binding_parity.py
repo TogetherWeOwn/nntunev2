@@ -20,6 +20,7 @@ RESOURCE_KEY = {
     "durable_object": "class_name",
     "service": "service",
     "assets": "directory",
+    "version_metadata": "binding",
     "d1": "database_name",
 }
 
@@ -60,7 +61,7 @@ _KNOWN_TABLES = frozenset(
     {
         "r2_buckets", "kv_namespaces", "hyperdrive",
         "analytics_engine_datasets", "d1_databases", "services",
-        "queues", "durable_objects", "assets",
+        "queues", "durable_objects", "assets", "version_metadata",
     }
 )
 
@@ -127,6 +128,11 @@ def extract_bindings(data):
         raise ParityError("durable_objects: not a table")
     for item in _binding_array(durable_objects, "bindings", "durable_objects.bindings"):
         add(_entry("durable_objects.bindings", item, "durable_object", "name"))
+    if "version_metadata" in data:
+        metadata = data["version_metadata"]
+        if not isinstance(metadata, dict) or set(metadata) != {"binding"}:
+            raise ParityError("version_metadata must be a table containing only binding")
+        add(_entry("version_metadata", metadata, "version_metadata", "binding"))
     assets = data.get("assets", {})
     if not isinstance(assets, dict):
         raise ParityError("assets must be a table")

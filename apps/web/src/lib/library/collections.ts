@@ -13,6 +13,9 @@ export type Collection = {
 	releaseGroupMbid?: string;
 };
 
+// Album detail accepts a release ID when the shelf does not have the group ID.
+export const albumHref = (row: Collection) => `/album/${row.releaseGroupMbid ?? row.id}`;
+
 export const COLLECTION_LIMIT = 50;
 const MBID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 

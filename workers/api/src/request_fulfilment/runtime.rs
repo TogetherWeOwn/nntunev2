@@ -505,9 +505,14 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         }
     };
     let sink = ProgrammaticSink::connect(env, &owner).await?;
-    // New imports stay off, and every request waits untouched, until the
-    // writer holds what delivery needs.
+    // New imports stay off, and every request waits, until the writer holds
+    // what delivery needs. The wait spends none of a job's pull deadline.
     if !sink.ready().await.map_err(|e| e.code)? {
+        let app = connect_fulfilment_app(env)
+            .await
+            .map_err(|_| "fulfilment_database_unavailable")?;
+        (fulfilment_store(env, app, &owner).pause_pulls().await)
+            .map_err(|_| "fulfilment_queue_unavailable")?;
         return Err(reference::NOT_READY);
     }
     let (mut app, mirror) = connect_fulfilment(env)

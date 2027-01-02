@@ -1,5 +1,7 @@
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::poll_fn;
+use std::task::{Poll, Waker};
 
 use nntune_music_source::{
     FetchJob, FetchRequest, FileId, JobId, JobState, MatchOutcome, MusicSource, MusicSourceError,
@@ -11,13 +13,66 @@ use super::{
     Origin, PulledFile, State, StoreError, Target, TargetHints, VerifiedFile,
 };
 
+/// One database connection. It answers asks in the order they were sent, so an ask that nobody
+/// polls holds back every later one. PostgreSQL does this once an ask's rows fill its buffer.
+#[derive(Default)]
+pub struct Connection {
+    sent: Cell<u32>,
+    open: RefCell<VecDeque<(u32, Waker)>>,
+}
+
+impl Connection {
+    async fn answer(&self) {
+        let turn = Turn(self, self.sent.replace(self.sent.get() + 1));
+        let mut sent = false;
+        poll_fn(|cx| {
+            let mut open = self.open.borrow_mut();
+            if !std::mem::replace(&mut sent, true) {
+                open.push_back((turn.1, cx.waker().clone()));
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            if open.front().is_some_and(|(first, _)| *first != turn.1) {
+                return Poll::Pending;
+            }
+            Poll::Ready(())
+        })
+        .await
+    }
+}
+
+/// An ask's place in the order. An ask that is answered or dropped gives it up.
+struct Turn<'a>(&'a Connection, u32);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut open = self.0.open.borrow_mut();
+        open.retain(|(ask, _)| *ask != self.1);
+        if let Some((_, next)) = open.front() {
+            next.wake_by_ref();
+        }
+    }
+}
+
+/// `track` under its own barcode, as `id@upc/disc`.
+fn barcode_key(track: &SourceTrack) -> Option<String> {
+    let upc = track.upc.as_ref()?.as_str();
+    let disc = track.disc_number.unwrap_or(0);
+    Some(format!("{}@{upc}/{disc}", track.source_id))
+}
+
 #[derive(Default)]
 pub struct MemoryMirror {
+    /// Set to answer as one connection does. Otherwise every ask is answered at once.
+    pub connection: Option<Connection>,
     pub hints: BTreeMap<String, TargetHints>,
+    /// By source id, or by `id@upc/disc`. As in `match_track`, only a barcode
+    /// gives a [`MatchOutcome::Match`], so one under a bare id is ignored.
     pub outcomes: BTreeMap<String, MatchOutcome>,
     pub reject_albums: bool,
     pub album_edition: Option<super::AlbumMatch>,
     pub carriers: Vec<String>,
+    /// By `id@upc/disc`.
     pub barcodes: BTreeMap<String, MatchOutcome>,
     pub albums: BTreeMap<String, MatchOutcome>,
     pub other_editions: BTreeSet<String>,
@@ -26,22 +81,29 @@ pub struct MemoryMirror {
     pub misnamed: Vec<super::placement::Code>,
 }
 
+impl MemoryMirror {
+    async fn ask(&self) {
+        if let Some(connection) = &self.connection {
+            connection.answer().await;
+        }
+    }
+}
+
 impl Mirror for MemoryMirror {
     async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError> {
+        self.ask().await;
         Ok(self.hints.get(&target.mbid).cloned())
     }
 
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError> {
+        self.ask().await;
         let fallback = MatchOutcome::NeedsReview {
             reasons: vec![ReviewReason::NoCandidate],
         };
-        let id = track.source_id.as_str();
-        let disc = track.disc_number.unwrap_or(0);
-        let upc = track.upc.as_ref().map(|u| u.as_str());
-        let with_upc = upc.map(|u| format!("{id}@{u}/{disc}"));
-        let found = with_upc.and_then(|k| self.outcomes.get(&k));
-        let found = found.or(self.outcomes.get(id));
-        Ok(found.cloned().unwrap_or(fallback))
+        let by_barcode = barcode_key(track).and_then(|k| self.outcomes.get(&k));
+        let by_id = self.outcomes.get(track.source_id.as_str());
+        let by_id = by_id.filter(|m| !matches!(m, MatchOutcome::Match { .. }));
+        Ok(by_barcode.or(by_id).cloned().unwrap_or(fallback))
     }
 
     async fn target_carries(
@@ -49,6 +111,7 @@ impl Mirror for MemoryMirror {
         target: &Target,
         _: &nntune_music_source::SourceTrack,
     ) -> Result<bool, StoreError> {
+        self.ask().await;
         Ok(self.carriers.contains(&target.mbid))
     }
 
@@ -57,6 +120,7 @@ impl Mirror for MemoryMirror {
         _: &Target,
         track: &SourceTrack,
     ) -> Result<Option<MatchOutcome>, StoreError> {
+        self.ask().await;
         Ok(self.albums.get(track.source_id.as_str()).cloned())
     }
 
@@ -65,10 +129,12 @@ impl Mirror for MemoryMirror {
         _: &Target,
         track: &SourceTrack,
     ) -> Result<Option<MatchOutcome>, StoreError> {
-        Ok(self.barcodes.get(track.source_id.as_str()).cloned())
+        self.ask().await;
+        Ok(barcode_key(track).and_then(|k| self.barcodes.get(&k).cloned()))
     }
 
     async fn other_edition(&self, _: &Target, track: &SourceTrack) -> Result<bool, StoreError> {
+        self.ask().await;
         Ok(self.other_editions.contains(track.source_id.as_str()))
     }
 
@@ -76,6 +142,7 @@ impl Mirror for MemoryMirror {
         &self,
         _: &Target,
     ) -> Result<Option<nntune_music_source::MbTracklist>, StoreError> {
+        self.ask().await;
         Ok(self.tracklist.clone())
     }
 
@@ -83,6 +150,7 @@ impl Mirror for MemoryMirror {
         &self,
         _: &Target,
     ) -> Result<Option<nntune_music_source::MbTracklist>, StoreError> {
+        self.ask().await;
         Ok(self.tracklist.clone())
     }
 
@@ -91,6 +159,7 @@ impl Mirror for MemoryMirror {
         release: &str,
         files: &[nntune_music_source::JobFile],
     ) -> Result<Option<super::AlbumMatch>, StoreError> {
+        self.ask().await;
         if let Some(edition) = &self.album_edition {
             return Ok(Some(edition.clone()));
         }
@@ -107,6 +176,7 @@ impl Mirror for MemoryMirror {
         &self,
         codes: &[super::placement::Code],
     ) -> Result<Vec<super::placement::Code>, StoreError> {
+        self.ask().await;
         Ok(codes
             .iter()
             .filter(|c| self.misnamed.contains(c))
@@ -117,6 +187,8 @@ impl Mirror for MemoryMirror {
 
 #[derive(Default)]
 pub struct MemoryStore {
+    #[cfg(test)]
+    pub reload: Option<Connection>,
     jobs: RefCell<BTreeMap<String, FulfilmentJob>>,
     notices: RefCell<Vec<String>>,
     joined: RefCell<BTreeMap<String, Vec<String>>>,
@@ -153,7 +225,7 @@ impl FulfilmentStore for MemoryStore {
         let auto = job.origin == Origin::AutoPopular;
         if jobs.contains_key(id)
             || joined.values().flatten().any(|r| r == id)
-            || (auto && jobs.values().any(same))
+            || (auto && !super::is_edition_repair(job) && jobs.values().any(same))
         {
             return Ok(false);
         }
@@ -161,6 +233,9 @@ impl FulfilmentStore for MemoryStore {
             .values_mut()
             .find(|j| same(j) && !matches!(j.state, State::Playable | State::Failed { .. }));
         if let Some(live) = live {
+            if auto {
+                return Ok(false);
+            }
             live.origin = Origin::Human;
             live.priority = live.priority.max(job.priority);
             let unreserved = live.state.as_str() == "fetching" && !live.state.holds_source_slot();
@@ -188,6 +263,10 @@ impl FulfilmentStore for MemoryStore {
     }
 
     async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        #[cfg(test)]
+        if let Some(connection) = &self.reload {
+            connection.answer().await;
+        }
         let joined = self.joined.borrow();
         let serving = joined
             .iter()
@@ -358,6 +437,8 @@ pub struct FakeIngest {
     pub broken: Vec<String>,
     pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
+    pub audio_error: std::cell::Cell<Option<HandoffError>>,
+    pub approval_error: std::cell::Cell<Option<HandoffError>>,
     pub reserved: RefCell<Vec<String>>,
     pub checked: RefCell<Vec<String>>,
     pub invalid: Vec<String>,
@@ -440,10 +521,16 @@ impl IngestHandoff for FakeIngest {
         &self,
         release_mbid: &str,
     ) -> Result<Vec<super::placement::Reference>, HandoffError> {
+        if let Some(error) = self.approval_error.take() {
+            return Err(error);
+        }
         Ok(self.approved.get(release_mbid).cloned().unwrap_or_default())
     }
 
     async fn audio(&self, ticket_id: &str) -> Result<Option<super::import::Decoded>, HandoffError> {
+        if let Some(error) = self.audio_error.take() {
+            return Err(error);
+        }
         let submitted = self.submitted.borrow();
         let published = (submitted.iter()).find(|f| ticket(f) == ticket_id);
         let held = self.held.iter().find(|(_, t)| *t == ticket_id);

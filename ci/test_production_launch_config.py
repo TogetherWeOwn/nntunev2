@@ -1,10 +1,24 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from typing import TYPE_CHECKING, Protocol, cast
+
+if TYPE_CHECKING:
+    from production_worker_state import WorkerConfig
+else:
+    state_spec = importlib.util.spec_from_file_location(
+        "production_worker_state", Path(__file__).with_name("production_worker_state.py")
+    )
+    if state_spec is None or state_spec.loader is None:
+        raise ImportError("Cannot load production_worker_state")
+    state = importlib.util.module_from_spec(state_spec)
+    state_spec.loader.exec_module(state)
+    WorkerConfig = state.WorkerConfig
 
 
 spec = importlib.util.spec_from_file_location(
@@ -12,6 +26,10 @@ spec = importlib.util.spec_from_file_location(
 )
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
+
+class ApiRenderer(Protocol):
+    def api_config(self, env: dict[str, str], *, verified_hyperdrive_ids: tuple[str, ...]) -> WorkerConfig: ...
+
 
 APP_DB = "a" * 32
 MB_DB = "b" * 32
@@ -94,6 +112,9 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
+        self.assertEqual(rendered["placement"], {"region": "aws:us-east-1"})
+        self.assertIn({"binding": "READY_CHECK", "service": "nntune-api",
+                       "props": {"ready_check": True}}, rendered["services"])
         self.assertEqual(rendered["limits"], {"cpu_ms": 300000})
         for key in ("PRODUCTION_MB_HYPERDRIVE_ID",
                     "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
@@ -110,20 +131,23 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 launch.api_config(placement | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": wrong},
                                   verified_hyperdrive_ids=verified)
+        renderer = cast(ApiRenderer, launch)
         record = env | {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": "7" * 32}
         for arm, verified in (("true", bindings), ("false", bindings[:-1])):
             with self.subTest(arm=arm):
-                recorded = launch.api_config(record | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": arm},
+                recorded = renderer.api_config(record | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": arm},
                                              verified_hyperdrive_ids=(*verified, "7" * 32))
-                self.assertIn({"binding": "SOURCE_RECORD", "id": "7" * 32}, recorded["hyperdrive"])
-                self.assertEqual(recorded["triggers"]["crons"], ["*/5 * * * *"])
+                self.assertIn({"binding": "SOURCE_RECORD", "id": "7" * 32}, recorded.get("hyperdrive", []))
+                self.assertEqual(recorded.get("triggers", {}).get("crons"), ["*/5 * * * *"])
         with self.assertRaises(ValueError):
-            launch.api_config(env | {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": APP_DB}, verified_hyperdrive_ids=bindings)
+            renderer.api_config(env | {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": APP_DB}, verified_hyperdrive_ids=bindings)
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
         self.assertNotIn("MB_PLACEMENT_DB", json.dumps(launch.api_config(
             fixture | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": "9" * 32}, verified_hyperdrive_ids=bindings)))
-        self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
-        self.assertNotIn("limits", launch.api_config(fixture, verified_hyperdrive_ids=bindings))
+        fixture_config = launch.api_config(fixture, verified_hyperdrive_ids=bindings)
+        self.assertEqual(fixture_config["triggers"]["crons"], [])
+        self.assertNotIn("limits", fixture_config)
+        self.assertNotIn("READY_CHECK", [s["binding"] for s in fixture_config["services"]])
         with self.assertRaises(ValueError):
             launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
         start, rights = "REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS", "REQUEST_FULFILMENT_PRODUCTION_IMPORTS"
@@ -239,7 +263,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["vars"], {
             "RP_ID": "nntune.com",
             "RP_ORIGIN": "https://nntune.com",
-            "BUILD_SHA": BASE["DEPLOY_SHA"],
+            "BUILD_SHA": BASE["DEPLOY_SHA"], "RELEASE_SHA": BASE["DEPLOY_SHA"],
             "SESSION_TTL_SECS": "86400",
             "VAULT_KEK_VERSION": "1",
             "HYPERDRIVE_CACHING_DISABLED": "1",
@@ -375,7 +399,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
         self.assertNotIn("routes", config)
-        self.assertEqual(config["vars"], {"BUILD_SHA": BASE["DEPLOY_SHA"], "ENVIRONMENT": "production",
+        self.assertEqual(config["vars"], {"BUILD_SHA": BASE["DEPLOY_SHA"], "RELEASE_SHA": BASE["DEPLOY_SHA"], "ENVIRONMENT": "production",
                                           "ART_ENABLED": "1"})
         self.assertEqual(config["hyperdrive"], [{"binding": "MB_DB", "id": MB_DB}])
         self.assertEqual(config["r2_buckets"], [{"binding": "ART_CACHE", "bucket_name": "nntunev2-art-prod"}])
@@ -550,6 +574,54 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(ValueError, key):
                     launch.kofra_storage(KOFRA | {key: bad})
+
+    def test_a_setting_nobody_set_is_refused_or_means_off(self):
+        # Without this, the deploy succeeds and the Worker runs on its own default (#2949).
+        meant = {"PROTECTED_PLAYER_PRODUCTION_ALLOW"}  # an empty list lets nobody in
+        workflow = (Path(__file__).parents[1] / ".github/workflows/deploy-production.yml").read_text()
+        deploy = workflow.split("\n  deploy:\n")[1]
+        passed = re.findall(r"^ +(\w+): \$\{\{ vars\.\w+( \|\| .*)? \}\}$", deploy, re.M)
+        ids = {name: f"{index:032x}" for index, name in enumerate(
+            (name for name, _ in passed if re.fullmatch(r"PRODUCTION_\w+_(HYPERDRIVE|DB)_ID", name)), 1)}
+        # Every switch on, so the settings behind it are read. The fixture and fulfilment exclude each other.
+        switches = {name: "true" for name, _ in passed if name.endswith("_ENABLED")}
+        env = BASE | KOFRA | PLAYBACK | ids | switches | {
+            "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "false", "ART_PRODUCTION_ENABLED": "true",
+            "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true", "PROTECTED_PLAYER_PRODUCTION": "admin",
+            "PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT": "ab" * 32}
+        read = set()
+
+        class Settings(dict):
+            def get(self, name, default=None):
+                read.add(name)
+                return super().get(name, default)
+
+        def configs(**changed):
+            given = Settings(env | changed)
+            try:
+                return (launch.api_config(given, verified_hyperdrive_ids=[given[name] for name in ids]),
+                        launch.stream_config(given),
+                        launch.mb_config(given, verified_hyperdrive_ids=[given["PRODUCTION_MB_HYPERDRIVE_ID"]]))
+            except ValueError:
+                return None
+
+        def never_passed(job):
+            return sorted(name for name in read if not re.search(rf"^ +{name}: |\b{name}=", job, re.M))
+
+        self.assertIsNotNone(configs(), "Give the new setting a valid value in `env` above")
+        self.assertEqual(never_passed(deploy), [],
+                         "production-launch-config.py reads these, but deploy-production.yml never passes them")
+        # A command that reads the setting does not pass it.
+        dropped = re.sub(r"^ +PROTECTED_PLAYER_PRODUCTION: .*\n", "", deploy, flags=re.M)
+        self.assertIn("$PROTECTED_PLAYER_PRODUCTION", dropped.replace("{", ""))
+        self.assertEqual(never_passed(dropped), ["PROTECTED_PLAYER_PRODUCTION"])
+        silent = [name for name, fallback in passed if name in read and not fallback
+                  and configs(**{name: ""}) not in (None, configs(**{name: "false"}))]
+        self.assertEqual(
+            sorted(set(silent) - meant), [],
+            "When one of these repository variables is not set, the deploy succeeds and the Worker uses its own default. "
+            "Write the value into deploy-production.yml, as `${{ vars.NAME || '-1' }}`, or `|| ''` when the Worker's "
+            "default is what you want. Or read it with checked(), which refuses an empty one.")
 
     def test_first_release_switches_are_explicit(self):
         env = {key: value for key, value in BASE.items() if key != "PRODUCTION_INVITES_REQUIRED"}

@@ -1,5 +1,7 @@
 import { expect } from '@playwright/test';
 import albumVersions, { showUnavailable } from './album-versions.ts';
+import devices from './devices.mjs';
+import discography from './discography.mjs';
 
 function submitsRequest(request) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return false;
@@ -12,7 +14,7 @@ async function previewEditions({ page, origin, check }) {
   const original = '460094ec-b903-5483-93cb-a427f2b07c8e';
   const remaster = '2d9de022-7c56-5a1a-a3d6-ee8fd77f567f';
   const detail = `${origin}/v1/release-groups/`;
-  // The preview has playback off. Even playable=1 returns both empty editions.
+  // A minted member has playback off. Even playable=1 returns both empty editions.
   const hidden = [];
   const opened = [];
   const observe = response => {
@@ -45,8 +47,8 @@ async function previewEditions({ page, origin, check }) {
   check('preview-selected-edition-return-and-reload', true);
 }
 
-// Client-only control. The preview has no playable songs. Serve two separate fixture
-// IDs unfiltered so hiding the entire shelf would fail even on a playback-off site.
+// Client-only control. A minted member has no playable songs. Serve two separate fixture
+// IDs unfiltered so hiding the entire shelf would fail even with playback off.
 async function mixedFixture({ page, origin, check }) {
   const id = n => `bbbbbbbb-0000-4000-8000-${String(n).padStart(12, '0')}`;
   const empty = { release_mbid: id(1), title: 'Tides', track_count: 1, playable_count: 0 };
@@ -90,7 +92,7 @@ async function mixedFixture({ page, origin, check }) {
   check('fixture-empty-edition-restored', true);
 }
 
-export default async function walk({ page, origin, check }) {
+export default async function walk({ page, origin, shot, check, device }) {
   const context = page.context();
   let attempted = false;
   // A cancelled or rejected submission may never have a response.
@@ -101,6 +103,14 @@ export default async function walk({ page, origin, check }) {
       if (submitsRequest(request) || new URL(request.url()).origin !== origin) return route.abort();
       return route.fallback();
     });
+    page.on('response', response => {
+      if (response.status() >= 500) console.log(`HTTP ${response.status()} ${new URL(response.url()).pathname}`);
+    });
+    const desktop = page.viewportSize();
+    await discography({ page, origin, shot, check });
+    await page.setViewportSize(desktop);
+    expect(page.viewportSize()).toEqual(desktop);
+
     await previewEditions({ page, origin, check });
     await mixedFixture({ page, origin, check });
   } finally {
@@ -108,4 +118,5 @@ export default async function walk({ page, origin, check }) {
     check('request-context-closed', context.isClosed());
     check('no-request-submitted', !attempted);
   }
+  await devices({ origin, check, device });
 }

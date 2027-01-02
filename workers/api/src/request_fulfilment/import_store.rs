@@ -6,12 +6,12 @@
 use nntune_core::flac_import::SourceMetadata;
 use serde_json::{json, Value};
 use tokio_postgres::{
-    error::SqlState,
     types::{ToSql, Type},
     Client, Error, GenericClient, IsolationLevel, Row, Transaction,
 };
 
 use super::import::{Cover, Decoded};
+use super::import_failure::{failure, Failure};
 use super::placement::{At, Reference};
 use super::pull::hex;
 use super::stored_import::Imported;
@@ -44,24 +44,6 @@ pub(crate) struct Scope<'a> {
     pub owner: &'a str,
     pub environment: &'a str,
     pub library: &'a str,
-}
-
-enum Failure {
-    Raced,
-    Refused,
-    Unconfirmed,
-}
-
-fn failure(error: tokio_postgres::Error) -> Failure {
-    match error.code() {
-        Some(&SqlState::T_R_SERIALIZATION_FAILURE | &SqlState::T_R_DEADLOCK_DETECTED) => {
-            Failure::Raced
-        }
-        Some(&SqlState::CHECK_VIOLATION | &SqlState::INSUFFICIENT_PRIVILEGE) => Failure::Refused,
-        // Evidence that disagrees with what this import already recorded.
-        Some(&SqlState::UNIQUE_VIOLATION) => Failure::Refused,
-        _ => Failure::Unconfirmed,
-    }
 }
 
 async fn begin(writer: &mut Client) -> Result<Transaction<'_>, UploadError> {

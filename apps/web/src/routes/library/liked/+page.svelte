@@ -4,7 +4,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient } from '#lib/api/client.js';
 	import { readTracks, type CatalogueTrack } from '#lib/catalogue/client.js';
-	import { shuffled } from '#lib/catalogue/play.js';
+	import { resumeTrack, shuffled } from '#lib/catalogue/play.js';
 	import { rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
@@ -102,7 +102,7 @@
 		{:else}
 			<ActionRow
 				canPlay={shown.some((row) => row.playable)} playLabel="Play Liked Songs" playing={playing && inList}
-				onplay={() => (inList ? void player.media.playCurrent() : void playRows(player, shown))} onpause={() => player.media.pauseCurrent()}
+				onplay={() => (inList ? void resumeTrack(player, listing.account?.owner) : void playRows(player, shown))} onpause={() => player.media.pauseCurrent()}
 				onshuffle={() => void playRows(player, shuffled(shown))}
 				menu={[
 					{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },

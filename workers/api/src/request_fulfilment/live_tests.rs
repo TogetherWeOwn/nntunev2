@@ -231,3 +231,26 @@ fn a_refused_play_now_leaves_a_shared_request_to_the_cron() {
     block_on(run_tick(&d, now + POLL_SECS)).unwrap();
     assert!(d.store.job("r1").unwrap().state.source_job_id().is_some());
 }
+
+#[test]
+fn live_joins_a_tick_that_started_between_insert_and_reload() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let mut d = deps(confirmed_match());
+    d.store.reload = Some(Default::default());
+    let chosen = confirmed(&d);
+    let mut play = std::pin::pin!(start_live(
+        &d.source, &d.store, None, "r1", REC, chosen, 10, 4
+    ));
+    assert!(play
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+    block_on(run_tick(&d, 10)).unwrap();
+    let claimed = d.store.job("r1").unwrap();
+    assert!(claimed.state.source_job_id().is_some());
+    assert_eq!(block_on(play), Ok(LiveStart::Started));
+    assert_eq!(d.source.started.borrow().len(), 1);
+    assert_eq!(d.store.job("r1").unwrap().version, claimed.version);
+}
