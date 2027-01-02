@@ -154,6 +154,7 @@ export function createMediaController(
 	let applyingShare: { revision: number; retry: boolean } | undefined;
 	let positioning = false;
 	let nextPosition: (() => void) | undefined;
+	let retryArtistEnd: (() => void) | undefined;
 	let pendingReconnect: { audio: PlaybackElement; abort: () => void } | undefined;
 
 	function cancelPendingReconnect(audio?: PlaybackElement): void {
@@ -195,6 +196,7 @@ export function createMediaController(
 	}
 
 	function invalidatePlay(): void {
+		retryArtistEnd = undefined;
 		++playIntent;
 		cancelPendingReconnect();
 		settlePlay();
@@ -999,6 +1001,23 @@ export function createMediaController(
 			sleepComplete: sleepTimer.observeEnd(natural), playing: true, validEnd: true, skip
 		};
 		const result = naturalEndPolicy(base, endContext);
+		// Artist enrichment preserves the revision. Retry this end only while its source
+		// and intent still own it, using the normal skip policy and playback grant.
+		if (result.action === 'stop' && !endContext.sleepComplete && base.transfer &&
+			base.tracks.some((track, i) => i > base.currentIndex && track.artistUnknown)) {
+			const armed = playIntent, asked = press;
+			retryArtistEnd = () => {
+				if (armed !== playIntent || asked !== press || !audio.ended || version !== attachmentVersion ||
+					queue.choices !== choices || queue.snapshot.transfer !== base.transfer || !ownsOrigin()) {
+					retryArtistEnd = undefined;
+					return;
+				}
+				if (!base.tracks.some((track, i) => i > base.currentIndex && track.artistUnknown && !queue.snapshot.tracks[i]?.artistUnknown)) return;
+				retryArtistEnd = undefined;
+				attachment.playing = attachment.soughtToEnd = true;
+				void handleEnded(attachment, source, matchesOrigin, listeners);
+			};
+		}
 		if (result.action !== 'play' || !ownsOrigin()) return;
 		const track = currentTrack(result.queue);
 		if (selection.prepare && track) {
@@ -1353,6 +1372,7 @@ export function createMediaController(
 			};
 		},
 		reset, purgeAtAuthBoundary,
+		artistsUpdated: () => retryArtistEnd?.(),
 		transition: { settle: transition.settle, get phase() { return transition.phase; } },
 		/** Counts every pause, so whoever stopped playback can tell whether somebody paused it since. */
 		get pauses() { return pauses; },

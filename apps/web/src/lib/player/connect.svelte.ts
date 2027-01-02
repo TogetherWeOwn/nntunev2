@@ -171,7 +171,7 @@ function queueReader(client: Api, signal: AbortSignal, tracks: Track[]) {
 		// A recording-only response can describe another edition. Keep the sender's playable ID
 		// for the grant, without borrowing the other edition's title, duration, album or artwork.
 		const track = edition && row.track_id !== edition
-			? { id: edition, recordingMbid: song.mbid, title: 'Unknown track', titleIsFallback: true, artist: '', streamUrl: '' }
+			? mergeTrackIdentity({ id: edition, recordingMbid: song.mbid, title: 'Unknown track', titleIsFallback: true, artist: '', streamUrl: '' }, queuedTrack(row))
 			: queuedTrack(row);
 		return wireId(track) === wire ? track : null;
 	}

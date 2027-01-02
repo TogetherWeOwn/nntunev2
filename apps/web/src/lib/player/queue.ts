@@ -303,9 +303,19 @@ export function planTracksNext(state: QueueState, incoming: readonly Track[]): {
 	const before: Track[] = [], after: Track[] = [];
 	const positions: number[] = [];
 	const movedFrom: number[] = [];
+	// Preserve occurrence order for unfinished transfers and explicit repeats.
+	const upcoming = new Set<PlayId>();
+	if (!state.loading?.length) {
+		for (let i = state.currentIndex + 1; i < state.tracks.length; i++) {
+			const { id } = state.tracks[i]!;
+			if (places.get(id)?.length === 1) upcoming.add(id);
+		}
+	}
 	state.tracks.forEach((track, index) => {
 		const open = places.get(track.id);
-		const place = index === state.currentIndex ? undefined : open?.shift(), copy = open ? mergeTrackIdentity(track, known.get(track.id)!) : track;
+		const keepPlayed = index < state.currentIndex && upcoming.has(track.id);
+		const place = index === state.currentIndex || keepPlayed ? undefined : open?.shift();
+		const copy = open ? mergeTrackIdentity(track, known.get(track.id)!) : track;
 		if (place !== undefined) {
 			next[place] = copy;
 			movedFrom[place] = index;
