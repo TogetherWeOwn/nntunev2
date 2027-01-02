@@ -2820,7 +2820,7 @@ it('does not ask while it sends old playlists, which the browser keeps until the
 	await memberPlaylists.load();
 	await vi.waitFor(() => expect(waiting()).toEqual(['POST']));
 	expect(asksToStay()).toBe(false);
-	answer('POST');
+	answer('POST', Response.json({ playlists: [{ local_id: 'local-1', id: 'a', track_count: 1 }] }));
 	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-1']]));
 });
 
@@ -3068,7 +3068,7 @@ it('moves device-local playlists to the account once the list has loaded, and dr
 	const { memberPlaylists } = await import('./member-playlists.svelte.js');
 	await memberPlaylists.load();
 	await vi.waitFor(() => expect(calls()).toHaveLength(2));
-	expect(bodyOf(1)).toEqual({ session_binding: expect.any(String), playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1)] }] });
+	expect(bodyOf(1)).toEqual({ session_binding: expect.any(String), playlists: [{ local_id: 'local-1', name: 'Old mix', track_mbids: [MBID(1), MBID(1)] }] });
 	await new Promise((resolve) => setTimeout(resolve));
 	expect(legacy.dropped).toEqual([]);
 });
@@ -3083,11 +3083,26 @@ it('sends no device-local playlist from a tab that cannot prove whose it is', as
 	expect(legacy.dropped).toEqual([]);
 });
 
+it.each([undefined, 1])('keeps repeats when an older import returns track_count %s', async (track_count) => {
+	prove();
+	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [MBID(1), MBID(1)] }];
+	const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
+		.mockResolvedValueOnce(Response.json({ playlists: [{ local_id: 'local-1', id: 'p', track_count }] }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	await vi.waitFor(() => expect(calls().length).toBeGreaterThanOrEqual(2));
+	await turn();
+	expect(legacy.dropped).toEqual([]);
+	expect(warning).toHaveBeenCalled();
+	warning.mockRestore();
+});
+
 it('drops the device-local playlists after the account confirms them', async () => {
 	prove();
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [] }];
 	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
-		.mockResolvedValueOnce(new Response(null, { status: 204 }))
+		.mockResolvedValueOnce(Response.json({ playlists: [{ local_id: 'local-1', id: 'p', track_count: 0 }] }))
 		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('p', 'Old mix')] }));
 	const { memberPlaylists } = await import('./member-playlists.svelte.js');
 	await memberPlaylists.load();
@@ -4148,7 +4163,7 @@ it('keeps one account’s device-local playlists out of the next account', async
 	const store = await loaded();
 	switchAccount();
 	legacy.list = [{ id: 'local-2', title: 'Theirs', trackIds: [MBID(2)] }];
-	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET' ? theirs() : new Response(null, { status: 204 }));
+	fetchMock.mockImplementation(async (_, { method }: RequestInit) => method === 'GET' ? theirs() : Response.json({ playlists: [{ local_id: 'local-2', id: 'p', track_count: 1 }] }));
 	await store.load();
 	settle();
 	await vi.waitFor(() => expect(legacy.dropped).toEqual([['local-2']]));

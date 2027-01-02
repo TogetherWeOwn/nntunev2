@@ -315,17 +315,23 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         Command::Import(vec![ImportRow {
             local_id: "local-1".into(),
             name: "Old".into(),
-            tracks: vec![a.clone(), b.clone()],
+            tracks: vec![a.clone(), b.clone(), a.clone()],
         }])
     };
     let first = done(&mut db, &alice, import()).await;
     let again = done(&mut db, &alice, import()).await;
     assert_eq!(first, again);
+    assert_eq!(first["playlists"][0]["track_count"], 3);
     let imported = first["playlists"][0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        tracks(&done(&mut db, &alice, Command::Read(&imported)).await),
-        [a.clone(), b.clone()]
-    );
+    let reopened = done(&mut db, &alice, Command::Read(&imported)).await;
+    assert_eq!(tracks(&reopened), [a.clone(), b.clone()]);
+    assert_eq!(reopened["track_count"], 3);
+    let entries = reopened["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["track_mbid"], a);
+    assert_eq!(entries[1]["track_mbid"], b);
+    assert_eq!(entries[2]["track_mbid"], a);
+    assert_ne!(entries[0]["id"], entries[2]["id"]);
 
     let full = new_playlist("Full", mbids(10..10 + MAX_TRACKS));
     let full = done(&mut db, &alice, full).await;
