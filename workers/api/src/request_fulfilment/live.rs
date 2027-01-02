@@ -129,10 +129,11 @@ pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     if !held.target.mbid.eq_ignore_ascii_case(mbid) || held.target.kind != TargetKind::Recording {
         return Err(StoreError);
     }
-    if !created || held.request_id != request_id {
+    // A tick can claim the immediately due job before this reload. Only claim version zero.
+    if !created || held.request_id != request_id || held.version != waits.version {
         return join(store, held).await;
     }
-    begin(source, store, callback, held, chosen, now, limit).await
+    begin(source, store, callback, waits, chosen, now, limit).await
 }
 
 async fn join<F: FulfilmentStore>(

@@ -187,6 +187,8 @@ impl Mirror for MemoryMirror {
 
 #[derive(Default)]
 pub struct MemoryStore {
+    #[cfg(test)]
+    pub reload: Option<Connection>,
     jobs: RefCell<BTreeMap<String, FulfilmentJob>>,
     notices: RefCell<Vec<String>>,
     joined: RefCell<BTreeMap<String, Vec<String>>>,
@@ -261,6 +263,10 @@ impl FulfilmentStore for MemoryStore {
     }
 
     async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        #[cfg(test)]
+        if let Some(connection) = &self.reload {
+            connection.answer().await;
+        }
         let joined = self.joined.borrow();
         let serving = joined
             .iter()

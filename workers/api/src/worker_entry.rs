@@ -2364,6 +2364,9 @@ impl PgStore {
                 wasm_bindgen_futures::spawn_local(async move {
                     let _ = Self::connection_diagnostic(connection, &trace_id, &build_sha).await;
                 });
+                if binding != MIRROR_HYPERDRIVE_BINDING {
+                    return Ok(client);
+                }
                 reached.set("api.db.connect_failed.mirror_layout");
                 client.with_mirror_layout().await.map_err(|_| StoreError)
             },
@@ -12958,7 +12961,9 @@ mod tests {
             }
             if let Some(phase) = event.strip_prefix("api.db.connect_failed.") {
                 let literal = format!("\"api.db.connect_failed.{phase}\"");
-                let body = if phase.starts_with("mirror_") {
+                let body = if phase == "mirror_layout" {
+                    binding_body
+                } else if phase.starts_with("mirror_") {
                     mirror_body
                 } else if phase.starts_with("source_record_") {
                     record_body

@@ -6,9 +6,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
-from production_worker_state import WorkerConfig
+if TYPE_CHECKING:
+    from production_worker_state import WorkerConfig
+else:
+    state_spec = importlib.util.spec_from_file_location(
+        "production_worker_state", Path(__file__).with_name("production_worker_state.py")
+    )
+    if state_spec is None or state_spec.loader is None:
+        raise ImportError("Cannot load production_worker_state")
+    state = importlib.util.module_from_spec(state_spec)
+    state_spec.loader.exec_module(state)
+    WorkerConfig = state.WorkerConfig
 
 
 spec = importlib.util.spec_from_file_location(
