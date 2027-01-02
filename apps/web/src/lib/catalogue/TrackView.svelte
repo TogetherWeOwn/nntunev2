@@ -2,6 +2,7 @@
 	import '../design/signed-in.css';
 	import { goto } from '$app/navigation';
 	import { ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
+	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import SignInPrompt from '../ui/SignInPrompt.svelte';
@@ -26,6 +27,7 @@
 		return track;
 	}, { missingOnNull: true });
 	const view = $derived(trackLoad.view);
+	const songLikes = createSongLikes();
 
 	const player = getAppPlayer();
 	let openShared: ReturnType<typeof openAtSharedTime>;
@@ -76,6 +78,7 @@
 		/>
 		<TrackTable onradio={(row) => void change(track, () => songRadio(player)(row), 'radio')}
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
+			likes={(row) => (row.playable ? songLikes.controls(row.recordingMbid, row.id) : undefined)}
 			onplay={() => void play(track)}
 			onplaynext={() => void change(track, () => void enqueueNext(player, [track]))}
 			onqueue={() => void change(track, () => void enqueueTracks(player, [track]))}

@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	pendingPlaylistClient, type PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
+	EditionRejected, pendingPlaylistClient, type PlaylistClient, type NewSong, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import {
 	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
@@ -321,7 +321,7 @@ function createMemberPlaylists() {
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
 	// Retry an unanswered Enhance with the key and songs that may already have reached the server.
-	const enhancements = new Map<string, { key: string; songs?: readonly string[]; busy: boolean }>();
+	const enhancements = new Map<string, { key: string; songs?: readonly (string | NewSong)[]; busy: boolean }>();
 	const pendingKey = 'nntune.playlists.enhance.v1';
 	// The auth generation changes on sign-out and on every new sign-in.
 	function restoreEnhancements() {
@@ -332,7 +332,7 @@ function createMemberPlaylists() {
 			if (!owner || owner !== generation()) return window.sessionStorage.removeItem(pendingKey);
 			for (const [id, key, songs] of batches) {
 				if (typeof id === 'string' && typeof key === 'string' && isMbid(key) &&
-					Array.isArray(songs) && songs.length && songs.length <= 10 && songs.every((song) => typeof song === 'string' && isMbid(song))) {
+					Array.isArray(songs) && songs.length && songs.length <= 10 && songs.every((song) => typeof song === 'string' ? isMbid(song) : typeof song?.track_mbid === 'string' && isMbid(song.track_mbid))) {
 					enhancements.set(id, { key, songs, busy: false });
 				}
 			}
@@ -611,7 +611,7 @@ function createMemberPlaylists() {
 	function fail(cause: unknown, message: string) {
 		if (cause instanceof DOMException && cause.name === 'AbortError') return;
 		const requestId = cause instanceof ApiError && cause.status < 500 ? cause.requestId : undefined;
-		return pushToast(message, { requestId });
+		return pushToast(cause instanceof EditionRejected ? 'This edition couldn’t be saved. Please try again later.' : message, { requestId });
 	}
 
 	/** `takeBack` removes the message that says so, once the Daylist is saved after all. */
@@ -1177,13 +1177,13 @@ function createMemberPlaylists() {
 		},
 
 		/** A playlist already saved from the `daylist` slot comes back as it is, with its own songs. `done` runs only while the account that asked is still signed in. */
-		async create(options: { name?: string; tracks?: readonly string[]; folder?: string; daylist?: string } = {}, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
+		async create(options: { name?: string; tracks?: readonly (string | NewSong)[]; folder?: string; daylist?: string } = {}, done?: (row: PlaylistSummary) => void): Promise<PlaylistSummary | undefined> {
 			if (options.folder && gone(options.folder, 'We couldn’t make that playlist.')) return;
 			const at = epoch, since = replies, slot = options.daylist;
 			try {
-				const track_mbids = [...new Set(options.tracks?.filter(isMbid))];
+				const songs = songsOf(options.tracks), track_mbids = songs.map((song) => song.track_mbid);
 				const name = options.name ?? newName();
-				const input = { name, ...(track_mbids.length && { track_mbids }), ...(options.folder && { folder_id: options.folder }) };
+				const input = { name, ...(track_mbids.length && payload(songs)), ...(options.folder && { folder_id: options.folder }) };
 				// The server keeps one playlist per slot without a key.
 				const made = await (slot ? write((api) => api.createPlaylist(input, slot))
 					: once([input], signature({ name, folder_id: options.folder ?? null, track_count: track_mbids.length, description: '' }), (request_key) => write((api) => api.createPlaylist({ ...input, request_key }))));
@@ -1335,8 +1335,9 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async add(id: string, ids: readonly RecordingId[]): Promise<boolean> {
-			const mbids = [...new Set(ids.filter(isMbid))];
+		async add(id: string, ids: readonly (RecordingId | NewSong)[]): Promise<boolean> {
+			const songs = songsOf(ids), mbids = songs.map((song) => song.track_mbid);
+			const subset = (keys: string[]) => payload(songs.filter((song) => keys.includes(song.track_mbid)));
 			if (!mbids.length) {
 				pushToast('That song can’t go in a playlist.');
 				return false;
@@ -1349,7 +1350,7 @@ function createMemberPlaylists() {
 						setTracks(id, [...have, ...unseen]);
 						patchRow(id, { track_count: (playlists.find((row) => row.id === id)?.track_count ?? 0) + unseen.length });
 					}
-				}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, unseen), (order) => [...new Set([...order, ...unseen])]), id, () => {
+				}, (api) => sendTracks(id, () => api.addPlaylistTracks(id, subset(unseen)), (order) => [...new Set([...order, ...unseen])]), id, () => {
 					pushToast(`Added to ${nameOf(id)}`);
 					void refresh();
 				});
@@ -1369,7 +1370,7 @@ function createMemberPlaylists() {
 					const fresh = mbids.filter((mbid) => !found.track_mbids.includes(mbid));
 					if (!fresh.length) return { added: false, playlist: { ...found, track_count: found.track_mbids.length }, since };
 					sent = true;
-					await sendTracks(id, () => api.addPlaylistTracks(id, fresh), (order) => [...new Set([...order, ...fresh])]);
+					await sendTracks(id, () => api.addPlaylistTracks(id, subset(fresh)), (order) => [...new Set([...order, ...fresh])]);
 					const track_mbids = [...found.track_mbids, ...fresh];
 					return { added: true, playlist: { ...found, track_mbids, track_count: track_mbids.length }, since };
 				}, id);
@@ -1394,7 +1395,7 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async enhanceTracks(id: string, suggest: () => Promise<readonly string[]>, owner?: AccountSession) {
+		async enhanceTracks(id: string, suggest: () => Promise<readonly (string | NewSong)[]>, owner?: AccountSession) {
 			account.prepare();
 			const at = epoch, isCurrent = () => current(at) && (!owner || owner.isCurrent());
 			const message = 'We couldn’t enhance this playlist. Try again.';
@@ -1416,7 +1417,7 @@ function createMemberPlaylists() {
 				saveEnhancements();
 				const result = await writeBatch((api) => {
 					if (!isCurrent()) throw new NotSent('No account session');
-					return api.enhancePlaylistTracks(id, songs, batch.key);
+					return api.enhancePlaylistTracks(id, payload(songsOf(songs)), batch.key);
 				}, id, at);
 				if (!result || !isCurrent()) return;
 				enhancements.delete(id);
@@ -2219,4 +2220,17 @@ export async function afterEdits(
 		}
 		if (!holdLive) releaseLiveLock();
 	}
+}
+
+function songsOf(items: readonly (RecordingId | NewSong)[] = []): NewSong[] {
+	const songs = new Map<string, NewSong>();
+	for (const item of items) {
+		const song = typeof item === 'string' ? { track_mbid: item } : item;
+		if (isMbid(song.track_mbid) && !songs.has(song.track_mbid)) songs.set(song.track_mbid, song);
+	}
+	return [...songs.values()];
+}
+
+function payload(songs: readonly NewSong[]) {
+	return songs.some((song) => song.track_id || song.release_mbid) ? { tracks: [...songs] } : { track_mbids: songs.map((song) => song.track_mbid) };
 }

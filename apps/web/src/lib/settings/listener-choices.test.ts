@@ -405,7 +405,7 @@ describe('a Hide on a page that has loaded none of the three', () => {
 		expect(rows).toEqual({ A: none(), B: none() });
 	});
 
-	it('believes the question that left first, not the answer that came first', async () => {
+	it.each(['before', 'after'])('believes the first question when pressed %s its answer', async (when) => {
 		const likes = Promise.withResolvers<void>();
 		read = (path) => path === 'likes/session' ? likes.promise : undefined;
 		const { store, press } = await choices['a hidden song']();
@@ -413,9 +413,10 @@ describe('a Hide on a page that has loaded none of the three', () => {
 		await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
 		cookie = 'B';
 		await store.load();
+		const done = when === 'before' ? press(true) : undefined;
 		likes.resolve();
 		await asked;
-		expect(await press(true)).toBe(false);
+		expect(await (done ?? press(true))).toBe(false);
 		expect(rows.B).toEqual(none());
 	});
 
@@ -519,7 +520,8 @@ describe('stale Hide', () => {
 		else done = press(true);
 		cookie = 'B';
 		expect(done).toBeDefined();
-		await done;
+		const result = await done;
+		if (when === 'first press') expect(result).toBe('reload');
 		expect(rows).toEqual({ A: none(), B: none() });
 	});
 
@@ -568,4 +570,67 @@ it('a direct session check identifies a Hide when the pending list fails', async
 	await loading;
 	expect(await done).toBe(true);
 	expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+});
+
+it('uses a completed likes check for Hide while settings are still loading', async () => {
+	const { store, press, kept } = await choices['a hidden song']();
+	await askLikes();
+	const answer = Promise.withResolvers<void>();
+	read = (path) => path === 'settings' ? answer.promise : undefined;
+	const loading = (await choices['an account setting']()).store.load();
+	try {
+		await vi.waitFor(() => expect(reads()).toBe(1));
+		await store.load();
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+	} finally {
+		answer.resolve();
+		await loading;
+	}
+});
+
+describe('Hide across a cookie-only switch', () => {
+	it.each([false, true])('refuses a menu left open through failed reads (second listener: %s)', async (second) => {
+		const { store, press } = await choices['a hidden song']();
+		if (second) {
+			await store.load();
+			cookie = 'B';
+			window.localStorage.setItem(AUTH_GENERATION_KEY, 'next-generation');
+		}
+		const menu = (await import('../interactions/opened-by.js')).openedBy();
+		down = true;
+		await store.load();
+		await askLikes().catch(() => undefined);
+		expect(store.loaded).toBe(false);
+		down = false;
+		cookie = second ? 'A' : 'B';
+		let done: Promise<unknown> | undefined;
+		expect(await menu(() => { done = press(true); })).toBe(true);
+		expect([await done, rows]).toEqual(['reload', { A: none(), B: none() }]);
+	});
+
+	it('refuses the next listener’s list while an earlier settings read is unanswered', async () => {
+		const answer = Promise.withResolvers<void>();
+		read = (path) => path === 'settings' ? answer.promise : undefined;
+		const { store, press } = await choices['a hidden song']();
+		const loading = (await choices['an account setting']()).store.load();
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+		cookie = 'B';
+		await store.load();
+		try {
+			expect([await press(true), rows]).toEqual(['reload', { A: none(), B: none() }]);
+		} finally {
+			answer.resolve();
+			await loading;
+		}
+	});
+
+	it('asks for a reload on a session with no reads, then stores the next Hide', async () => {
+		const { store, press, kept } = await choices['a hidden song']();
+		expect(await (await import('../auth-fence.js')).captureAuthFence()).toBeDefined();
+		expect(await press(true)).toBe('reload');
+		await vi.waitFor(() => expect(store.loaded).toBe(true));
+		expect(await press(true)).toBe(true);
+		expect(rows).toEqual({ A: { ...none(), ...kept }, B: none() });
+	});
 });

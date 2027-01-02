@@ -1637,6 +1637,8 @@ async function missedSignIn(session: AccountSession) {
 
 // Keep the first check, including a failure. A later one could name a different listener.
 const likes = new WeakMap<AccountSession, Promise<string | undefined>>();
+// A faster reply from another store cannot identify the listener while the first read is pending.
+const firstPending = new WeakMap<AccountSession, { account: ObservedAccount; earlier?: Promise<string | undefined> }>();
 const conflicts = new WeakSet<AccountSession>();
 class ChoiceConflict extends Error {}
 
@@ -1675,6 +1677,11 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 			const fallback = hidden && session && last?.session !== session && !signInOf(session) && !likes.has(session)
 				? api.readSessionBinding(session.signal, 'fallback').then((value) => checkedBinding(session, value), () => undefined) : undefined;
 			if (session) {
+				if (!signInOf(session) && !firstPending.has(session)) {
+					firstPending.set(session, { account, earlier: likes.get(session) });
+					const settled = () => firstPending.delete(session);
+					void answer.then(settled, settled);
+				}
 				const first = last?.session !== session;
 				question = last = { session, earlier: likes.get(session), fallback, signIn: checkedAtFirst(session) ?? (first ? answer.then(({ session_binding: its }) =>
 					validSessionBinding(its) && (named.get(session) ?? its) === its ? its : undefined, (cause) => cause?.status === 401 ? undefined : fallback) : undefined) };
@@ -1703,6 +1710,7 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 			const presser = bindPress(account, asker), session = heldAccountSession();
 			const question: Question | undefined = last?.session === session ? last : session && { session, signIn: checkedAtFirst(session) };
 			const check = session && likes.get(session), known = session && signInOf(session);
+			const pending = session && firstPending.get(session);
 			const [generation, binding] = session ? [] : storageOwner();
 			// A menu that just settled a switch can ask now. Never borrow a list that starts while the press waits.
 			const initial = presser.fresh && session && !check && !question?.signIn
@@ -1718,8 +1726,10 @@ export function ownChoices(account: ObservedAccount, startOver: () => void) {
 						const confirmed = await check;
 						if (confirmed && (confirmed === known || confirmed === await question?.fallback)) name = confirmed;
 					}
+					// Only a check already underway before the other store started can identify this press.
+					const prior = pending?.earlier && pending.earlier === question?.earlier && await pending.earlier === name;
 					await presser.send(async (api, owner) => {
-						const signIn = question?.session === owner ? name
+						const signIn = pending && pending.account !== account && !prior ? undefined : question?.session === owner ? name
 							: !session && generation === owner.generation && binding !== over && validSessionBinding(binding) ? binding : undefined;
 						// Another answer may have identified the page while this change was queued.
 						checkedBinding(owner, signIn);

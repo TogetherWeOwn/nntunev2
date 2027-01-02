@@ -5,6 +5,7 @@
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
 	import { deriveOwned, listener, ownerOf, type Owned } from '../listener/index.svelte.js';
+	import { savedSongs } from '../library/playlist-rows.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
@@ -53,7 +54,7 @@
 		if (!owner?.ensureCurrent()) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
-		await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) }, () => pushToast(`Saved ${name} to Your Library`));
+		await memberPlaylists.create({ name, tracks: savedSongs(mix.tracks) }, () => pushToast(`Saved ${name} to Your Library`));
 	}
 	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');
 </script>

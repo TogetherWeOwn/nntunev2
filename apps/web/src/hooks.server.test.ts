@@ -28,7 +28,7 @@ type ResolveOptions = Parameters<HandleInput['resolve']>[1];
 async function renderRequest(
 	url = 'https://nntune.test/',
 	route: string | null = '/',
-	options: { response?: Response; method?: string; session?: string } = {}
+	options: { response?: Response; method?: string; session?: string; page?: string } = {}
 ): Promise<Response> {
 	const event = {
 		url: new URL(url),
@@ -39,9 +39,10 @@ async function renderRequest(
 	} as unknown as HandleInput['event'];
 	const resolve = (async (_event: unknown, resolveOptions?: ResolveOptions) => {
 		if (options.response) return options.response;
+		const page = options.page ?? PAGE;
 		const html = resolveOptions?.transformPageChunk
-			? await resolveOptions.transformPageChunk({ html: PAGE, done: true })
-			: PAGE;
+			? await resolveOptions.transformPageChunk({ html: page, done: true })
+			: page;
 		return new Response(html ?? '', { headers: { 'content-type': 'text/html' } });
 	}) as HandleInput['resolve'];
 	return handle({ event, resolve });
@@ -79,6 +80,19 @@ describe('handle RUM beacon', () => {
 		const login = await renderRequest('https://www.nntune.com/login?next=%2Flibrary', '/login');
 		expect(login.status).toBe(308);
 		expect(login.headers.get('location')).toBe('https://nntune.com/login?next=%2Flibrary');
+	});
+});
+
+describe('first-load titles', () => {
+	// A client-rendered page's shell has no title of its own until the app hydrates.
+	const SHELL = '<html><head><meta charset="utf-8"></head><body><div>%sveltekit.body%</div></body></html>';
+
+	it('names a client-rendered song or playlist in its shell and leaves a rendered title alone', async () => {
+		const titles = async (path: string, route: string, page = SHELL) =>
+			(await (await renderRequest('http://localhost' + path, route, { page })).text()).match(/<title>[^<]*<\/title>/g);
+		expect(await titles('/track/0ed0bcfc-ffd4-5be3-8395-03d4708562f7', '/track/[mbid]')).toEqual(['<title>Song — NNTune</title>']);
+		expect(await titles('/playlist/qKJkG2sT5YT2F9hUluNQ7g', '/playlist/[id]')).toEqual(['<title>Playlist — NNTune</title>']);
+		expect(await titles('/settings', '/settings', PAGE)).toEqual(['<title>x</title>']);
 	});
 });
 

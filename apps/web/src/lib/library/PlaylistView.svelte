@@ -4,11 +4,12 @@
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { navigating } from '$app/state';
 	import { ApiError } from '../api/client.js';
-	import type { PlaylistSummary } from '../api/playlist-client.js';
+	import type { PlaylistDetail, PlaylistSummary } from '../api/playlist-client.js';
 	import { artAt } from './art.js';
-	import { readTracks, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
+	import { readTracks, songKey, type SavedSong, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction, songRadio } from '../catalogue/radio-actions.js';
 	import { enqueueNext, enqueueTracks, playAll, playCollection, playId, playSong, playTracks, shuffled, type OwnedTrack } from '../catalogue/play.js';
+	import type { RecordingId } from '../catalogue/ids.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
@@ -30,7 +31,9 @@
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
-	import { moved, trackRow, unavailable } from './playlist-rows.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
+	import { createSongLikes } from './song-likes.svelte.js';
+	import { retainedSongs, moved, requestedPlace, savedSongs, trackRow, unavailable } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	const TRACK_CACHE = Symbol('nntune.playlist.tracks');
@@ -43,33 +46,53 @@
 	let loadedOwner = $state.raw<ListenerOwner | null>(null);
 	let resolved = $state.raw<ReadonlyMap<string, Owned<CatalogueTrack> | null>>(new Map());
 	let attempt = $state(0);
-	let abort: AbortController | undefined;
+	let abort: AbortController | undefined, rereading: AbortController | undefined;
+	/** The list as this page last knew it, shown until a read settles a doubtful edit. */
+	let last: readonly string[] = [];
 	let recommended = $state.raw<Owned<ListedTrack>[]>([]);
 	let refreshing = $state(false);
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
-	onDestroy(() => { abort?.abort(); });
+	const songLikes = createSongLikes();
+	onDestroy(stop);
+	function stop() {
+		abort?.abort();
+		rereading?.abort();
+		last = [];
+	}
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
 	const own = $derived(read?.own === true);
 	const playlist = $derived<PlaylistSummary | undefined>(own ? memberPlaylists.get(id) ?? read?.playlist : read?.playlist);
-	const trackIds = $derived((own ? memberPlaylists.tracksOf(id) : read?.playlist.track_mbids) ?? []);
-	const entries = $derived.by<Owned<CatalogueTrack>[]>(() => {
-		const scope = loadedOwner;
-		return scope ? trackIds.map((mbid) => resolved.get(mbid) ?? unavailable(mbid, scope)) : [];
-	});
-	const rows = $derived(entries.map((track) => trackRow(track)));
+	const known = $derived(own ? memberPlaylists.tracksOf(id) : read?.playlist.track_mbids);
+	const trackIds = $derived((last = known ?? last));
+	const editions = (from?: PlaylistDetail) => new Map(from?.entries?.map((row) => [row.track_mbid, row]));
+	const selections = $derived(editions(read?.playlist));
+	const readIds = $derived(new Set(read?.playlist.track_mbids));
+	function selected(mbid: RecordingId, from = selections): SavedSong {
+		const entry = from.get(mbid);
+		return entry ? { mbid, release_mbid: entry.release_mbid, place: entry.place } : { mbid };
+	}
+	const listed = $derived(loadedOwner ? trackIds.map((mbid) => {
+		// A cached default copy may be a different edition. Wait for the saved selection.
+		if (!readIds.has(mbid)) return { mbid, track: unavailable(mbid, loadedOwner!, 'Loading…') };
+		const key = songKey(selected(mbid));
+		return { mbid, track: resolved.get(key) ?? unavailable(mbid, loadedOwner!, resolved.has(key) ? undefined : 'Loading…') };
+	}) : []);
+	const entries = $derived(catalogueVisibility.showUnavailable ? listed : listed.filter(({ track }) => track.available));
+	const rows = $derived(entries.map(({ mbid, track }) => ({ ...trackRow(track, selected(mbid)), key: mbid })));
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
-	const tracksByKey = $derived(new Map(entries.map((track) => [track.mbid, track])));
+	const tracksByKey = $derived(new Map(entries.map(({ mbid, track }) => [mbid, track])));
 	const shown = $derived<Owned<ListedTrack>[]>(arranged.map((row) => tracksByKey.get(row.key)!));
 	const playable = $derived(shown.filter(preferences.allows).filter((track) => track.available));
+	const suggested = $derived(recommended.filter(preferences.allows).filter(({ mbid }) => !trackIds.includes(mbid)));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
-	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
-	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
+	const reorderable = $derived(own && sort === 'custom' && !query.trim() && entries.length === listed.length && rows.length > 1);
+	const covers = $derived([...new Set(entries.flatMap(({ track }) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
 	let arrival: PromiseWithResolvers<void> | undefined;
@@ -136,30 +159,60 @@
 	});
 
 	$effect(() => {
-		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) {
-			// The store can clear before this view receives the same account change.
-			untrack(() => { if (loadedOwner?.ensureCurrent()) attempt++; });
-		}
+		if (!read?.own || !known) return;
+		const playlist = retainedSongs(read.playlist, known);
+		if (playlist !== read.playlist) read = { ...read, playlist };
+	});
+
+	/** What only another read can tell: the editions of new songs or, after a doubtful edit, the list itself. */
+	const unread = $derived(!own || status.kind !== 'ready' ? '' : !known ? 'list'
+		: known.filter((mbid) => !readIds.has(mbid)).sort().join());
+	$effect(() => {
+		if (unread) untrack(() => void reread());
 	});
 
 	$effect(() => {
 		const scope = loadedOwner;
 		const cache = scope ? cacheOf(scope) : undefined;
-		const missing = cache ? trackIds.filter((mbid) => !cache.has(mbid)) : [];
+		const missing = cache ? trackIds.filter((mbid) => readIds.has(mbid)).map((mbid) => selected(mbid)).filter((song) => !cache.has(songKey(song))) : [];
 		if (scope && cache && status.kind === 'ready' && missing.length) untrack(() => void resolve(scope, cache, missing));
 	});
 
-	async function resolve(scope: ListenerOwner, cache: Map<string, Owned<CatalogueTrack> | null>, wanted: readonly string[]) {
+	async function resolve(scope: ListenerOwner, cache: Map<string, Owned<CatalogueTrack> | null>, wanted: readonly SavedSong[], signal = abort?.signal ?? new AbortController().signal) {
 		try {
-			const { signal } = abort ?? new AbortController();
 			await readTracks(scope, wanted, signal, cache);
 			if (signal.aborted || !scope.isCurrent()) return;
 			resolved = new Map(cache);
-		} catch {}
+		} catch {
+			if (!signal.aborted && scope.isCurrent()) resolved = new Map([...wanted.map((song) => [songKey(song), null] as const), ...cache]);
+		}
 	}
 
+	/** Reads the playlist again behind the page. What it found replaces the page at once, songs included. */
+	async function reread() {
+		rereading?.abort();
+		const { signal } = (rereading = new AbortController());
+		try {
+			const found = await memberPlaylists.read(id, signal);
+			if (signal.aborted) return;
+			if (!found) return void (status = { kind: 'missing' });
+			const api = loadedOwner;
+			if (!api?.ensureCurrent()) return;
+			const songs = editions(found.playlist), cache = cacheOf(api);
+			await resolve(api, cache, found.playlist.track_mbids.map((mbid) => selected(mbid, songs)), signal);
+			if (signal.aborted || !api.ensureCurrent()) return;
+			read = found;
+			if (!suggested.length) void recommend();
+		} catch (cause) {
+			if (!signal.aborted && unread) status = failed(cause);
+		}
+	}
+
+	const failed = (cause: unknown): Status => cause instanceof ApiError && cause.status === 401 ? { kind: 'signin' }
+		: { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+
 	function clearPlaylist() {
-		abort?.abort();
+		stop();
 		read = null;
 		loadedOwner = null;
 		resolved = new Map();
@@ -185,7 +238,7 @@
 			const cache = cacheOf(owner);
 			read = found;
 			resolved = new Map(cache);
-			await readTracks(owner, found.playlist.track_mbids, signal, cache);
+			await Promise.all([readTracks(owner, found.playlist.track_mbids.map((mbid) => selected(mbid)), signal, cache), catalogueVisibility.playableOnly()]);
 			if (signal.aborted || !owner.ensureCurrent()) return;
 			resolved = new Map(cache);
 			status = { kind: 'ready' };
@@ -215,8 +268,7 @@
 		const cache = cacheOf(scope);
 		cache.set(track.mbid, track);
 		resolved = new Map(cache);
-		recommended = recommended.filter(({ mbid }) => mbid !== track.mbid);
-		void memberPlaylists.add(id, [track.mbid]);
+		void memberPlaylists.add(id, savedSongs([track]));
 	}
 
 	function removeFromPlaylist(mbid: string) {
@@ -276,7 +328,11 @@
 		</section>
 	{:else if playlist}
 		{#snippet request(row: TrackRow)}
-			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/if}
+			{@const song = selected(row.key)}
+			{@const track = resolved.get(songKey(song))}
+			{#if track && (!song.release_mbid || song.release_mbid === track.release_mbid)}
+				<RequestButton kind="recording" mbid={row.mbid ?? row.key} release={row.releaseMbid} place={song.release_mbid ? requestedPlace(song, track) : undefined} title={row.title} />
+			{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
 			artUrl={headArt} onedit={own && loadedOwner ? () => playlistDialogs.edit(id, loadedOwner) : undefined}>
@@ -307,16 +363,19 @@
 			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => void playFrom(row)}
 				onplaynext={(row) => void enqueueNext(player, [tracksByKey.get(row.key)!])}
 				onqueue={(row) => void enqueueTracks(player, [tracksByKey.get(row.key)!])}
+				likes={(row) => (row.playable ? songLikes.controls(row.mbid, row.id) : undefined)}
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
 				onmove={reorderable ? move : undefined}
-				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.mbid ?? row.id) }] : undefined} />
+				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.key) }] : undefined} />
+		{:else if listed.length}
+			<EmptyState icon="list-music" title="Nothing to play here yet" hint="These songs aren’t on NNTune yet, and you’ve chosen to hide songs we don’t have." action={{ label: 'Change in Settings', href: '/settings' }} />
 		{:else if own}
 			<EmptyState icon="list-music" title="Let’s find something for your playlist" hint="Search for songs to add, or pick from the recommended songs below." action={{ label: 'Find songs', href: '/search' }} />
 		{:else}
 			<EmptyState icon="list-music" title="Nothing here yet" hint="This playlist has no songs." />
 		{/if}
 		{#if own && status.kind === 'ready'}
-			<RecommendedSongs tracks={recommended.filter(preferences.allows)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
+			<RecommendedSongs tracks={suggested} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
 				onplay={(track) => void playSong(player, track)} />
 		{/if}
 	{:else}

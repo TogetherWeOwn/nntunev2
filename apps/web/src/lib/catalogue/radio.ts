@@ -1,6 +1,7 @@
 import type { Suggestion } from '../player/queue.js';
 import { deriveOwned, ownerOf, type ListenerOwner, type Owned } from '../listener/ownership.js';
 import { memberPlaylists as playlists } from '../library/member-playlists.svelte.js';
+import { savedSongs } from '../library/playlist-rows.js';
 import { preferences } from '../settings/preferences.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { holdOwner } from '../api/client.js';
@@ -93,7 +94,7 @@ export async function enhancePlaylist(owner: ListenerOwner, id: string): Promise
 		const result = await playlists.enhanceTracks(id, async () => {
 			const have = new Set(before);
 			const found = await readRadio(owner, rawTrackSeeds(before), ENHANCE_ADDS * 3);
-			return [...new Set(found.map((song) => song.mbid))].filter((mbid) => !have.has(mbid)).slice(0, ENHANCE_ADDS);
+			return savedSongs(found.filter((song) => !have.has(song.mbid))).slice(0, ENHANCE_ADDS);
 		}, owner.session);
 		if (!result || !owner.isCurrent()) return;
 		const { added, undo } = result;

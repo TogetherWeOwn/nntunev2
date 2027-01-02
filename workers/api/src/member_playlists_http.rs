@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     catalogue_detail::{Kind, Page},
     catalogue_search::TrackHit,
-    member_playlists::{is_cover, Command, ImportRow, Outcome, MAX_TRACKS},
+    member_playlists::{is_cover, Command, ImportRow, NewSong, Outcome, Place, MAX_TRACKS},
     native_rest::PlaylistRoute,
 };
 use sha2::{Digest, Sha256};
@@ -27,8 +27,59 @@ struct CreateBody {
     folder_id: Option<String>,
     track_mbids: Option<Vec<String>>,
     request_key: Option<String>,
+    tracks: Option<Vec<SongBody>>,
 }
 
+/// A song as the page had it: `track_id` is the copy it played, `release_mbid` the edition it
+/// showed. `track_mbids` names songs without either.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SongBody {
+    track_mbid: String,
+    track_id: Option<String>,
+    release_mbid: Option<String>,
+    place: Option<Place>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SongsBody {
+    request_key: Option<String>,
+    track_mbids: Option<Vec<String>>,
+    tracks: Option<Vec<SongBody>>,
+}
+
+fn new_songs(mbids: Option<Vec<String>>, songs: Option<Vec<SongBody>>) -> Option<Vec<NewSong>> {
+    let id = |id: Option<String>| match id {
+        Some(id) => is_mbid(&id).then(|| Some(id.to_ascii_lowercase())),
+        None => Some(None),
+    };
+    match (mbids, songs) {
+        (mbids, None) => Some(
+            lower_mbids(mbids.unwrap_or_default())?
+                .into_iter()
+                .map(NewSong::from)
+                .collect(),
+        ),
+        (None, Some(songs)) if songs.len() <= MAX_TRACKS => songs
+            .into_iter()
+            .map(|song| {
+                if song.place.is_some_and(|p| {
+                    song.release_mbid.is_none() || p.medium_no < 0 || p.track_no < 0
+                }) {
+                    return None;
+                }
+                Some(NewSong {
+                    place: song.place,
+                    track_mbid: id(Some(song.track_mbid))??,
+                    copy: id(song.track_id)?,
+                    release_mbid: id(song.release_mbid)?,
+                })
+            })
+            .collect(),
+        _ => None,
+    }
+}
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DuplicateBody {
@@ -55,13 +106,6 @@ struct NameBody {
 #[serde(deny_unknown_fields)]
 struct TracksBody {
     track_mbids: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AddTracksBody {
-    track_mbids: Vec<String>,
-    request_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -232,7 +276,7 @@ fn command<'a>(
                 .description
                 .as_deref()
                 .map_or(Some(String::new()), description_of);
-            let tracks = lower_mbids(body.track_mbids.unwrap_or_default());
+            let tracks = new_songs(body.track_mbids, body.tracks);
             let (Some(name), Some(description), Some(tracks)) = (name, description, tracks) else {
                 return invalid("invalid playlist");
             };
@@ -284,9 +328,13 @@ fn command<'a>(
             once(req, body.request_key, Command::Duplicate(id))?
         }
         ("POST", Tracks(id)) => {
-            let body: AddTracksBody = json_body(req)?;
-            let tracks = lower_mbids(body.track_mbids)
-                .ok_or_else(|| validation_failed("invalid track_mbids"))?;
+            let body: SongsBody = json_body(req)?;
+            let tracks = (body.track_mbids.is_some() || body.tracks.is_some())
+                .then(|| new_songs(body.track_mbids, body.tracks))
+                .flatten();
+            let Some(tracks) = tracks else {
+                return Err(validation_failed("invalid track_mbids"));
+            };
             match body.request_key {
                 Some(key) if is_mbid(&key) && (1..=10).contains(&tracks.len()) => {
                     (200, Command::Enhance(id, key.to_ascii_lowercase(), tracks))
@@ -568,7 +616,7 @@ where
     let mbids: Vec<&str> = mixed.iter().map(|t| t.mbid.as_str()).collect();
     let available = available_recordings(ctx.store, ctx.cfg, user, None, &mbids).await?;
     for track in &mut mixed {
-        track.set_playable(&available);
+        track.show_playing(&available);
     }
     let mut shown = crate::catalogue_search::playable_first(mixed);
     shown.truncate(limit);
@@ -584,13 +632,7 @@ where
         .collect();
     if !untitled.is_empty() {
         let titles = ctx.store.catalogue_titles(&untitled).await?;
-        for track in &mut shown {
-            if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
-                track.title.clone_from(title);
-                track.duration_ms = *duration_ms;
-                track.release.clone_from(release);
-            }
-        }
+        shown.iter_mut().for_each(|t| t.set_title(&titles));
     }
     shown.retain(|t| !t.title.is_empty());
     Ok(shown)

@@ -56,6 +56,8 @@ pub enum MusicSourceError {
     },
     /// A 2xx body did not match the wire contract.
     BadResponse(&'static str),
+    /// The file listing could not be decoded. A fresh listing may succeed.
+    UnreadableListing,
     /// A signed link was past its expiry. Asking again returns a fresh one.
     LinkExpired,
     /// Nothing was sent, because no source slot can be taken for this reason.
@@ -69,7 +71,7 @@ impl MusicSourceError {
     /// `retry_after_s` instead of holding a request open.
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Timeout | Self::Transport | Self::LinkExpired => true,
+            Self::Timeout | Self::Transport | Self::UnreadableListing | Self::LinkExpired => true,
             Self::Server { status } => matches!(status, 500 | 502 | 503 | 504),
             _ => false,
         }
@@ -92,6 +94,7 @@ impl std::fmt::Display for MusicSourceError {
             Self::Transport => f.write_str("music source: transport failure"),
             Self::Server { status } => write!(f, "music source: unexpected status {status}"),
             Self::BadResponse(why) => write!(f, "music source: bad response: {why}"),
+            Self::UnreadableListing => f.write_str("music source: unreadable file listing"),
             Self::LinkExpired => f.write_str("music source: signed link expired"),
             Self::NoSlot(why) => write!(f, "music source: nothing was sent: {why}"),
         }

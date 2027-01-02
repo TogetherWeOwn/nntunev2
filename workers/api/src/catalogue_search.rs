@@ -230,7 +230,8 @@ pub struct TrackHit {
     pub track_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit: Option<bool>,
-    /// Disc and track on `release_mbid` of a row found by that edition's own title.
+    /// Disc and track on `release_mbid`: of the copy that plays, or of a row found by that
+    /// edition's own title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<(i16, i16)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -287,6 +288,12 @@ pub(crate) fn playable_copy<'a, 'p>(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TitleSource {
+    SearchMatch,
+    PlayingCopy,
+}
+
 impl TrackHit {
     pub fn set_playable(&mut self, playable: &Playable) {
         let others = std::mem::take(&mut self.other_prints);
@@ -305,6 +312,52 @@ impl TrackHit {
             self.release.clone_from(&print.release);
             self.year = print.year;
             self.position = Some(print.position);
+        }
+    }
+
+    /// [`Self::set_playable`], and shows the release, cover and place of the copy that plays.
+    /// A release other than the row's has no title until [`Self::set_title`].
+    pub(crate) fn show_playing(&mut self, playable: &crate::catalogue::Playable) {
+        let edition = self.position.is_some();
+        self.set_playable(playable);
+        if edition {
+            return;
+        }
+        let playing = playable.audio(&self.mbid, self.release_mbid.as_deref());
+        if let Some(release) = playing.and_then(|a| a.release.clone()) {
+            self.position = playing.and_then(|a| a.position);
+            if self.release_mbid.as_ref() != Some(&release) {
+                (self.release, self.year) = (None, None);
+                self.art_url = release_art_path(&release);
+                self.release_mbid = Some(release);
+            }
+        }
+    }
+
+    /// A release the catalogue does not know gives the song no album, cover or place.
+    pub(crate) fn set_title(&mut self, titles: &crate::catalogue_detail::Titles) {
+        self.apply_titles(titles, TitleSource::PlayingCopy);
+    }
+
+    pub(crate) fn apply_titles(
+        &mut self,
+        titles: &crate::catalogue_detail::Titles,
+        source: TitleSource,
+    ) {
+        if let Some((title, duration_ms, release, recording)) = titles.get(&self.mbid) {
+            match source {
+                // A recording match can play from a differently named print. Its
+                // position belongs to that other title, not the search result.
+                TitleSource::SearchMatch if self.title == *recording && self.title != *title => {
+                    self.position = None
+                }
+                _ => self.title.clone_from(title),
+            }
+            self.duration_ms = *duration_ms;
+            self.release.clone_from(release);
+            if release.is_none() {
+                (self.release_mbid, self.art_url, self.position) = (None, None, None);
+            }
         }
     }
 }

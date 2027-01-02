@@ -3,6 +3,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
+	import { savedSongs } from '../library/playlist-rows.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { CatalogueTrack } from './client.js';
 	import { playId } from './play.js';
@@ -16,7 +17,7 @@
 	function openMenu(track: CatalogueTrack, invoker: HTMLElement, point?: { x: number; y: number }) {
 		if (!track.available) return;
 		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
-		menu = { ...menuAt(anchor, `Actions for ${track.title}`, [addToPlaylistAction([track.mbid])]), ...point };
+		menu = { ...menuAt(anchor, `Actions for ${track.title}`, [addToPlaylistAction(savedSongs([track]))]), ...point };
 	}
 </script>
 

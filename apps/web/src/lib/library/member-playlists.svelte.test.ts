@@ -807,15 +807,16 @@ it.each(['reload', 'switch', 'full storage'])('scopes unanswered Enhance retries
 	expect(scope.has('nntune.playlists.enhance.v1')).toBe(false);
 });
 
-it('retries an unanswered Enhance with the same key and suggestions', async () => {
+it('retries an unanswered Enhance with the same key and editions', async () => {
 	const store = await loaded([row('a', 'Mix')]);
-	const suggest = vi.fn(async () => [MBID(2), MBID(3)]);
+	const tracks = [{ track_mbid: MBID(2) }, { track_mbid: MBID(3), track_id: MBID(30), release_mbid: MBID(31) }];
+	const suggest = vi.fn(async () => tracks);
 	const first = calls().length;
 	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
 	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
 
 	const original = bodyOf(first);
-	expect(original.track_mbids).toEqual([MBID(2), MBID(3)]);
+	expect(original.tracks).toEqual(tracks);
 	expect(original.request_key).toMatch(/^[a-f0-9-]{36}$/);
 	fetchMock.mockResolvedValueOnce(Response.json({
 		...row('a', 'Mix', { track_count: 3 }), track_mbids: [MBID(1), MBID(2), MBID(3)], added_mbids: [MBID(3)]
@@ -3918,7 +3919,7 @@ it('takes nothing from the next account when a Delete ends late', async () => {
 
 it.each<[string, (menu: typeof import('./playlist-menu.js'), id: string) => () => unknown, string?]>([
 	['Duplicate', ({ playlistActions }, id) => playlistActions(row(id, 'Mix')).find(({ label }) => label === 'Duplicate')!.run!, 'Made Private'],
-	['New playlist', ({ addToPlaylistAction }) => addToPlaylistAction([MBID(1)]).children![0]!.run!, 'Added to Private'],
+	['New playlist', ({ addToPlaylistAction }) => addToPlaylistAction([{ track_mbid: MBID(1) }]).children![0]!.run!, 'Added to Private'],
 	['Create playlist', ({ createPlaylistAndOpen }) => () => createPlaylistAndOpen()],
 	['Make this a playlist', ({ playlistFromLiked }) => () => playlistFromLiked([MBID(1)])]
 ])('keeps the result of %s with the account that asked for it', async (_, choose, message) => {
@@ -4768,4 +4769,16 @@ it('keeps a saved mix discoverable by name after the library fails to load', asy
 	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
 	expect(store.state).toMatchObject({ kind: 'failed', reason: 'error' });
 	expect(store.playlists.find((playlist) => playlist.name === mix.name)).toEqual(mix);
+});
+
+it.each([{ release_mbid: MBID(3) }, { track_id: MBID(4) }])('reports a rejected edition without retrying as a recording %o', async (edition) => {
+	const store = await loaded([row('a', 'Mix')]);
+	const tracks = [{ track_mbid: MBID(2), ...edition }];
+	const first = calls().length;
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'validation_failed', message: 'invalid request body' }, { status: 422 }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('a', 'Mix')] }));
+	expect(await store.add('a', tracks)).toBe(false);
+	expect(bodyOf(first)).toEqual({ tracks });
+	expect(calls().slice(first).filter((call) => call.startsWith('POST'))).toHaveLength(1);
+	expect((await toasts()).at(-1)?.message).toBe('This edition couldn’t be saved. Please try again later.');
 });

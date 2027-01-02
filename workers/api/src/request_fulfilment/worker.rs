@@ -81,7 +81,8 @@ async fn run_round<D: FulfilmentDeps>(
                 pulled = true;
             }
             let expected = job.version;
-            let next = step(deps, job.clone(), claimed, now, pull_by).await?;
+            let mut staged = Vec::new();
+            let next = step(deps, job.clone(), claimed, now, pull_by, &mut staged).await?;
             if next == job {
                 break;
             }
@@ -90,7 +91,7 @@ async fn run_round<D: FulfilmentDeps>(
                 break;
             }
             // Saved, so no step of this job will release what it staged.
-            let dropped = dropped(&job, &next);
+            let dropped = dropped(&job, &next, staged);
             if !dropped.is_empty() {
                 let _ = deps.ingest().unstage(&dropped).await;
             }
@@ -195,15 +196,16 @@ fn files(state: &State) -> &[FileProgress] {
     }
 }
 
-/// The tickets of files `from` staged that `to` no longer carries. A playable
+/// Include tickets staged alongside a failed pull in this very step. A playable
 /// job carries none: an import its release promoted has no staged reference
 /// left, so unstaging its ticket removes only copies a lost step staged.
-fn dropped(from: &Job, to: &Job) -> Vec<String> {
+fn dropped(from: &Job, to: &Job, staged: Vec<String>) -> Vec<String> {
     let carried =
         |ticket: &String| (files(&to.state).iter()).any(|f| f.ticket.as_ref() == Some(ticket));
     (files(&from.state).iter())
         .filter(|f| f.staged.is_some())
         .filter_map(|f| f.ticket.clone())
+        .chain(staged)
         .filter(|ticket| !carried(ticket))
         .collect()
 }
@@ -214,6 +216,7 @@ async fn step<D: FulfilmentDeps>(
     claimed: bool,
     now: i64,
     pull_by: i64,
+    newly_staged: &mut Vec<String>,
 ) -> Step {
     let settings = deps.settings();
     // The release recorded here may have committed after its publisher was lost.
@@ -527,6 +530,9 @@ async fn step<D: FulfilmentDeps>(
                         }
                     }
                     Ok(Pulled::Published(ticket, staged)) => {
+                        if staged.is_some() {
+                            newly_staged.push(ticket.clone());
+                        }
                         (files[i].ticket, files[i].staged) = (Some(ticket), staged);
                         continue;
                     }

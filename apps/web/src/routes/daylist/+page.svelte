@@ -9,6 +9,7 @@
 	import { holdOwner } from '#lib/api/client.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { listener, ownerOf, useListenerLoad } from '#lib/listener/index.svelte.js';
+	import { savedSongs } from '#lib/library/playlist-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { hidden } from '#lib/settings/hidden.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -75,7 +76,7 @@
 		const isLatest = claimSave();
 		confirming?.abort();
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-		const playlist = { name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid), daylist: list.slot };
+		const playlist = { name: `${list.title}, ${day}`, tracks: savedSongs(tracks), daylist: list.slot };
 		// `create` sends after it has read the account, so the lock makes a sign-in in another tab wait for the answer.
 		const sent = await holdOwner(owner.session, () => (isLatest() ? memberPlaylists.create(playlist) : undefined));
 		if (!isLatest()) return;

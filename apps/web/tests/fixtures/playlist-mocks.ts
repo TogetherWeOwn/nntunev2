@@ -10,6 +10,9 @@ export interface FakePlaylist {
 export interface FakeFolder { id: string; name: string }
 
 const cover = fileURLToPath(new URL('./approved-design/fern.webp', import.meta.url));
+/** The recordings a create or add names: `tracks` carries each song's edition, `track_mbids` none. */
+const recordings = (body: Record<string, unknown>): string[] =>
+	(body.tracks as { track_mbid: string }[] | undefined)?.map((song) => song.track_mbid) ?? (body.track_mbids as string[] | undefined) ?? [];
 
 /** An in-memory stand-in for the member playlist routes: the same paths, bodies and refusals as the contract. */
 export class PlaylistApi {
@@ -80,7 +83,7 @@ export class PlaylistApi {
 			const daylist = searchParams.get('daylist') ?? undefined;
 			const kept = daylist && [...this.playlists.values()].find((row) => row.daylist === daylist);
 			if (kept) return json(this.summary(kept), 201);
-			const row = this.fill({ id: `p${this.next++}`, name: String(body.name ?? 'My playlist'), description: body.description ?? '', folder_id: body.folder_id ?? null, track_mbids: [...new Set<string>(body.track_mbids ?? [])], daylist });
+			const row = this.fill({ id: `p${this.next++}`, name: String(body.name ?? 'My playlist'), description: body.description ?? '', folder_id: body.folder_id ?? null, track_mbids: [...new Set<string>(recordings(body))], daylist });
 			this.playlists.set(row.id, row);
 			return json(this.summary(row), 201);
 		}
@@ -119,7 +122,7 @@ export class PlaylistApi {
 			return none();
 		}
 		if (rest[0] === 'tracks' && method === 'POST') {
-			const incoming = [...new Set<string>(body.track_mbids as string[])];
+			const incoming = [...new Set<string>(recordings(body))];
 			if (typeof body.request_key === 'string') {
 				const key = body.request_key.toLowerCase();
 				const batchId = `${row.id}:${key}`;

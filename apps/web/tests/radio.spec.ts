@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { NewSong } from '../src/lib/api/playlist-client.js';
 import { installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 
@@ -44,7 +45,7 @@ test('radio starts from a song, and Enhance and Smart Shuffle are offered on a p
 for (const switched of [false, true]) test(`an unanswered Enhance after reload ${switched ? 'starts fresh for a new sign-in' : 'retries the saved batch'}`, async ({ page }) => {
 	const api = await installPlaylistMocks(page, new PlaylistApi({ playlists: [{ id: 'p1', name: 'Road trip', track_mbids: [...own] }] }));
 	api.loseNextEnhanceReply = true;
-	const requests: { request_key: string; track_mbids: string[] }[] = [];
+	const requests: { request_key: string; tracks: NewSong[] }[] = [];
 	page.on('request', (request) => {
 		if (request.method() === 'POST' && request.url().endsWith('/playlists/p1/tracks')) requests.push(request.postDataJSON());
 	});
@@ -68,7 +69,12 @@ for (const switched of [false, true]) test(`an unanswered Enhance after reload $
 	expect(requests).toHaveLength(2);
 	if (switched) {
 		expect(requests[1]!.request_key).not.toBe(requests[0]!.request_key);
-		expect(requests[1]!.track_mbids).toEqual([suggestions[1]!.mbid]);
+		const suggestion = suggestions[1]!;
+		expect(requests[1]!.tracks).toEqual([{
+			track_mbid: suggestion.mbid,
+			release_mbid: suggestion.release_mbid,
+			place: { medium_no: suggestion.medium_no, track_no: suggestion.track_no }
+		}]);
 	} else {
 		expect(requests[1]).toEqual(requests[0]);
 		expect(reads).toBe(1);

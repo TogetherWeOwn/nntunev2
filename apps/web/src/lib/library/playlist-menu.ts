@@ -2,7 +2,7 @@ import { untrack } from 'svelte';
 import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 import { tasteExclusionActions } from './taste-exclusion-menu.js';
 import { goto } from '$app/navigation';
-import type { PlaylistSummary } from '../api/playlist-client.js';
+import type { NewSong, PlaylistSummary } from '../api/playlist-client.js';
 import { heldAccountSession } from '../auth-fence.js';
 import type { MenuAction } from '../interactions/context-menu.js';
 import { pushToast } from '../shell/toasts.js';
@@ -75,7 +75,7 @@ export async function createPlaylistAndOpen(folder?: string, owner?: ListenerOwn
 	} finally { creating.delete(scope); }
 }
 
-export async function playlistFromLiked(ids: readonly string[], owner?: ListenerOwner | null) {
+export async function playlistFromLiked(ids: readonly (string | NewSong)[], owner?: ListenerOwner | null) {
 	const scope = owner ?? origin(), done = openWhenMade();
 	if (!scope?.ensureCurrent()) return;
 	await memberPlaylists.load();
@@ -89,9 +89,10 @@ export async function createFolder(owner?: ListenerOwner | null) {
 	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner: scope, submit: (name) => void memberPlaylists.createFolder(name) });
 }
 
-export function addToPlaylistAction(ids: readonly string[]): MenuAction {
+/** Adds songs as the page had them: each keeps the edition it played or showed. */
+export function addToPlaylistAction(songs: readonly NewSong[]): MenuAction {
 	void memberPlaylists.load();
-	const create = () => memberPlaylists.create({ tracks: ids }, (row) => pushToast(`Added to ${row.name}`, view(row)));
+	const create = () => memberPlaylists.create({ tracks: songs }, (row) => pushToast(`Added to ${row.name}`, view(row)));
 	const { playlists } = memberPlaylists;
 	if (!playlists.length) return { label: 'Add to new playlist', run: create };
 	return {
@@ -101,8 +102,8 @@ export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 			{ label: 'New playlist', pinned: true, run: create },
 			...playlists.map(({ id, name }) => ({
 				label: name,
-				checked: ids.length > 0 && ids.every((mbid) => memberPlaylists.holds(id, mbid)) ? true : undefined,
-				run: () => memberPlaylists.add(id, ids)
+				checked: songs.length > 0 && songs.every((song) => memberPlaylists.holds(id, song.track_mbid)) ? true : undefined,
+				run: () => memberPlaylists.add(id, songs)
 			}))
 		]
 	};

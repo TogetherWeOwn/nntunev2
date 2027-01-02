@@ -599,6 +599,9 @@ mod search_playable {
             assert_eq!(gp.len(), 1);
             assert_eq!(sp[0]["title"], "#Zzsignal");
             assert_eq!(gp[0]["title"], "#Zzsignal");
+            assert_eq!(sp[0]["track_id"], uid(TRACK, 91));
+            assert_eq!(sp[0]["release_mbid"], r2);
+            assert_eq!(sp[0]["art_url"], art_of(&r2));
             assert!(sp[0]["position"].is_null());
             assert!(gp[0]["position"].is_null());
             assert_eq!(sp[0]["available"], true);
