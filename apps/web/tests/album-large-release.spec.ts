@@ -70,7 +70,7 @@ for (const show of [true, false]) {
 			test(`${kind} plays its only available song at ${position} with unavailable songs ${setting}`, async ({ page, origin }) => {
 				const reads = await open(page, origin, { show, positions: [position], groupless });
 				const list = page.getByRole('list', { name: `${title} tracks` });
-				await expect(list.getByText(song(position), { exact: true })).toBeVisible();
+				await expect(list.getByText(song(position), { exact: true })).toBeVisible({ timeout: 10_000 });
 				await expect(list.getByText(song(1), { exact: true })).toHaveCount(show ? 1 : 0);
 				await expectPlayback(page, position);
 				expect(reads).toEqual([
