@@ -31,7 +31,7 @@
 	import EmptyState from '../ui/EmptyState.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type PickedRow, type SortId, type TrackRow } from '../ui/track-table.js';
-	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
+	import { memberPlaylists, PLAYLIST_READ_FENCE, type PlaylistRead } from './member-playlists.svelte.js';
 	import { leaving, playlistActions, playlistHref } from './playlist-menu.js';
 	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { preferences } from '../settings/preferences.svelte.js';
@@ -309,7 +309,7 @@
 		status = { kind: 'loading' };
 		let owner: ListenerOwner | undefined;
 		try {
-			owner = await listener.acquire(signal);
+			owner = await listener.acquire(signal, PLAYLIST_READ_FENCE);
 			if (signal.aborted) return;
 			if (!owner) return void (status = { kind: 'error' });
 			loadedOwner = owner;

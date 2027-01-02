@@ -1,5 +1,5 @@
 import { expect, firefox, test, type Browser, type Page } from '@playwright/test';
-import { AUTH_GENERATION_KEY, AUTH_LOCK } from '../src/lib/auth-fence.js';
+import { AUTH_GENERATION_KEY, AUTH_LOCK, PENDING_PREFIX } from '../src/lib/auth-fence.js';
 import { PlaylistApi } from './fixtures/playlist-mocks.js';
 
 const BINDING_A = `${'A'.repeat(42)}A`;
@@ -276,3 +276,46 @@ test('Firefox only shows empty library after an empty answer, and reports loadin
 		await context.close();
 	}
 });
+
+for (const [label, delay, pending] of [
+	['responsive Cache Storage', 0, false],
+	['slow Cache Storage', 700, false],
+	['a pending sign-in in slow Cache Storage', 700, true]
+] as const) {
+	test(`Firefox opens a playlist only for a verified session with ${label}`, async ({ baseURL }) => {
+		const context = await browser.newContext({ baseURL });
+		try {
+			const page = await context.newPage();
+			const calls = await wireMemberApi(page, {
+				email: 'cache@example.test',
+				binding: BINDING_A,
+				playlists: [{ id: 'road', name: 'Road trip' }]
+			});
+			const marker = pending ? `${PENDING_PREFIX}unlocked.test` : undefined;
+			await page.addInitScript(({ delay, key, marker }) => {
+				if (location.pathname !== '/playlist/road') return;
+				localStorage.setItem(key, crypto.randomUUID());
+				const receipt = marker && caches.open(marker);
+				const keys = caches.keys.bind(caches);
+				caches.keys = async () => {
+					if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+					await receipt;
+					return keys();
+				};
+			}, { delay, key: AUTH_GENERATION_KEY, marker });
+			await page.goto('/playlist/road');
+			const heading = page.getByRole('heading', { name: 'Road trip', exact: true });
+			if (marker) {
+				await expect(page.getByText(/The playlist didn’t load/)).toBeVisible({ timeout: 12_000 });
+				await expect(heading).toHaveCount(0);
+				expect(calls).not.toContain('GET /v1/me/playlists/road');
+				await page.evaluate((name) => caches.delete(name), marker);
+				await page.getByRole('button', { name: 'Try again' }).click();
+			}
+			await expect(heading).toBeVisible({ timeout: 12_000 });
+			expect(calls).toContain('GET /v1/me/playlists/road');
+		} finally {
+			await context.close();
+		}
+	});
+}
