@@ -84,7 +84,8 @@ where
     let target = match timed(
         steps,
         "target_ms",
-        ctx.store.track_request_target(TargetKind::Recording, &mbid),
+        ctx.store
+            .track_request_target(TargetKind::Recording, &mbid, None, None),
     )
     .await
     {
@@ -132,7 +133,13 @@ where
                 Err(_) => unavailable(),
             }),
             Ok(Admission::Unadmittable) => Err(answer("not_available", None)),
-            Ok(Admission::Unpublished) => Ok(()),
+            Ok(Admission::Unpublished) => {
+                match timed(steps, "access_ms", ctx.private_listening_allowed(&user_id)).await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(answer("not_available", None)),
+                    Err(_) => Err(unavailable()),
+                }
+            }
             Err(_) => Err(unavailable()),
         }
     };
@@ -156,7 +163,7 @@ where
     let month = tr::month_window(ctx.now);
     let charged = ctx
         .store
-        .create_track_request(&user_id, &target, allowance, month, ctx.now, &new_id);
+        .create_track_request(&user_id, &target, allowance, month, ctx.now, &new_id, None);
     let charged = timed(steps, "charged_ms", charged).await;
     let (request_id, created) = match charged {
         Ok(CreateOutcome::Created(id)) => (id, true),

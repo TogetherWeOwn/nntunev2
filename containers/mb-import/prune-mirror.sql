@@ -34,8 +34,14 @@ CREATE SCHEMA mb_pruned;
 REVOKE ALL ON SCHEMA mb_pruned FROM PUBLIC;
 
 \if :{?compact_build_sha}
-CREATE TABLE mb_pruned.mb_build_artifact (sha text PRIMARY KEY CHECK (sha ~ '^[a-f0-9]{64}$'));
-INSERT INTO mb_pruned.mb_build_artifact VALUES (:'compact_build_sha');
+-- Pin the title proof from the same snapshot as the packed rows, including an unconfirmed NULL.
+CREATE TABLE mb_pruned.mb_build_artifact (
+    sha text PRIMARY KEY CHECK (sha ~ '^[a-f0-9]{64}$'),
+    checkpoint jsonb NOT NULL
+);
+INSERT INTO mb_pruned.mb_build_artifact
+SELECT :'compact_build_sha', jsonb_build_array(sequence, schema_sequence, snapshot_sha256, titles_sequence, revision)
+FROM public.mb_cc0_refresh_state WHERE singleton;
 \endif
 
 CREATE FUNCTION mb_pruned.mb_bucket(mbid uuid) RETURNS integer
@@ -101,9 +107,10 @@ CREATE TEMP TABLE release_seed ON COMMIT DROP AS
 SELECT mb_pruned.mb_bucket(mbid) AS bucket,
        row_number() OVER (PARTITION BY mb_pruned.mb_bucket(mbid) ORDER BY mbid)::integer AS slot,
        mbid, artist_mbid, title, release_type, year, release_group_mbid,
+       to_jsonb(r) ->> 'disambiguation' AS disambiguation,
        (caa_url = mb_pruned.mb_default_art_url(mbid)) IS TRUE AS default_art_url,
        nullif(caa_url, mb_pruned.mb_default_art_url(mbid)) AS art_url_override
-FROM public.mb_release;
+FROM public.mb_release r;
 ALTER TABLE release_seed ADD CHECK (slot BETWEEN 1 AND 32767);
 CREATE UNIQUE INDEX ON release_seed (mbid);
 
@@ -111,6 +118,7 @@ CREATE TABLE mb_pruned.mb_release_pages WITH (toast_tuple_target = 512) AS
 SELECT bucket, array_agg(mbid ORDER BY slot) AS mbids,
        array_agg(artist_mbid ORDER BY slot) AS artist_mbids,
        array_agg(title ORDER BY slot) AS titles,
+       array_agg(disambiguation ORDER BY slot) AS disambiguations,
        array_agg(release_type ORDER BY slot) AS release_types,
        array_agg(year ORDER BY slot) AS years,
        array_agg(release_group_mbid ORDER BY slot) AS release_group_mbids,
@@ -122,24 +130,26 @@ ALTER TABLE mb_pruned.mb_release_pages ADD PRIMARY KEY (bucket);
 CREATE VIEW mb_pruned.mb_release AS
 SELECT r.mbid, r.artist_mbid, r.title, r.release_type, r.year,
        CASE WHEN r.default_art_url THEN mb_pruned.mb_default_art_url(r.mbid) ELSE r.art_url_override END AS caa_url,
-       r.release_group_mbid
+       r.release_group_mbid, r.disambiguation
 FROM mb_pruned.mb_release_pages p
 CROSS JOIN LATERAL unnest(p.mbids, p.artist_mbids, p.titles, p.release_types, p.years,
-                          p.release_group_mbids, p.default_art_urls, p.art_url_overrides)
-    AS r(mbid, artist_mbid, title, release_type, year, release_group_mbid, default_art_url, art_url_override);
+                          p.release_group_mbids, p.default_art_urls, p.art_url_overrides, p.disambiguations)
+    AS r(mbid, artist_mbid, title, release_type, year, release_group_mbid, default_art_url, art_url_override,
+         disambiguation);
 
+-- OFFSET 0 stops the planner from searching the page again for every column.
 CREATE FUNCTION mb_pruned.mb_release_lookup(wanted uuid[])
 RETURNS TABLE (mbid uuid, artist_mbid uuid, title text, release_type text, year smallint,
-               caa_url text, release_group_mbid uuid)
+               caa_url text, release_group_mbid uuid, disambiguation text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT ids.mbid, p.artist_mbids[s.slot], p.titles[s.slot], p.release_types[s.slot], p.years[s.slot],
            CASE WHEN p.default_art_urls[s.slot] THEN mb_pruned.mb_default_art_url(ids.mbid)
                 ELSE p.art_url_overrides[s.slot] END,
-           p.release_group_mbids[s.slot]
+           p.release_group_mbids[s.slot], p.disambiguations[s.slot]
     FROM (SELECT DISTINCT unnest(wanted) AS mbid) ids
     JOIN mb_pruned.mb_release_pages p ON p.bucket = mb_pruned.mb_bucket(ids.mbid)
-    CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot) s
+    CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot OFFSET 0) s
     WHERE s.slot IS NOT NULL
 $$;
 
@@ -210,6 +220,20 @@ WITH placement AS (
 )
 SELECT page, titles, recording_ends, recording_ids FROM labels JOIN postings USING (page);
 
+-- The trigrams that every text containing this one also has. Strip the
+-- word-boundary trigrams pg_trgm adds to each window.
+CREATE FUNCTION mb_pruned.mb_inner_trigrams(folded text) RETURNS text[]
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT array_agg(DISTINCT g.gram)
+    FROM (SELECT DISTINCT substr(folded, i, 3) AS part FROM generate_series(1, char_length(folded) - 2) AS i) w
+    CROSS JOIN LATERAL (
+        SELECT unnest(public.show_trgm(part)) AS gram
+        EXCEPT
+        SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
+    ) g
+$$;
+
 CREATE TEMP TABLE title_trigram_parts (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -255,6 +279,15 @@ FROM (
 ) bounds
 \gexec
 
+-- ILIKE folds a whole label, but pg_trgm folds each of its words. They can
+-- differ, as in a Greek final sigma. Keep the labels where that would hide a
+-- match as candidates for every pattern, under an empty trigram.
+INSERT INTO title_trigram_parts
+SELECT kind, '', public.rb_build_agg(id)
+FROM indexed_labels CROSS JOIN LATERAL (SELECT public.show_trgm(label) AS grams, lower(label) AS folded) l
+WHERE kind > 0 AND grams <> public.show_trgm(folded) AND NOT grams @> mb_pruned.mb_inner_trigrams(folded)
+GROUP BY kind;
+
 CREATE TABLE mb_pruned.mb_title_trigrams (
     kind smallint NOT NULL,
     gram text NOT NULL,
@@ -275,38 +308,30 @@ SELECT kind, grams, public.rb_runoptimize(public.rb_or_agg(ids)) FROM title_leng
 DROP TABLE title_trigram_parts, title_length_parts;
 DROP VIEW indexed_labels;
 
--- A literal ASCII alphanumeric run in the pattern contributes only its interior
--- trigrams. Strip the word-boundary trigrams pg_trgm adds to each window.
--- Ignoring wildcard, escape and punctuation boundaries gives a superset,
--- which the caller rechecks with ILIKE. NULL means no usable trigram.
+-- Wildcards, escapes and punctuation are not word characters, so their windows
+-- have no trigrams. The rest give a superset, which the caller rechecks with
+-- ILIKE. NULL means no usable trigram.
 CREATE FUNCTION mb_pruned.mb_substring_candidates(label_kind smallint, pattern text)
 RETURNS public.roaringbitmap
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    WITH words AS (
-        SELECT matches[1] AS word FROM regexp_matches(pattern COLLATE "C", '[0-9A-Za-z]{3,}', 'g') AS matches
-    ), windows AS (
-        SELECT DISTINCT substr(word, i, 3) AS part
-        FROM words CROSS JOIN LATERAL generate_series(1, char_length(word) - 2) AS i
-    ), grams AS (
-        SELECT DISTINCT g.gram
-        FROM windows CROSS JOIN LATERAL (
-            SELECT unnest(public.show_trgm(part)) AS gram
-            EXCEPT
-            SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
-        ) g
+    SELECT public.rb_or(
+        public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap)),
+        coalesce((SELECT u.ids FROM mb_pruned.mb_title_trigrams u WHERE u.kind = label_kind AND u.gram = ''), '{}')
     )
-    SELECT public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap))
-    FROM grams LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = grams.gram
+    FROM unnest(mb_pruned.mb_inner_trigrams(lower(pattern))) AS g(gram)
+    LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = g.gram
 $$;
 
+-- The planner expects more rows from rb_iterate than from unnest, and would
+-- then read every page instead of looking up those of the candidates.
 CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)
 RETURNS TABLE (mbid uuid, name text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(1::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1], p.names[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_artist_pages p ON p.bucket = m.id & 65535
     WHERE p.names[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
@@ -322,7 +347,7 @@ LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(2::smallint, pattern) AS ids)
     SELECT p.mbids[(m.id >> 16) + 1]
-    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    FROM candidates CROSS JOIN LATERAL unnest(public.rb_to_array(ids)) AS m(id)
     JOIN mb_pruned.mb_release_pages p ON p.bucket = m.id & 65535
     WHERE p.titles[(m.id >> 16) + 1] ILIKE pattern
     UNION ALL
@@ -330,6 +355,126 @@ AS $$
     FROM candidates CROSS JOIN mb_pruned.mb_release_pages p
     CROSS JOIN LATERAL unnest(p.mbids, p.titles) AS r(mbid, title)
     WHERE candidates.ids IS NULL AND r.title ILIKE pattern
+$$;
+
+-- Release titles and artist names in the order a release search shows them, 256
+-- releases a page. A broad search stops after a few pages. One with no match
+-- reads the text once, instead of a packed page for every candidate.
+-- U+0001 separates labels for that fast text scan. Any page where splitting on
+-- U+0001 would not recover the exact labels (a singleton empty label, or a
+-- label holding U+0001) also keeps its text array.
+CREATE TABLE mb_pruned.mb_release_rank_pages (
+    page integer PRIMARY KEY,
+    release_ids integer[] COMPRESSION lz4 NOT NULL,
+    titles text COMPRESSION lz4 NOT NULL,
+    artist_names text COMPRESSION lz4 NOT NULL,
+    exact_titles text[] COMPRESSION lz4,
+    exact_artist_names text[] COMPRESSION lz4,
+    CHECK (cardinality(coalesce(exact_titles, string_to_array(titles, E'\x01'))) = cardinality(release_ids)
+       AND (exact_titles IS NULL OR (array_position(exact_titles, NULL) IS NULL
+            AND array_to_string(exact_titles, E'\x01') = titles))
+       AND cardinality(coalesce(exact_artist_names, string_to_array(artist_names, E'\x01'))) = cardinality(release_ids)
+       AND (exact_artist_names IS NULL OR (array_position(exact_artist_names, NULL) IS NULL
+            AND array_to_string(exact_artist_names, E'\x01') = artist_names)))
+);
+INSERT INTO mb_pruned.mb_release_rank_pages
+SELECT page, ids, titles, artist_names,
+       CASE WHEN cardinality(string_to_array(titles, E'\x01')) <> cardinality(ids) THEN title_array END,
+       CASE WHEN cardinality(string_to_array(artist_names, E'\x01')) <> cardinality(ids) THEN artist_array END
+FROM (
+    SELECT page, ids, title_array, artist_array,
+           array_to_string(title_array, E'\x01') AS titles,
+           array_to_string(artist_array, E'\x01') AS artist_names
+    FROM (
+        SELECT rank / 256 AS page,
+               array_agg((bucket << 15) | slot ORDER BY rank) AS ids,
+               array_agg(lower(title) ORDER BY rank) AS title_array,
+               -- Without an artist, repeat the title, which adds no match.
+               array_agg(lower(coalesce(name, title)) ORDER BY rank) AS artist_array
+        FROM (
+            SELECT r.bucket, r.slot, r.title, a.name,
+                   (row_number() OVER (ORDER BY length(r.title), r.title, r.mbid) - 1)::integer AS rank
+            FROM release_seed r LEFT JOIN public.mb_artist a ON a.mbid = r.artist_mbid
+        ) ranked GROUP BY 1
+    ) grouped
+) pages;
+
+-- Every release that matches by title or artist, or NULL when that takes more
+-- than `most` candidates or matches.
+CREATE FUNCTION mb_pruned.mb_few_matching_releases(pattern text, most integer)
+RETURNS uuid[]
+LANGUAGE plpgsql STABLE
+SET jit = off
+AS $$
+DECLARE
+    hits uuid[];
+BEGIN
+    IF public.rb_cardinality(mb_pruned.mb_substring_candidates(1::smallint, pattern)) <= most
+       AND public.rb_cardinality(mb_pruned.mb_substring_candidates(2::smallint, pattern)) <= most THEN
+        hits := ARRAY(
+            SELECT mb_pruned.mb_release_like(pattern)
+            UNION ALL
+            SELECT r.mbid FROM mb_pruned.mb_artist_like(pattern) a
+            -- OFFSET 0 keeps one page lookup for each artist, whatever the planner expects.
+            CROSS JOIN LATERAL (SELECT * FROM mb_pruned.mb_linked_releases(a.mbid, 'artist') OFFSET 0) AS r(mbid)
+            LIMIT most + 1
+        );
+        IF cardinality(hits) <= most THEN
+            RETURN hits;
+        END IF;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- The first releases whose title or artist matches, by title length, title and
+-- ID. Reading the pages in order needs no cap on matches before the sort.
+CREATE FUNCTION mb_pruned.mb_release_first(pattern text, wanted bigint)
+RETURNS TABLE (mbid uuid, title text, artist_name text, year smallint)
+LANGUAGE plpgsql STABLE
+SET jit = off
+SET enable_seqscan = off -- the index gives the page order, so the loop can stop early
+AS $$
+DECLARE
+    -- Each match costs random page reads, which a cold server answers slowly.
+    hits uuid[] := mb_pruned.mb_few_matching_releases(pattern, 256);
+    folded text := lower(pattern);
+    ids integer[] := '{}';
+    ranked record;
+BEGIN
+    IF hits IS NULL THEN
+        FOR ranked IN
+            SELECT p.release_ids, p.titles, p.artist_names, p.exact_titles, p.exact_artist_names
+            FROM mb_pruned.mb_release_rank_pages p
+            WHERE p.titles LIKE '%' || folded || '%' OR p.artist_names LIKE '%' || folded || '%'
+            ORDER BY p.page
+        LOOP
+            ids := ids || ARRAY(
+                SELECT r.id
+                FROM unnest(
+                    ranked.release_ids,
+                    coalesce(ranked.exact_titles, string_to_array(ranked.titles, E'\x01')),
+                    coalesce(ranked.exact_artist_names, string_to_array(ranked.artist_names, E'\x01'))
+                ) WITH ORDINALITY AS r(id, title, artist_name, place)
+                WHERE r.title LIKE folded OR r.artist_name LIKE folded
+                ORDER BY r.place LIMIT wanted - cardinality(ids)
+            );
+            EXIT WHEN cardinality(ids) >= wanted;
+        END LOOP;
+        hits := ARRAY(
+            SELECT p.mbids[i.id & 32767] FROM unnest(ids) AS i(id)
+            JOIN mb_pruned.mb_release_pages p ON p.bucket = i.id >> 15
+        );
+    END IF;
+    RETURN QUERY
+    SELECT r.mbid, r.title, a.name, r.year
+    FROM (
+        SELECT * FROM mb_pruned.mb_release_lookup(hits) m
+        ORDER BY length(m.title), m.title, m.mbid LIMIT wanted
+    ) r
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+    ORDER BY length(r.title), r.title, r.mbid;
+END
 $$;
 
 -- pg_trgm compares its real score with a double precision threshold, so a
@@ -633,6 +778,27 @@ AS $$
     WHERE r.bucket = mb_pruned.mb_bucket(wanted)
 $$;
 
+-- Who each of those releases credits, from the page the track ID already names,
+-- so that a recording on thousands of releases needs no lookup for each.
+CREATE FUNCTION mb_pruned.mb_credits_for_recording(wanted uuid)
+RETURNS TABLE (release_mbid uuid, medium_no smallint, track_no smallint,
+               artist_mbid uuid, year smallint, release_group_mbid uuid)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT releases.mbids[b.slot], p.medium_nos[t.place], p.track_nos[t.place],
+           releases.artist_mbids[b.slot], releases.years[b.slot], releases.release_group_mbids[b.slot]
+    FROM mb_pruned.mb_recording_track_pages r
+    JOIN mb_pruned.mb_recording_pages rec USING (bucket)
+    CROSS JOIN LATERAL (SELECT array_position(rec.mbids, wanted) AS slot) s
+    CROSS JOIN LATERAL unnest(r.track_ids[coalesce(r.track_ends[s.slot - 1], 0) + 1:r.track_ends[s.slot]]) AS i(track_id)
+    CROSS JOIN LATERAL (SELECT i.track_id >> 15 AS bucket, i.track_id & 32767 AS place) t
+    JOIN mb_pruned.mb_track_pages p ON p.bucket = t.bucket
+    JOIN mb_pruned.mb_release_pages releases ON releases.bucket = t.bucket
+    CROSS JOIN LATERAL (SELECT width_bucket(t.place - 1, p.track_ends) + 1 AS slot OFFSET 0) b
+    WHERE r.bucket = mb_pruned.mb_bucket(wanted)
+    OFFSET 0
+$$;
+
 CREATE TABLE mb_pruned.mb_url_pages AS
 SELECT mb_pruned.mb_bucket(mbid) AS bucket,
        array_agg(mbid ORDER BY mbid) AS mbids,
@@ -781,9 +947,9 @@ $$;
 
 -- This schema has no writer. Preserve the source snapshot identity so a
 -- later readback can detect a comparison against a different checkpoint.
+-- Keep title confirmation metadata when the source has it.
 CREATE TABLE mb_pruned.mb_cc0_refresh_state AS
-SELECT singleton, sequence, schema_sequence, published_at, snapshot_sha256
-FROM public.mb_cc0_refresh_state WHERE singleton;
+SELECT * FROM public.mb_cc0_refresh_state WHERE singleton;
 DO $$
 BEGIN
     IF (SELECT count(*) FROM mb_pruned.mb_cc0_refresh_state) <> 1 THEN

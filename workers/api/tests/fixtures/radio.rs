@@ -21,6 +21,7 @@ fn radio_plays_what_the_member_can_play_in_a_fixed_order() {
                 crate::catalogue::Audio {
                     release: None,
                     track_id: Some(track.into()),
+                    position: None,
                 },
             ));
         }
@@ -219,6 +220,7 @@ fn radio_checks_playability_of_a_bounded_shortlist() {
                 crate::catalogue::Audio {
                     release: None,
                     track_id: Some(format!("t-{}", c.track.title)),
+                    position: None,
                 },
             ));
         }
@@ -302,6 +304,7 @@ fn radio_ranks_cached_songs_and_caches_sixty_more_per_request() {
                 crate::catalogue::Audio {
                     release: None,
                     track_id: Some(format!("t-{}", c.track.title)),
+                    position: None,
                 },
             ));
         }

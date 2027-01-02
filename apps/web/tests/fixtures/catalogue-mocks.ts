@@ -122,7 +122,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 			});
 		}
 		if (parts[2] === 'release-groups') {
-			const album = albums.find((row) => row.mbid === parts[3]);
+			const album = albums.find((row) => row.mbid === parts[3] || row.release_mbid === parts[3]);
 			if (!album) return json(route, { error: 'not found' }, 404);
 			return json(route, {
 				album: strip(album),
@@ -137,7 +137,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 		if (pathname === '/v1/me/track-requests') {
 			return json(route, { eligible: true, quota: { limit: 5, used: 1, remaining: 4, resets_at: 1893456000 }, requests: [], session_binding: binding });
 		}
-		const body = request.postDataJSON() as { kind: string; mbid: string };
-		return json(route, { id: 'req1', outcome: 'created', kind: body.kind, mbid: body.mbid, title: 'Requested item', artist_name: null }, 201);
+		const body = request.postDataJSON() as { kind: string; mbid: string; release_mbid?: string; place?: { medium_no: number; track_no: number } };
+		return json(route, { id: 'req1', outcome: 'created', kind: body.kind, mbid: body.mbid, release_mbid: body.release_mbid ?? null, place: body.place ?? null, title: 'Requested item', artist_name: null }, 201);
 	});
 }

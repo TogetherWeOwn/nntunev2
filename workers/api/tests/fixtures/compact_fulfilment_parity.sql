@@ -5,8 +5,10 @@ RETURN (kind || '0000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid;
 CREATE FUNCTION pg_temp.isrc(n bigint) RETURNS text LANGUAGE sql IMMUTABLE
 RETURN 'GBFIX' || lpad(n::text, 7, '0');
 
-INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256)
-VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64));
+ALTER TABLE mb_cc0_refresh_state ADD COLUMN filled_sequence bigint;
+INSERT INTO mb_cc0_refresh_state
+    (singleton, sequence, schema_sequence, published_at, snapshot_sha256, filled_sequence)
+VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64), 100);
 INSERT INTO mb_artist (mbid, name) VALUES
     (pg_temp.id('a', 1), 'Fixture Band'), (pg_temp.id('a', 2), 'Bare Duo'),
     (pg_temp.id('a', 3), 'Prolific Band'), (pg_temp.id('a', 4), 'Many Takes'),
@@ -83,6 +85,10 @@ SELECT pg_temp.id('e', release), pg_temp.id('c', recording), medium, track FROM 
 INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
 SELECT pg_temp.id('e', 10), pg_temp.id('c', n), 1, n - 100 FROM generate_series(101, 151) n
 UNION ALL SELECT pg_temp.id('e', 9), pg_temp.id('c', n), 1, n - 200 FROM generate_series(201, 401) n;
+
+UPDATE mb_track SET title = 'Printed opening'
+WHERE release_mbid = pg_temp.id('e', 7) AND medium_no = 1 AND track_no = 1;
+UPDATE mb_cc0_refresh_state SET titles_sequence = sequence;
 
 -- Recording n has ISRC n, except 22. Recordings 9 and 10 share one, and 14 has more than are read.
 -- 15 sits at position 0 of an album, so its ISRC is not one of the album's.

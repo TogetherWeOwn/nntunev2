@@ -38,18 +38,53 @@ ON CONFLICT (release_mbid) DO UPDATE SET barcode = EXCLUDED.barcode;"""
 # The packed layout shows the rows under its own overlay, so write the rows first. The overlay then takes only what
 # they cannot hold. Each checkpoint's lock comes before its barcodes' own, in the order replay takes them.
 UPSERT_SQL = f"""\\.
-SELECT to_regclass('public.mb_release') IS NULL
-   AND to_regclass('mb_pruned.delta_release_barcode') IS NOT NULL AS rows_retired \\gset
-\\if :rows_retired
-\\else
-SELECT FROM public.mb_cc0_refresh_state FOR SHARE;
-{ROWS}
-\\endif
-SELECT to_regclass('mb_pruned.delta_release_barcode') IS NOT NULL AS compact \\gset
-\\if :compact
-SELECT FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
-{PACKED}
-\\endif
+-- Undo cannot revoke the schema owner's access. Once packed replay is ahead,
+-- checkpoint locks alone serialize its writes with hand-back to the rows.
+DO $lock$
+BEGIN
+    IF EXISTS (SELECT FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+               WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_cutover_active'
+                 AND n.nspowner = current_user::regrole)
+       AND to_regclass('public.mb_cc0_refresh_state') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM public.mb_cc0_refresh_state r, mb_pruned.mb_cc0_refresh_state p
+                   WHERE p.sequence > r.sequence) THEN
+            RETURN;
+        END IF;
+    END IF;
+    PERFORM pg_advisory_xact_lock_shared(392204, 164);
+END
+$lock$;
+DO $load$
+DECLARE
+    writable boolean;
+    active boolean;
+BEGIN
+    -- Qualified to_regclass raises 42501 when undo has revoked schema USAGE.
+    SELECT has_schema_privilege(n.oid, 'USAGE')
+       AND has_table_privilege(c.oid, 'INSERT')
+       AND has_table_privilege(c.oid, 'UPDATE')
+    INTO writable
+    FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+    WHERE n.nspname = 'mb_pruned' AND c.relname = 'delta_release_barcode';
+
+    SELECT EXISTS (SELECT FROM pg_catalog.pg_class
+                   WHERE relnamespace = to_regnamespace('mb_pruned') AND relname = 'mb_cutover_active')
+    INTO active;
+    IF NOT coalesce(writable, false) AND (active OR to_regclass('public.mb_release') IS NULL) THEN
+        RAISE EXCEPTION 'packed barcode load requires write access to mb_pruned.delta_release_barcode';
+    END IF;
+    IF to_regclass('public.mb_release') IS NOT NULL THEN
+        IF writable THEN
+            PERFORM FROM public.mb_cc0_refresh_state FOR SHARE;
+        END IF;
+        {ROWS}
+    END IF;
+    IF writable THEN
+        PERFORM FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
+        {PACKED}
+    END IF;
+END
+$load$;
 COMMIT;
 """
 

@@ -8,9 +8,9 @@
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { artAt, libraryArt } from '#lib/library/art.js';
 	import { libraryItemKey, toLibraryItems, type LibraryItem } from '#lib/library/cache.js';
-	import { loadCollections, type Collection } from '#lib/library/collections.js';
+	import { albumHref, loadCollections, type Collection } from '#lib/library/collections.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
-	import { albumHref, SHELVES, trackHref, type ShelfId } from './links.js';
+	import { SHELVES, trackHref, type ShelfId } from './links.js';
 
 	let { shelf }: { shelf: ShelfId } = $props();
 

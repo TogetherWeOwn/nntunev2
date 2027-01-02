@@ -2,7 +2,7 @@ use nntune_popular_feed::plan::{Candidate, History, Skip};
 use nntune_popular_feed::{is_isrc, is_mbid, FeedError};
 use tokio_postgres::types::Type;
 
-use crate::postgres::PgQuery;
+use crate::postgres::{MirrorQuery, PgQuery};
 
 #[cfg(all(test, feature = "postgres-tests"))]
 #[path = "popular_feed_history_postgres_tests.rs"]
@@ -45,10 +45,7 @@ impl<A: PgQuery, M: PgQuery> PgHistory<A, M> {
             return Ok(None);
         };
         let rows = (self.mirror)
-            .query_typed(
-                self.mirror.mirror_statement(ISRC_SQL, COMPACT_ISRC_SQL),
-                &[(&isrc, Type::TEXT)],
-            )
+            .query_mirror(ISRC_SQL, COMPACT_ISRC_SQL, &[(&isrc, Type::TEXT)])
             .await
             .map_err(|_| FeedError::Store)?;
         match rows.as_slice() {
