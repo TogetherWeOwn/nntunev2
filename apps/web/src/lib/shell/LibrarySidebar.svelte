@@ -46,9 +46,15 @@
 	let input = $state<HTMLInputElement>();
 	const compact = $derived(prefs.view === 'compact');
 	const grid = $derived(prefs.view === 'grid');
-	const library = $derived<LibraryItem[]>([...saved.items, ...memberPlaylists.playlists.map(playlistItem)]);
-	const groups = $derived(groupLibrary(memberPlaylists.folders, library, filter, prefs.sort, opened, query));
+	const playlistState = $derived(memberPlaylists.state);
+	const loaded = $derived(playlistState.kind === 'loaded' ? playlistState : { playlists: [], folders: [] });
+	const library = $derived<LibraryItem[]>([...saved.items, ...loaded.playlists.map(playlistItem)]);
+	const groups = $derived(groupLibrary(loaded.folders, library, filter, prefs.sort, opened, query));
 	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
+
+	$effect(() => {
+		if (memberPlaylists.state.kind === 'idle') untrack(() => void memberPlaylists.load());
+	});
 
 	/** Not `latest()`, because importing that here puts `/login` over its first-load limit. */
 	let turn = 0;
@@ -57,7 +63,9 @@
 		if (external) saved.reload();
 		else saved.sync();
 		opened = readOpened();
-		void memberPlaylists.load().then(() => { if (mine === turn) opened = readOpened(); });
+		if (memberPlaylists.state.kind !== 'failed') {
+			void memberPlaylists.load().then(() => { if (mine === turn) opened = readOpened(); });
+		}
 	}
 
 	function noteVisit(pathname: string) {
@@ -310,7 +318,19 @@
 		</li>
 	{/snippet}
 
-	{#if !library.length && !memberPlaylists.folders.length}
+	{#if playlistState.kind === 'idle' || playlistState.kind === 'loading'}
+		<p class="none" role="status">Loading playlists…</p>
+	{:else if playlistState.kind === 'failed'}
+		<div class="empty">
+			<h3>{playlistState.reason === 'auth' ? 'Sign in to see your playlists' : 'Playlists didn’t load'}</h3>
+			<p>{playlistState.reason === 'auth' ? 'Your session ended. Sign in again to load your library.' : 'Something went wrong while loading your playlists.'}</p>
+			{#if playlistState.reason === 'auth'}
+				<a class="pill" href="/login">Log in</a>
+			{:else}
+				<button type="button" class="pill" onclick={() => void memberPlaylists.load()}>Reload playlists</button>
+			{/if}
+		</div>
+	{:else if !library.length && !playlistState.folders.length}
 		<div class="empty">
 			<h3>Create your first playlist</h3>
 			<p>It’s easy, we’ll help you. Albums and artists you save show up here too.</p>

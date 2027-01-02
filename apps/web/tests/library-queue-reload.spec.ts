@@ -179,6 +179,10 @@ async function checkShareReload(page: Page, timing: 'normal' | 'pending', direct
 		if (direction === 'Forward') await page.goForward();
 		else await page.goBack();
 		await expect(page).toHaveURL(link);
+		if (timing === 'normal') {
+			// The URL changes before SvelteKit restores the entry. The player persists across both pages.
+			await expect(listings(page)).toHaveCount(catalogue.length);
+		}
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 		if (timing === 'pending') {
 			await loadingLibrary.promise;

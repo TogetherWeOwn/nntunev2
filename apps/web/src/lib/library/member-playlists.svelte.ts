@@ -207,6 +207,14 @@ function captureSessionBinding(expectedGen = generation()): Promise<string | nul
 
 /** What Edit details can change. `cover: null` takes the photo away. */
 export type PlaylistDetails = { name?: string; description?: string; cover?: Blob | null };
+export type PlaylistLibraryState =
+	| { kind: 'idle' }
+	| { kind: 'loading' }
+	| { kind: 'loaded'; playlists: PlaylistSummary[]; folders: PlaylistFolder[] }
+	| { kind: 'failed'; reason: 'auth' | 'error'; reference?: string };
+
+class MissingSessionError extends Error {}
+
 type Mark = number | string | null;
 type Draft = { id: string; key: keyof PlaylistDetails; value: string | Blob | null; failed: boolean; from?: readonly Mark[] };
 export type PlaylistRead = { own: boolean; playlist: PlaylistDetail };
@@ -302,7 +310,8 @@ function makeWireFetch(
 function createMemberPlaylists() {
 	let playlists = $state.raw<PlaylistSummary[]>([]);
 	let folders = $state.raw<PlaylistFolder[]>([]);
-	let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
+	let phase = $state.raw<Exclude<PlaylistLibraryState, { kind: 'loaded' }> | { kind: 'loaded' }>({ kind: 'idle' });
+	let readOnly = false;
 	let tracks = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
 	const setTracks = (id: string, order: readonly string[]) => (tracks = new Map(tracks).set(id, order));
 	/** Per playlist: the order the server last said it has, with the edits it has confirmed since. None once an edit got no answer, because it can still have been saved. */
@@ -359,6 +368,8 @@ function createMemberPlaylists() {
 	}));
 
 	function forget() {
+		readOnly = true;
+		const restart = phase.kind === 'loading';
 		if (signOutHold && signOutHold.holding && signOutHold.epoch === epoch) {
 			signOutHold.interrupted.push(...activeWrites);
 		}
@@ -368,7 +379,7 @@ function createMemberPlaylists() {
 		sessionBindingRead = undefined;
 		playlists = [];
 		folders = [];
-		status = 'idle';
+		phase = { kind: 'idle' };
 		loading = refreshing = edits = undefined;
 		pendingWrites = 0;
 		setUnanswered(0);
@@ -390,8 +401,14 @@ function createMemberPlaylists() {
 		confirmed.clear();
 		playlistDialogs.close();
 		clearToasts();
+		if (restart) queueMicrotask(() => void load());
 	}
 	const account = observeAccountSession(forget);
+	// A failed capture has no observed session to retire on the next sign-in.
+	if (typeof window !== 'undefined') subscribeAuthFenceInvalidation(() => {
+		readOnly = true;
+		if (!account.prepare() && phase.kind === 'failed') phase = { kind: 'idle' };
+	}, new AbortController().signal);
 	getPlaylistEpoch = () => epoch;
 	capturePlaylistAccount = () => account.capture();
 
@@ -400,7 +417,7 @@ function createMemberPlaylists() {
 		if (!isAccessKey(key)) return;
 		edits = Promise.resolve(edits);
 		recall();
-		if (status === 'ready') void refresh();
+		if (phase.kind === 'loaded') void refresh();
 	});
 
 	/** False once the account that started the work has gone. */
@@ -683,11 +700,33 @@ function createMemberPlaylists() {
 		}
 	}
 
+	async function settledClient(at: number) {
+		for (let turn = 0; turn < 3; turn++) {
+			await signInSettled();
+			if (at !== epoch) throw new DOMException('Account session ended', 'AbortError');
+			const before = generation();
+			account.prepare();
+			if (at !== epoch) throw new DOMException('Account session ended', 'AbortError');
+			const owner = await account.capture({ readOnly });
+			if (at !== epoch) throw new DOMException('Account session ended', 'AbortError');
+			if (owner) {
+				recall();
+				return pendingPlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+			}
+			const after = generation();
+			const busy = !(await authLockFree());
+			if (!busy && (!after || after === before)) {
+				throw !after && readOnly ? new MissingSessionError('No account session') : new Error('No account session');
+			}
+		}
+		throw new Error('No account session');
+	}
+
 	async function readLibrary(at: number): Promise<void> {
-		const api = await client();
+		const api = await settledClient(at);
 		const library = await settled(() => edits, () => api.listPlaylists(), (found, since) => [...told]
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
-		if (at !== epoch) return;
+		if (!current(at)) return;
 		({ playlists, folders } = library);
 		playlists.forEach(markRow);
 		landed(playlists);
@@ -708,7 +747,9 @@ function createMemberPlaylists() {
 		return (refreshing ??= (async () => {
 			try {
 				await readLibrary(at);
-			} catch {} finally {
+			} catch {
+				account.prepare();
+			} finally {
 				if (at === epoch) {
 					refreshing = undefined;
 					watch();
@@ -720,27 +761,30 @@ function createMemberPlaylists() {
 	async function load(): Promise<void> {
 		account.prepare();
 		void registerSignOutWorker();
-		if (status === 'ready') return;
+		if (phase.kind === 'loaded') return;
 		const at = epoch;
 		await (loading ??= (async () => {
-			status = 'loading';
+			phase = { kind: 'loading' };
 			try {
 				await readLibrary(at);
 				if (at !== epoch) return;
-				status = 'ready';
+				phase = { kind: 'loaded' };
 				void registerSignOutWorker();
 				watch();
 				void importLegacy();
-			} catch {
-				if (at !== epoch) return;
-				loading = undefined;
-				status = 'error';
+			} catch (cause) {
+				if (!current(at)) return;
+				phase = cause instanceof MissingSessionError || (cause instanceof ApiError && cause.status === 401)
+					? { kind: 'failed', reason: 'auth' }
+					: { kind: 'failed', reason: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+			} finally {
+				if (at === epoch) loading = undefined;
 			}
 		})());
 	}
 
 	async function importLegacy() {
-		if (status !== 'ready') return;
+		if (phase.kind !== 'loaded') return;
 		const at = epoch;
 		try {
 			const { confirmSignIn, ensureLibraryScope, forget, lockOwn, openOwn } = await import('./scope.js');
@@ -748,7 +792,7 @@ function createMemberPlaylists() {
 			saved.sync();
 			await saved.settled();
 			// A playlist that went to another account cannot be taken back, so a tab that cannot prove whose it is keeps it.
-			const { signIn, key, legacyPlaylists: own } = saved, owner = await account.capture();
+			const { signIn, key, legacyPlaylists: own } = saved, owner = await account.capture({ readOnly: true });
 			if (!current(at) || !owner || !signIn || !key || !(own.length || hasUnsent())) return;
 			// Until the server answers, only this browser can have them, and by then someone else can be signed in here. So they are locked first.
 			const open = own.filter(({ locked }) => !locked);
@@ -841,7 +885,7 @@ function createMemberPlaylists() {
 	/** True for an edit to a row this library does not have: the account before had it, or another device deleted it. */
 	function gone(id: string, message: string) {
 		if ([...playlists, ...folders].some((row) => row.id === id)) return false;
-		if (status === 'ready') {
+		if (phase.kind === 'loaded') {
 			dropTracks(id);
 			pushToast(message);
 		}
@@ -941,14 +985,17 @@ function createMemberPlaylists() {
 	}
 
 	return {
+		get state(): PlaylistLibraryState {
+			return phase.kind === 'loaded' ? { kind: 'loaded', playlists: rows, folders } : phase;
+		},
 		get playlists() { return rows; },
 		get folders() { return folders; },
-		get status() { return status; },
+		get status() { return phase.kind === 'loaded' ? 'ready' : phase.kind === 'failed' ? 'error' : phase.kind; },
 		get: (id: string) => rows.find((row) => row.id === id),
 		isListed: (id: string) => !unlisted.has(id),
 		isUnsettled: (slot: string) => unsettled.has(slot),
 		/** Reads the list again if this slot is still in doubt. Until there is a first list, `load` does that. */
-		recheck: (slot: string) => void (status === 'ready' && unsettled.has(slot) && refresh()),
+		recheck: (slot: string) => void (phase.kind === 'loaded' && unsettled.has(slot) && refresh()),
 		/** Says that a save of this slot was never sent. */
 		notSent: (slot: string) => notSaved(slot, pushToast('We couldn’t make that playlist. Try again.')),
 		freeName,

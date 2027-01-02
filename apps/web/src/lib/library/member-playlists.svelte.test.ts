@@ -4383,3 +4383,74 @@ it('createPlaylistAndOpen refuses a stale explicit owner and creates for a fresh
 	expect(bodyOf(2)).toEqual({ name: 'My playlist #1' });
 	expect(went).toEqual(['/playlist/b1']);
 });
+
+it('waits for sign-in before capturing a playlist session', async () => {
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const release = Promise.withResolvers<void>();
+	const lock = vi.spyOn(navigator.locks, 'request').mockImplementationOnce(() => release.promise);
+	fetchMock.mockImplementation(theirs);
+	expect(store.state).toEqual({ kind: 'idle' });
+	const pending = store.load();
+	await turn();
+	expect(store.state).toEqual({ kind: 'loading' });
+	expect(lock).toHaveBeenCalledWith(AUTH_LOCK, { mode: 'shared' }, expect.any(Function));
+	expect(calls()).toEqual([]);
+	release.resolve();
+	await pending;
+	expect(store.state).toEqual({ kind: 'loaded', folders: [], playlists: [row('b', 'Theirs')] });
+});
+
+it('retries capture when the generation rotates and clears a failed capture on a new sign-in', async () => {
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const request = navigator.locks.request;
+	const lock = vi.spyOn(navigator.locks, 'request').mockImplementationOnce(request).mockImplementationOnce(async () => {
+		switchAccount(false);
+		return undefined;
+	});
+	fetchMock.mockImplementation(theirs);
+	await store.load();
+	expect(store.state.kind).toBe('loaded');
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	switchAccount();
+	lock.mockImplementationOnce(request).mockResolvedValueOnce(undefined);
+	await store.load();
+	expect(store.state).toMatchObject({ kind: 'failed', reason: 'error' });
+	switchAccount();
+	expect(store.state).toEqual({ kind: 'idle' });
+});
+
+it('distinguishes an expired session from a server failure and keeps the request reference', async () => {
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	fetchMock.mockResolvedValueOnce(Response.json({}, { status: 401 }))
+		.mockResolvedValueOnce(Response.json({}, { status: 500, headers: { 'x-request-id': 'deadbeef01234567' } }));
+	await store.load();
+	expect(store.state).toEqual({ kind: 'failed', reason: 'auth' });
+	await store.load();
+	expect(store.state).toEqual({ kind: 'failed', reason: 'error', reference: 'deadbeef01234567' });
+});
+
+it('does not initialize a missing generation after invalidation and recovers on sign-in', async () => {
+	const store = await loaded();
+	window.localStorage.setItem(AUTH_GENERATION_KEY, '');
+	window.dispatchEvent(Object.assign(new Event('storage'), { key: AUTH_GENERATION_KEY }));
+	await store.load();
+	expect(store.state).toEqual({ kind: 'failed', reason: 'auth' });
+	expect(window.localStorage.getItem(AUTH_GENERATION_KEY)).toBe('');
+	expect(calls()).toHaveLength(1);
+	switchAccount();
+	fetchMock.mockImplementation(theirs);
+	await store.load();
+	expect(store.state.kind).toBe('loaded');
+});
+
+it('keeps a saved mix discoverable by name after the library fails to load', async () => {
+	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
+	const mix = row('a', 'Daily Mix 1', { track_count: 1 });
+	fetchMock.mockResolvedValueOnce(Response.json({}, { status: 500 }))
+		.mockResolvedValueOnce(Response.json(mix, { status: 201 }));
+	await store.load();
+	expect(await store.create({ name: mix.name, tracks: [MBID(1)] })).toEqual(mix);
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'POST /v1/me/playlists']);
+	expect(store.state).toMatchObject({ kind: 'failed', reason: 'error' });
+	expect(store.playlists.find((playlist) => playlist.name === mix.name)).toEqual(mix);
+});
