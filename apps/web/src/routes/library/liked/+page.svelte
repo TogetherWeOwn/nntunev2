@@ -1,26 +1,29 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
 	import { readTracks, songKey, type CatalogueTrack, type SavedSong } from '#lib/catalogue/client.js';
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import { shuffled } from '#lib/catalogue/play.js';
-	import { rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
+	import { goneTrack, rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import type { LibraryLike } from '#lib/library/likes.js';
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
-	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
+	import { addRowsToQueue, copyRowLink, playRowCollection, playRows } from '#lib/library/play-rows.js';
 	import { playlistFromLiked } from '#lib/library/playlist-menu.js';
-	import { savedSongs, unavailable } from '#lib/library/playlist-rows.js';
+	import { deriveOwned, type ListenerOwner, type Owned } from '#lib/listener/index.svelte.js';
+	import { requestedPlace, savedSongs } from '#lib/library/playlist-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
+	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
-	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import { arrangeRows, songCount, sortChoices, type SortId, type TrackRow } from '#lib/ui/track-table.js';
+
+	const LIKED_CACHE = Symbol('nntune.liked.tracks');
+	const cacheOf = (owner: ListenerOwner) => owner.store(LIKED_CACHE, () => new Map<string, Owned<CatalogueTrack> | null>());
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
@@ -32,38 +35,51 @@
 	const likes = $derived(listing.likes);
 	const ready = $derived(!!likes?.likes && !listing.loading && !listing.loadError && !listing.unavailable);
 
-	const listed = $derived(new Map(rowsFromLibrary(listing.items).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : []))));
+	const listed = $derived(new Map(rowsFromLibrary(listing.ownedItems).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : []))));
 	const songs = $derived((likes?.likes ?? []).filter((like) => like.kind === 'track'));
 	// A song liked on an edition reads as that edition; one liked before editions were kept, by its recording.
 	const saved = (like: LibraryLike): SavedSong => ({ mbid: like.targetId, release_mbid: like.release, place: like.place });
-	const cache = new Map<string, CatalogueTrack | null>();
-	let found = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
+	let found = $state.raw<ReadonlyMap<string, Owned<CatalogueTrack> | null>>(new Map());
 	let lookupFailed = $state(false);
 	const unlisted = $derived(listing.loading ? [] : songs.filter((like) => like.release || !listed.has(like.targetId)).map(saved));
 	const resolving = $derived(!lookupFailed && unlisted.some((song) => !found.has(songKey(song))));
 
 	$effect(() => {
 		const wanted = unlisted;
-		const owner = listing.account?.owner;
+		const owner = listing.owner;
 		lookupFailed = false;
-		if (!owner || !wanted.length) return;
+		if (!owner) {
+			found = new Map();
+			return;
+		}
+		const cache = cacheOf(owner);
+		found = new Map(cache);
+		if (!wanted.length) return;
 		const controller = new AbortController();
-		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-		void readTracks(client, wanted, controller.signal, cache).then(
-			() => { if (!controller.signal.aborted) found = new Map(cache); },
-			() => { if (!controller.signal.aborted) { found = new Map(cache); lookupFailed = true; } }
-		);
+		const read = async () => {
+			await readTracks(owner, wanted, controller.signal, cache);
+			// An edition with no copy left may be one the catalogue does not list. Its recording still has a name.
+			const gone = wanted.filter((song) => cache.get(songKey(song)) === null);
+			await readTracks(owner, gone.map((song) => song.mbid), controller.signal, cache);
+		};
+		void read().then(() => false, () => true).then(async (failed) => {
+			await catalogueVisibility.playableOnly();
+			if (controller.signal.aborted || !owner.isCurrent()) return;
+			found = new Map(cache);
+			lookupFailed = failed;
+		});
 		return () => controller.abort();
 	});
 
-	const rows = $derived(songs.flatMap((like): TrackRow[] => {
+	const liked = $derived(songs.flatMap((like): Owned<TrackRow>[] => {
 		const song = saved(like);
 		const result = found.get(songKey(song));
-		const track = result === null && like.release ? unavailable(like.targetId) : result;
+		const track = result === null && like.release && listing.owner ? listing.owner.own(goneTrack(like.targetId, found.get(like.targetId))) : result;
 		const row = (like.release ? undefined : listed.get(like.targetId)) ?? (track ? rowFromCatalogue(like.targetId, track, song) : undefined);
 		if (!row || likes?.controlsForTarget(like.targetId)?.liked === false) return [];
-		return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
+		return [deriveOwned(row, { ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt })];
 	}));
+	const rows = $derived(catalogueVisibility.showUnavailable ? liked : liked.filter((row) => row.playable));
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
@@ -103,16 +119,18 @@
 		{#if lookupFailed}
 			<p role="alert" class="notice">Some songs could not be loaded. <button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button></p>
 		{/if}
-		{#if rows.length === 0}
+		{#if liked.length === 0}
 			<EmptyState icon="heart" title="Nothing liked yet" hint="Tap the heart beside a song to keep it here." action={{ label: 'Browse music', href: '/search' }} />
+		{:else if rows.length === 0}
+			<EmptyState icon="heart" title="Nothing to play here yet" hint="These songs aren’t on NNTune yet, and you’ve chosen to hide songs we don’t have." action={{ label: 'Change in Settings', href: '/settings' }} />
 		{:else}
 			<ActionRow
 				canPlay={shown.some((row) => row.playable)} playLabel="Play Liked Songs" playing={playing && inList}
-				onplay={() => (inList ? void player.media.playCurrent() : void playRows(player, shown))} onpause={() => player.media.pauseCurrent()}
+				onplay={() => void playRowCollection(player, shown, inList)} onpause={() => player.media.pauseCurrent()}
 				onshuffle={() => void playRows(player, shuffled(shown))}
 				menu={[
-					{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },
-					{ label: 'Make this a playlist', run: () => void playlistFromLiked(savedSongs(shown)) }
+					{ label: 'Add all to queue', run: () => void addRowsToQueue(player, shown) },
+					{ label: 'Make this a playlist', run: () => void playlistFromLiked(savedSongs(shown), listing.owner) }
 				]}
 				bind:query bind:sort bind:view sorts={sortChoices(rows)} />
 			{#if shown.length === 0}
@@ -121,15 +139,16 @@
 				{#snippet request(row: TrackRow)}
 					{#if row.recordingMbid && row.releaseMbid}
 						{@const song = { mbid: row.recordingMbid, release_mbid: row.releaseMbid, place: row.place }}
-						{#if found.get(songKey(song))?.release_mbid === song.release_mbid}
-							<RequestButton kind="recording" mbid={song.mbid} release={song.release_mbid} place={song.place} title={row.title} />
+						{@const track = found.get(songKey(song))}
+						{#if track && track.release_mbid === song.release_mbid}
+							<RequestButton kind="recording" mbid={song.mbid} release={song.release_mbid} place={requestedPlace(song, track)} title={row.title} />
 						{/if}
 					{/if}
 				{/snippet}
 				<TrackTable {request} onradio={songRadio(player)}
 					rows={shown} label="Liked Songs" {view} {playingId} {playing}
 					onplay={(row) => void playRows(player, shown, row.id)}
-					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
+					onqueue={(row) => void addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
 					likes={(row) => (row.likeTargetId ? likes?.controlsForTarget(row.likeTargetId) : undefined)} />
 			{/if}
 		{/if}

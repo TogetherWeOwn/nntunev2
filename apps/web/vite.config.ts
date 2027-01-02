@@ -5,7 +5,6 @@ import { defineConfig, loadEnv } from 'vite';
 import { minify } from 'terser';
 
 import { cspSources } from './src/lib/security/headers.js';
-import { YOUTUBE_API_ORIGIN, YOUTUBE_EMBED_ORIGIN } from './src/lib/player/musicVideo.js';
 import { TURNSTILE_ORIGIN } from './src/lib/turnstile.js';
 import { CLOUDFLARE_BEACON_SRC as CLOUDFLARE_BEACON, CLOUDFLARE_RUM_ORIGIN } from './src/lib/observability/web-analytics.js';
 import { documentPaths, withDocumentShells } from './document-shells.mjs';
@@ -18,7 +17,7 @@ const buildSha =
 	'unknown';
 
 export default defineConfig(({ command, mode, isPreview }) => {
-	const videoFixtures = mode === 'browser-fixtures';
+	const browserFixtures = mode === 'browser-fixtures';
 	// URL.pathname is percent-encoded and keeps a slash before a Windows drive letter, so loadEnv would miss `.env`.
 	const rawEnvDir = decodeURIComponent(new URL('.', import.meta.url).pathname);
 	const envDir = rawEnvDir.replace(/^\/([A-Za-z]:\/)/, '$1');
@@ -32,9 +31,6 @@ export default defineConfig(({ command, mode, isPreview }) => {
 	);
 
 	return {
-		resolve: videoFixtures ? { alias: {
-			'#lib/player/AudioPlaybackView.svelte': `${envDir}src/lib/player/MusicVideoPlaybackView.svelte`
-		} } : undefined,
 		define: {
 			__BUILD_SHA__: JSON.stringify(buildSha)
 		},
@@ -60,6 +56,16 @@ export default defineConfig(({ command, mode, isPreview }) => {
 					}
 				}
 			},
+			// A click before the page hydrates does nothing. In the build that browser tests use, no element takes one until then,
+			// so Playwright tries again until the click works.
+			browserFixtures && {
+				name: 'no-clicks-before-hydration',
+				apply: 'build' as const,
+				enforce: 'pre' as const,
+				transform: (css: string, id: string) => id.endsWith('/src/app.css')
+					? `${css}\nhtml:not([data-hydrated]) :is(body, body *) { pointer-events: none !important; }\n`
+					: undefined
+			},
 			sveltekit({
 				compilerOptions: {
 					runes: ({ filename }) =>
@@ -67,7 +73,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
 				},
 
 				// Parallel browser-fixture previews would otherwise share Wrangler's local SQLite state.
-				adapter: withDocumentShells(adapter(isPreview && videoFixtures ? { platformProxy: { persist: false } } : undefined), buildSha),
+				adapter: withDocumentShells(adapter(isPreview && browserFixtures ? { platformProxy: { persist: false } } : undefined), buildSha),
 				prerender: { entries: documentPaths, crawl: false },
 
 				csp: {
@@ -78,10 +84,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
 							'self',
 							CLOUDFLARE_BEACON,
 							`${CLOUDFLARE_BEACON}/`,
-							TURNSTILE_ORIGIN,
-							...(videoFixtures ? [YOUTUBE_API_ORIGIN] as const : [])
+							TURNSTILE_ORIGIN
 						],
-						'frame-src': ['self', TURNSTILE_ORIGIN, ...(videoFixtures ? [YOUTUBE_EMBED_ORIGIN] as const : [])],
+						'frame-src': ['self', TURNSTILE_ORIGIN],
 						// Svelte 5 SSR emits `onerror="this.__e=event"`, which the browser
 						// blocks without `unsafe-hashes` plus its hash. Recompute after a Svelte upgrade:
 						// echo -n 'this.__e=event' | openssl dgst -sha256 -binary | openssl base64 -A

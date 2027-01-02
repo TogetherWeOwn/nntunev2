@@ -9,7 +9,7 @@
 	import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
 	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
-	import { STREAMING_QUALITIES, type StreamingQuality, type MemberSettings } from '#lib/api/client.js';
+	import { needsReload, type MemberSettings } from '#lib/api/client.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import { preferences, t } from '#lib/settings/preferences.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
@@ -22,16 +22,23 @@
 	import PlaybackSettings from '#lib/settings/PlaybackSettings.svelte';
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
+	import { listener } from '#lib/listener/index.svelte.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 
 	const appearanceControl = getShellAppearance()?.();
 
 	let settled = $state(false);
-	let saveFailed = $state(false);
+	let saveFailed = $state<boolean | 'reload'>(false);
 	const tools = (() => { try { return getAppPlayer().tools; } catch { return undefined; } })();
 	onMount(() => {
 		preferences.load();
-		void catalogueVisibility.playableOnly().then(() => (settled = true));
+	});
+	$effect(() => {
+		const revision = listener.revision;
+		settled = false;
+		void untrack(() => catalogueVisibility.playableOnly()).then(() => {
+			if (listener.revision === revision) settled = true;
+		});
 	});
 	$effect(() => {
 		if (!shortcutsRequest.pending) return;
@@ -42,18 +49,13 @@
 	async function toggle() {
 		const isLatest = claimToggle();
 		const done = await catalogueVisibility.set(!catalogueVisibility.showUnavailable);
-		if (isLatest()) saveFailed = !done;
+		if (isLatest()) saveFailed = done === 'reload' ? done : !done;
 	}
 
-	const qualities: Record<StreamingQuality, { label: string; hint: string }> = {
-		auto: { label: 'Auto', hint: 'Plays the best version we have.' },
-		lossless: { label: 'Lossless', hint: 'Always plays the full-quality FLAC.' },
-		data_saver: { label: 'Data saver', hint: 'Uses a lighter version when one exists.' }
-	};
-	let audioFailed = $state(false);
+	let audioFailed = $state<boolean | 'reload'>(false);
 	async function saveAudio(patch: Partial<MemberSettings>) {
 		audioFailed = false;
-		await memberSettings.update(patch).catch(() => (audioFailed = true));
+		await memberSettings.update(patch).catch((cause: unknown) => (audioFailed = needsReload(cause) ? 'reload' : true));
 	}
 
 	const validationErrors = validateAttributionInventory(attributionInventory);
@@ -106,10 +108,10 @@
 		<h2 class="nt-workbench-heading" id="settings-catalogue-heading">{t('settings.catalogue')}</h2>
 		<SwitchRow id="show-unavailable" label={t('settings.catalogue.label')} hint={t('settings.catalogue.hint')}
 			checked={catalogueVisibility.showUnavailable} disabled={!catalogueVisibility.loaded} onclick={toggle} />
-		{#if settled && !catalogueVisibility.loaded}
+		{#if saveFailed}
+			<p role="alert">{t(saveFailed === 'reload' ? 'settings.catalogue.saveNeedsReload' : 'settings.catalogue.saveFailed')}</p>
+		{:else if settled && !catalogueVisibility.loaded}
 			<p role="alert">{t('settings.catalogue.loadFailed')}</p>
-		{:else if saveFailed}
-			<p role="alert">{t('settings.catalogue.saveFailed')}</p>
 		{/if}
 	</section>
 
@@ -131,25 +133,15 @@
 
 	<section aria-labelledby="settings-audio-heading" data-testid="settings-audio">
 		<h2 class="nt-workbench-heading" id="settings-audio-heading">Audio quality</h2>
-		<p>Every song plays as lossless FLAC today. We don’t have lighter versions yet, so Data saver changes nothing for now. Your choice is saved and will apply once we do.</p>
-		<fieldset disabled={!memberSettings.loaded}>
-			<legend>Streaming quality</legend>
-			{#each STREAMING_QUALITIES as quality (quality)}
-				<label class="choice">
-					<input type="radio" name="streaming-quality" value={quality} checked={memberSettings.value.streaming_quality === quality}
-						onchange={() => saveAudio({ streaming_quality: quality })} />
-					<span>{qualities[quality].label}<small>{qualities[quality].hint}</small></span>
-				</label>
-			{/each}
-		</fieldset>
+		<p>Every song plays as lossless FLAC.</p>
 		<SwitchRow id="mono-audio" label="Mono audio"
 			hint="Mixes left and right into one signal, so both ears hear the same sound."
 			checked={memberSettings.value.mono_audio} disabled={!memberSettings.loaded}
 			onclick={() => saveAudio({ mono_audio: !memberSettings.value.mono_audio })} />
-		{#if settled && !memberSettings.loaded}
+		{#if audioFailed}
+			<p role="alert">We couldn’t save this setting. {audioFailed === 'reload' ? 'Reload this page and try' : 'Try'} again.</p>
+		{:else if settled && !memberSettings.loaded}
 			<p role="alert">We couldn’t load these settings. Reload the page to try again.</p>
-		{:else if audioFailed}
-			<p role="alert">We couldn’t save this setting. Try again.</p>
 		{/if}
 	</section>
 
@@ -235,12 +227,3 @@
 		</li>
 	{/snippet}
 </main>
-
-<style>
-	fieldset { display: grid; gap: var(--nt-space-px-8); min-inline-size: 0; margin: 0 0 var(--nt-space-px-16); padding: 0; border: 0; }
-	legend { padding: 0; margin-block-end: var(--nt-space-px-8); font-weight: var(--nt-weight-strong); }
-	.choice { display: flex; align-items: flex-start; gap: var(--nt-space-px-12); }
-	.choice small { display: block; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	.choice input[type='radio'] { flex: none; inline-size: 1.25rem; min-block-size: 0; block-size: 1.25rem; margin: var(--nt-space-px-2) 0 0; padding: 0; accent-color: var(--nt-accent); }
-	.choice input[type='radio']:focus-visible { outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring); outline-offset: var(--nt-focus-ring-offset); }
-</style>

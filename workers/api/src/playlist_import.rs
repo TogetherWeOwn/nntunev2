@@ -74,8 +74,10 @@ impl From<Vec<Choice>> for Row {
 impl Choice {
     pub fn set_playable(&mut self, available: &Playable) {
         let place = self.place.map(|p| (p.medium_no, p.track_no));
-        let copy = available.exact(&self.track_mbid, &self.release_mbid, place);
-        self.available = copy.is_some();
+        self.available = available.copies(&self.track_mbid).iter().any(|copy| {
+            copy.release.as_deref() == Some(&self.release_mbid)
+                && place.is_none_or(|at| copy.position == Some(at))
+        });
     }
 }
 
@@ -164,15 +166,17 @@ const MATCH_SQL: &str = concat!(
            CASE WHEN c.label IN ('clean', 'clean version') THEN 'clean' \
                 WHEN c.label IN ('explicit', 'explicit version') THEN 'explicit' END AS edition_label, ",
     display_title!(),
-    " AS title, rec.duration_ms, place.medium_no, place.track_no \
+    // A row can match several tracks on one release, even with distinct recording IDs.
+    " AS title, rec.duration_ms, \
+           CASE WHEN count(*) OVER edition > 1 THEN t.medium_no END AS medium_no, \
+           CASE WHEN count(*) OVER edition > 1 THEN t.track_no END AS track_no \
          FROM choice c JOIN mb_recording rec ON rec.mbid = c.recording",
     display_title_join!(),
     " LEFT JOIN mb_release_info info ON info.release_mbid = c.mbid \
-           LEFT JOIN LATERAL (SELECT t.medium_no, t.track_no FROM mb_track t \
-             WHERE t.release_mbid = c.mbid AND t.recording_mbid = c.recording \
-               AND (SELECT count(*) FROM mb_track u \
-                 WHERE u.release_mbid = c.mbid AND u.recording_mbid = c.recording) > 1) place ON true \
-         WHERE c.k <= $7 ORDER BY c.n, c.k, place.medium_no, place.track_no",
+           JOIN mb_track t ON t.release_mbid = c.mbid AND t.recording_mbid = c.recording \
+         WHERE c.k <= $7 \
+         WINDOW edition AS (PARTITION BY c.n, c.mbid) \
+         ORDER BY c.n, c.k, t.medium_no, t.track_no",
 );
 
 pub async fn choices(db: &impl PgQuery, rows: &[Names]) -> Result<Vec<Vec<Choice>>, Error> {

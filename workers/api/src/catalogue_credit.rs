@@ -3,12 +3,27 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Type;
 
-use crate::{handlers::StoreError, postgres::PgQuery};
+use crate::{
+    handlers::StoreError,
+    postgres::{MirrorQuery, PgQuery},
+};
 
 const CREDITS_SQL: &str = "SELECT recording_mbid::text AS recording, artist_mbid::text AS mbid, \
      credited_name AS name, join_phrase \
      FROM public.mb_recording_credit \
      WHERE recording_mbid = ANY($1::text[]::uuid[]) ORDER BY recording_mbid, position";
+
+const PACKED_CREDITS_SQL: &str = include_str!("compact_credits.sql");
+/// The one artist whose releases list a recording. Releases by Various Artists do not count.
+/// 387 is Compilation, Soundtrack, DJ-mix and Mixtape in `secondary_types` (0087). Those often
+/// hold other artists' songs, so on their own they name nobody.
+const ONLY_ARTIST_SQL: &str = "SELECT a.mbid::text AS mbid, a.name FROM public.mb_artist a \
+     WHERE a.mbid = (SELECT min(r.artist_mbid::text)::uuid FROM public.mb_track t \
+       JOIN public.mb_release r ON r.mbid = t.release_mbid \
+       LEFT JOIN public.mb_release_group_info g ON g.release_group_mbid = r.release_group_mbid \
+       WHERE t.recording_mbid = $1::text::uuid AND r.artist_mbid <> ALL($2::text[]::uuid[]) \
+       HAVING count(DISTINCT r.artist_mbid) = 1 \
+         AND bool_or(coalesce(g.secondary_types, 0) & 387 = 0))";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreditedArtist {
@@ -49,6 +64,24 @@ impl Credit {
             artist_credit: artist.map(Into::into),
         }
     }
+
+    /// For a recording with no stored credit: its artist where the catalogue has only one answer.
+    pub(crate) async fn only_artist(
+        db: &impl PgQuery,
+        recording: &str,
+    ) -> Result<Option<Self>, tokio_postgres::Error> {
+        let placeholders = &crate::mixes::PLACEHOLDER_ARTISTS[..];
+        db.query_typed_opt(
+            ONLY_ARTIST_SQL,
+            &[(&recording, Type::TEXT), (&placeholders, Type::TEXT_ARRAY)],
+        )
+        .await?
+        .map(|row| {
+            let (mbid, name): (String, String) = (row.try_get("mbid")?, row.try_get("name")?);
+            Ok(Self::single(Some(&mbid), Some(&name)))
+        })
+        .transpose()
+    }
 }
 
 pub trait Credited {
@@ -77,7 +110,7 @@ impl FromIterator<(String, CreditedArtist)> for Credits {
 impl Credits {
     /// The credits the mirror holds for `recordings`. While it has withdrawn its fill (a packet
     /// waits for the fill's reconcile, or a rolled-back replay stopped keeping it) they may be
-    /// stale, so none are read and each recording shows its release artist.
+    /// stale, so none are read.
     pub async fn read(db: &impl PgQuery, recordings: &[&str]) -> Result<Self, StoreError> {
         if recordings.is_empty()
             || crate::catalogue::filled(db).await == crate::catalogue::Filled::Withdrawn
@@ -85,7 +118,11 @@ impl Credits {
             return Ok(Self::default());
         }
         let rows = db
-            .query_typed(CREDITS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
+            .query_mirror(
+                CREDITS_SQL,
+                PACKED_CREDITS_SQL,
+                &[(&recordings, Type::TEXT_ARRAY)],
+            )
             .await
             .map_err(|_| StoreError)?;
         rows.iter()
@@ -250,5 +287,75 @@ mod postgres_tests {
             .collect();
         assert_eq!(mbids, [artist(1), artist(2), artist(3)]);
         assert!(Credits::read(&tx, &[]).await.unwrap().get(FEAT).is_none());
+    }
+
+    /// Two performers one release apart, so leaving out any credit can name the wrong one.
+    #[tokio::test]
+    async fn a_compilation_performer_counts_every_credit_in_any_row_order() {
+        const COMPILATION: &str = "c0c0c0c0-0000-4000-8000-000000000005";
+        let mut client = crate::listen_history::postgres_tests::connect().await;
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{FEAT}', 'Fewer'), ('{AMP}', 'More'), \
+               ('{various}', 'Various Artists') ON CONFLICT (mbid) DO NOTHING;
+             INSERT INTO mb_release (mbid, title, artist_mbid) \
+               VALUES ('{COMPILATION}', 'Compilation', '{various}');",
+            various = crate::catalogue::VARIOUS_ARTISTS_MBID,
+        ))
+        .await
+        .unwrap();
+        let mut expected = Vec::new();
+        for credits in [199, 200, 201, 1000] {
+            for order in ["n", "-n", "md5(n::text)"] {
+                let track = expected.len();
+                let title = format!("{credits} by {order}");
+                // 'Fewer' has the earlier releases, so it also wins a tie.
+                tx.batch_execute(&format!(
+                    "INSERT INTO mb_recording (mbid, title) VALUES (md5('{title}')::uuid, '{title}');
+                     INSERT INTO mb_release (mbid, title, artist_mbid, year) \
+                       SELECT md5('{title}' || n)::uuid, 'Release', \
+                              CASE WHEN n < {credits} / 2.0 THEN '{FEAT}' ELSE '{AMP}' END::uuid, 1000 + n \
+                       FROM generate_series(1, {credits}) n ORDER BY {order};
+                     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) \
+                       SELECT md5('{title}' || n)::uuid, md5('{title}')::uuid, 1, 1 \
+                       FROM generate_series(1, {credits}) n ORDER BY {order};
+                     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) \
+                       VALUES ('{COMPILATION}', md5('{title}')::uuid, 1, {track});"
+                ))
+                .await
+                .unwrap();
+                expected.push((title, "More".to_owned()));
+            }
+        }
+        let shown = || async {
+            let rows = tx
+                .query(
+                    crate::catalogue::release_tracks_statement(
+                        crate::catalogue::TrackTitles::Printed,
+                    ),
+                    &[&COMPILATION, &100_i64],
+                )
+                .await
+                .unwrap();
+            rows.iter()
+                .map(|row| (row.get("title"), row.get("artist_name")))
+                .collect::<Vec<(String, String)>>()
+        };
+        assert_eq!(shown().await, expected);
+
+        tx.batch_execute(&format!(
+            "SAVEPOINT credited;
+             UPDATE mb_release SET artist_mbid = '{FEAT}' WHERE mbid IN \
+               (SELECT md5(title || split_part(title, ' ', 1))::uuid FROM mb_recording WHERE title LIKE '% by %')"
+        ))
+        .await
+        .unwrap();
+        let updated: Vec<_> = expected
+            .iter()
+            .map(|(title, _)| (title.clone(), "Fewer".to_owned()))
+            .collect();
+        assert_eq!(shown().await, updated);
+        tx.batch_execute("ROLLBACK TO credited").await.unwrap();
+        assert_eq!(shown().await, expected);
     }
 }

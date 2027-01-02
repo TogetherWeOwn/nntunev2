@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 async function mockAccount(page: Page) {
 	const settings: Record<string, unknown> = {
-		show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
+		show_unavailable: true, tailored_recommendations: true, mono_audio: false,
 		country: null, birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true
 	};
 	const puts: unknown[] = [];
@@ -67,19 +67,18 @@ test('notification choices and tailored recommendations persist, and the export 
 	await expect(page.getByText(/delete account/i)).toHaveCount(0);
 });
 
-test('audio settings save the quality and mono choices', async ({ page }) => {
+test('audio settings offer FLAC only and save the mono choice', async ({ page }) => {
 	const puts = await mockAccount(page);
 	await page.goto('/settings');
 	const audio = page.getByTestId('settings-audio');
-	await expect(audio.getByRole('radio', { name: /Data saver/ })).toBeEnabled();
-	await audio.getByRole('radio', { name: /Data saver/ }).check();
-	await expect.poll(() => puts.length).toBe(1);
+	await expect(audio).toContainText('Every song plays as lossless FLAC.');
+	await expect(audio.getByRole('radio')).toHaveCount(0);
+	await expect(page.getByText(/Data saver|Streaming quality/)).toHaveCount(0);
 	await audio.getByRole('switch', { name: 'Mono audio' }).click();
-	await expect.poll(() => puts.length).toBe(2);
+	await expect.poll(() => puts.length).toBe(1);
 	await page.reload();
-	await expect(audio.getByRole('radio', { name: /Data saver/ })).toBeChecked();
 	await expect(audio.getByRole('switch', { name: 'Mono audio' })).toHaveAttribute('aria-checked', 'true');
-	expect(puts).toEqual([{ streaming_quality: 'data_saver' }, { mono_audio: true }]);
+	expect(puts).toEqual([{ mono_audio: true }]);
 });
 
 for (const width of [360, 700, 1280]) {
@@ -91,5 +90,33 @@ for (const width of [360, 700, 1280]) {
 			await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 			expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 		}
+	});
+}
+
+for (const [path, name, subject] of [
+	['/settings', 'Mono audio', 'this setting'],
+	['/settings', 'Show songs we don’t have yet', 'this setting'],
+	['/account/notifications', 'News about NNTune', 'this choice'],
+	['/account/privacy', 'Tailored recommendations', 'this setting'],
+	['/account/profile', 'Save', 'your profile']
+] as const) {
+	test(`${name} shows the refused save while settings cannot reload`, async ({ page }) => {
+		await mockAccount(page);
+		let refused = false;
+		await page.route('**/v1/me/settings', async (route) => {
+			if (route.request().method() === 'PUT') {
+				expect(await route.request().headerValue('x-nntune-session-binding')).toBeNull();
+				refused = true;
+				return route.fulfill({ status: 412, json: {} });
+			}
+			return refused ? route.fulfill({ status: 503, json: {} }) : route.fallback();
+		});
+		await page.goto(path);
+		const control = page.getByRole(name === 'Save' ? 'button' : 'switch', { name, exact: true });
+		await Promise.all([
+			page.waitForResponse((response) => response.url().endsWith('/v1/me/settings') && response.status() === 503),
+			control.click()
+		]);
+		await expect(page.getByText(`We couldn’t save ${subject}. Reload this page and try again.`, { exact: true })).toBeVisible();
 	});
 }

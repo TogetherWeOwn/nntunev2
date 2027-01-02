@@ -1,16 +1,20 @@
 import { SESSION_BINDING_HEADER } from '../auth-fence.js';
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
+import type { ListenerOwner } from '../listener/ownership.js';
 import { ApiClient, ApiError, isNonEmptyString } from './client.js';
 
 export interface PlaylistFolder { id: string; name: string }
 export interface PlaylistSummary {
 	id: string; name: string; description: string; is_public: boolean; folder_id: string | null;
 	track_count: number; cover_url: string | null; updated_at: number;
+	/** Grows with every change of the cover, also a removal. An API from before it does not say. */
+	cover_version?: number;
 	/** The slot of the Daylist this playlist was saved from. */
 	daylist?: string;
 	/** Set only in this browser: what to say in place of Private or Public while that is not certain. */
 	pending?: 'Making private…' | 'Making public…' | 'Deleting…' | 'Visibility unknown';
 }
-/** Disc and track number on a release, kept when the release lists a song more than once. */
+/** Disc and track number identifying a particular choice on a release. */
 export interface Place { medium_no: number; track_no: number }
 /** One position in a playlist. `id` is the recording for a song added once, else the row's own id. */
 export interface PlaylistEntry {
@@ -49,6 +53,7 @@ function toPlaylist(value: unknown): PlaylistSummary | null {
 		folder_id: isNonEmptyString(row.folder_id) ? row.folder_id : null,
 		track_count: typeof row.track_count === 'number' ? row.track_count : 0,
 		cover_url: isNonEmptyString(row.cover_url) && (/^\/(?!\/)/.test(row.cover_url) || row.cover_url.startsWith('https://')) ? row.cover_url : null,
+		cover_version: typeof row.cover_version === 'number' ? row.cover_version : undefined,
 		updated_at: typeof row.updated_at === 'number' ? row.updated_at : 0,
 		daylist: isNonEmptyString(row.daylist) ? row.daylist : undefined
 	};
@@ -104,13 +109,26 @@ function toPreviewRow(value: unknown): ImportPreviewRow | null {
 	return { match: row.match as ImportPreviewRow['match'], choices: choices as ImportChoice[] };
 }
 
+async function orderHash(mbids: readonly string[]): Promise<string> {
+	const sum = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(mbids.join().toLowerCase()));
+	return Array.from(new Uint8Array(sum), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 const PLAYLISTS = '/v1/me/playlists';
 const PLAYLIST_FOLDERS = '/v1/me/playlist-folders';
 const SESSION = '/v1/me/likes/session';
+export class EditionRejected extends ApiError {}
+
 export class PlaylistClient extends ApiClient {
 	private async playlistJson<T>(path: string, method: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
 		return this.request<T>(path, body === undefined ? { method, headers } : {
 			method, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
+		}).catch((cause) => {
+			// Older APIs reject the entire body. Retrying with MBIDs would lose the chosen copy.
+			if (record(body)?.tracks && cause instanceof ApiError && cause.code === 'validation_failed' && cause.message === 'invalid request body') {
+				throw Object.assign(new EditionRejected(cause.status, cause.code, cause.message), cause);
+			}
+			throw cause;
 		});
 	}
 
@@ -123,7 +141,7 @@ export class PlaylistClient extends ApiClient {
 	}
 
 	/** With `daylist`, the playlist already saved from that slot is the answer, unchanged. It goes in the query because an API from before it refuses a body with a name it does not know. */
-	async createPlaylist(input: { name?: string; description?: string; folder_id?: string; tracks?: NewSong[] }, daylist?: string): Promise<PlaylistSummary> {
+	async createPlaylist(input: { name?: string; description?: string; folder_id?: string; track_mbids?: string[]; tracks?: NewSong[]; request_key?: string }, daylist?: string): Promise<PlaylistSummary> {
 		const path = daylist ? `${PLAYLISTS}?${new URLSearchParams({ daylist })}` : PLAYLISTS;
 		const row = toPlaylist(await this.playlistJson<unknown>(path, 'POST', input));
 		if (!row) throw invalidPlaylists(201);
@@ -180,14 +198,25 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}`, 'DELETE');
 	}
 
-	async duplicatePlaylist(id: string): Promise<PlaylistSummary> {
-		const row = toPlaylist(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/duplicate`, 'POST', {}));
+	async duplicatePlaylist(id: string, request_key: string): Promise<PlaylistSummary> {
+		const row = toPlaylist(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/duplicate`, 'POST', { request_key }));
 		if (!row) throw invalidPlaylists(201);
 		return row;
 	}
 
-	async addPlaylistTracks(id: string, tracks: readonly NewSong[]): Promise<void> {
-		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { tracks });
+	async addPlaylistTracks(id: string, input: { tracks: NewSong[] } | { track_mbids: string[] }): Promise<void> {
+		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', input);
+	}
+
+	async enhancePlaylistTracks(id: string, input: { tracks: NewSong[] } | { track_mbids: string[] }, request_key: string): Promise<PlaylistDetail & { added_mbids: string[] }> {
+		const body = await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'POST', { ...input, request_key });
+		const added = record(body)?.added_mbids;
+		if (!Array.isArray(added) || !added.every(text)) throw invalidPlaylists(200);
+		return { ...toPlaylistDetail(body, 200), added_mbids: added };
+	}
+
+	async undoPlaylistEnhance(id: string, request_key: string): Promise<PlaylistDetail> {
+		return toPlaylistDetail(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks`, 'DELETE', { request_key }), 200);
 	}
 
 	async removePlaylistTrack(id: string, mbid: string): Promise<void> {
@@ -199,8 +228,10 @@ export class PlaylistClient extends ApiClient {
 		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/${encodeURIComponent(entry)}`, 'PUT', song);
 	}
 
-	async reorderPlaylistTracks(id: string, track_mbids: readonly string[]): Promise<void> {
-		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order`, 'PUT', { track_mbids });
+	/** `from` is the order that this one changes. The server refuses with 409 if another device has saved a different one since. It goes in the query for the same reason as `daylist`. */
+	async reorderPlaylistTracks(id: string, track_mbids: readonly string[], from?: readonly string[]): Promise<void> {
+		const query = from ? `?${new URLSearchParams({ from: await orderHash(from) })}` : '';
+		await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}/tracks/order${query}`, 'PUT', { track_mbids });
 	}
 
 	async writePlaylistCover(id: string, cover: Blob | null): Promise<void> {
@@ -256,3 +287,13 @@ export class PlaylistClient extends ApiClient {
 		return { id: body.id, created: body.created };
 	}
 }
+
+const PLAYLIST_CLIENT_KEY = Symbol('nntune.listener.playlistClient');
+
+export const playlistClient = (owner: ListenerOwner): PlaylistClient =>
+	owner.store(PLAYLIST_CLIENT_KEY, (scope) =>
+		new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: scope.session } })
+	);
+
+export const pendingPlaylistClient = (options: ConstructorParameters<typeof PlaylistClient>[0]) =>
+	new PlaylistClient(options);

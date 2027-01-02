@@ -69,17 +69,22 @@ async function mount(api: Record<string, Call>, extra: Record<string, unknown> =
 			for (const [name, send] of Object.entries(api))
 				(this as unknown as Record<string, Call>)[name] = (...args) => {
 					calls.push(name);
-					sent.push([name, session.binding, ...args.slice(0, -1)]);
+					sent.push([name, session.binding, ...args.filter((arg) => !(arg instanceof AbortSignal))]);
 					return send(...args);
 				};
 		}
 	}
+	const owner = {
+		session: fence,
+		isCurrent: fence.isCurrent,
+		api: new ApiClient({ session: {} }),
+		boundApi: (binding?: string) => new ApiClient({ session: { binding } })
+	};
 	const bindings = {
-		...presentation, ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
-		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: 'https://api.example.test', withdrawPaywall,
+		...presentation, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
+		LIBRARY_AUTH_TRANSITION_KEY, withdrawPaywall,
 		TRACK_REQUESTS_DIMENSION: 'track_requests_month',
-		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
-		subscribeLocalAuthTransition: () => () => {},
+		listener: { onSwitch: () => () => {}, acquire: async () => owner },
 		onMount: (work: () => void) => { mounted = work; },
 		tick: () => Promise.resolve(), untrack: <T>(work: () => T) => work(),
 		document: { activeElement: null, getElementById: () => null, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
@@ -168,7 +173,7 @@ describe('member track-request page', () => {
 
 	it('offers Play, not Request, on a library track and has no vote or duplicate-skip copy', async () => {
 		const { source } = await mount({ readTrackRequests: () => Promise.resolve(SUMMARY) });
-		expect(source).toContain('{#if next === \'available\'}\n\t\t<a class={tone} href="/library"');
+		expect(source).toContain('{#if next === \'available\'}\n\t\t<a class={tone} href={kind === \'release\' ? `/album/${mbid}` : \'/library\'}');
 		expect(source).not.toMatch(/vote|already in the queue/i);
 	});
 
@@ -211,7 +216,7 @@ describe('member track-request page', () => {
 		expect(sent.at(-1)).toEqual(['searchTrackRequestReleases', BINDING, hundred]);
 	});
 
-	it('sends the request under the summary binding and leaves Back to results in place', async () => {
+	it('sends a song request with the release and position it was picked on, under the summary binding, and leaves Back to results in place', async () => {
 		let refresh: (value: unknown) => void = () => {};
 		const { page, sent } = await mount({
 			readTrackRequests: () => Promise.resolve(SUMMARY),
@@ -225,7 +230,7 @@ describe('member track-request page', () => {
 		await page.backToResults();
 		refresh(RELEASE);
 		await asked;
-		expect(sent).toContainEqual(['createTrackRequest', BINDING, 'recording', TRACK_MBID]);
+		expect(sent).toContainEqual(['createTrackRequest', BINDING, 'recording', TRACK_MBID, RELEASE_MBID, { medium_no: 1, track_no: 1 }]);
 		expect(page.read()).toMatchObject({ release: null, notice: 'Requested “Coral”. This used 1 of your requests this month.', actionError: '' });
 	});
 

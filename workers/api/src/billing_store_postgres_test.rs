@@ -385,6 +385,7 @@ async fn billing_store_refuses_unowned_history_and_replays_when_owned() {
         include_str!("../../../migrations/0026_plan_reseed_no_trial.sql"),
         include_str!("../../../migrations/0029_paid_invoice_history.sql"),
         include_str!("../../../migrations/0059_paid_invoice_covered_periods.sql"),
+        include_str!("../../../migrations/0109_owner_plans.sql"),
     ] {
         setup.batch_execute(migration).await.unwrap();
     }
@@ -495,11 +496,13 @@ async fn billing_store_refuses_unowned_history_and_replays_when_owned() {
     conflict.history[0].amount_cents += 1;
     conflict.history.insert(0, preceding);
     assert!(dispatch(USER, &conflict).await.is_err());
+    assert_no_billing_locks(&observer, &[USER]).await;
     assert_eq!(snapshot(&observer).await, committed);
 
     dispatch(USER, &stale)
         .await
         .expect("replay against owned target");
+    assert_no_billing_locks(&observer, &[USER]).await;
     assert_eq!(snapshot(&observer).await, committed);
 
     check_legacy_mixed_plan_history(&observer, seed).await;
@@ -508,6 +511,7 @@ async fn billing_store_refuses_unowned_history_and_replays_when_owned() {
         &observer, stale,
     )
     .await;
+    check_retained_billing_lock_diagnostic(&observer).await;
     drop(observer);
     driver.await.unwrap().unwrap();
 }
@@ -541,7 +545,9 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
              GRANT USAGE ON SCHEMA public TO billing_native_caller_fixture;
              GRANT SELECT ON public.subscriptions, public.billing_accounts
                 TO billing_native_caller_fixture;
-             GRANT SELECT (id, price_cents) ON public.plans
+             GRANT SELECT (id, price_cents, enabled, hidden) ON public.plans
+                TO billing_native_caller_fixture;
+             GRANT SELECT (user_id, plan_id, ends_at) ON public.plan_assignments
                 TO billing_native_caller_fixture;",
         )
         .await
@@ -954,7 +960,7 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
     for now in [BOUNDARY, RENEWAL_END - 1] {
         let effective = crate::billing::resolve_effective_plan(Some(live.as_view()), now);
         assert!(effective.entitled);
-        assert_eq!(effective.plan, crate::plan_limits::PlanId::Plus);
+        assert_eq!(effective.plan, "plus");
     }
 }
 
@@ -1300,26 +1306,104 @@ async fn entitlement_of(user: &str, at: i64) -> crate::billing::EffectivePlan {
 }
 
 async fn assert_no_billing_locks(observer: &Client, users: &[&str]) {
-    let sql = "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) AND pid <> pg_backend_pid() AND (relation IN ('public.subscriptions'::regclass, 'public.paid_invoice_history'::regclass, 'public.users'::regclass) OR locktype = 'advisory'))";
-    assert!(
-        observer
-            .query_one(sql, &[])
-            .await
-            .unwrap()
-            .get::<_, bool>(0),
-        "billing locks remained held"
-    );
+    check_no_billing_locks(observer, users)
+        .await
+        .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
+}
+
+async fn check_no_billing_locks(observer: &Client, users: &[&str]) -> Result<(), String> {
+    // Limit the report to lock and backend metadata. Query text, application names,
+    // and advisory lock keys can contain or be derived from customer data.
+    let sql = "SELECT pg_catalog.format(
+                   'locktype=%s mode=%s relation=%s granted=%s pid=%s backend_type=%s state=%s backend_start=%s',
+                   l.locktype, l.mode, COALESCE('public.' || c.relname, '<none>'), l.granted,
+                   l.pid, COALESCE(a.backend_type, '<unavailable>'),
+                   COALESCE(a.state, '<unavailable>'), COALESCE(a.backend_start::text, '<unavailable>'))
+               FROM pg_catalog.pg_locks l
+               LEFT JOIN pg_catalog.pg_class c ON c.oid = l.relation
+               LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+               WHERE l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+                 AND l.pid <> pg_backend_pid()
+                 AND (l.relation IN ('public.subscriptions'::regclass,
+                     'public.paid_invoice_history'::regclass, 'public.users'::regclass)
+                     OR l.locktype = 'advisory')
+               ORDER BY l.pid, l.locktype, l.relation, l.mode, l.granted";
+    let locks = observer.query(sql, &[]).await.unwrap();
+    if !locks.is_empty() {
+        let details: Vec<&str> = locks.iter().map(|row| row.get(0)).collect();
+        return Err(format!(
+            "billing locks remained held:\n{}",
+            details.join("\n")
+        ));
+    }
     for user in users {
         let q = "SELECT pg_try_advisory_xact_lock(hashtext($1))";
+        if !observer
+            .query_one(q, &[user])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            return Err("billing user advisory lock remained held during probe".into());
+        }
+    }
+    Ok(())
+}
+
+async fn check_retained_billing_lock_diagnostic(observer: &Client) {
+    let (mut holder, connection) = tokio_postgres::connect(CONNECTION, NoTls).await.unwrap();
+    let driver = tokio::spawn(connection);
+    let tx = holder.transaction().await.unwrap();
+    let pid: i32 = tx
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1))", &[&USER])
+        .await
+        .unwrap();
+    tx.batch_execute(
+        "LOCK TABLE public.subscriptions IN SHARE ROW EXCLUSIVE MODE;
+         SET LOCAL application_name = 'private_fixture_application';
+         SELECT 'private_fixture_customer' /* private_fixture_query */",
+    )
+    .await
+    .unwrap();
+
+    let diagnostic = check_no_billing_locks(observer, &[USER])
+        .await
+        .expect_err("the lock guard must fail while another backend holds billing locks");
+    tx.rollback().await.unwrap();
+    assert_no_billing_locks(observer, &[USER]).await;
+
+    let owner = format!(
+        "granted=t pid={pid} backend_type=client backend state=idle in transaction backend_start="
+    );
+    for lock in [
+        "locktype=advisory mode=ExclusiveLock relation=<none>",
+        "locktype=relation mode=ShareRowExclusiveLock relation=public.subscriptions",
+    ] {
+        let prefix = format!("{lock} {owner}");
         assert!(
-            observer
-                .query_one(q, &[user])
-                .await
-                .unwrap()
-                .get::<_, bool>(0),
-            "advisory lock held for {user}"
+            diagnostic.lines().any(|line| line
+                .strip_prefix(&prefix)
+                .is_some_and(|start| !start.is_empty() && start != "<unavailable>")),
+            "{diagnostic}"
         );
     }
+    for private in [
+        USER,
+        "private_fixture_application",
+        "private_fixture_customer",
+        "private_fixture_query",
+    ] {
+        assert!(
+            !diagnostic.contains(private),
+            "lock diagnostic exposed fixture data"
+        );
+    }
+    drop(holder);
+    driver.await.unwrap().unwrap();
 }
 
 async fn poll_lock_pid(observer: &Client, sql: &str, blocker: Option<i32>) -> Result<i32, ()> {
@@ -1441,9 +1525,10 @@ async fn run_gated_collision(
         if loser_pid == winner_pid {
             return Err("contender and winner shared backend pid".to_string());
         }
-        for &(user, at, expected) in during_checks {
+        for (user, at, expected) in during_checks {
+            let (user, at) = (*user, *at);
             let got = entitlement_of(user, at).await;
-            if got != expected {
+            if got != *expected {
                 return Err(format!("entitlement changed before commit for {user}: {got:?}"));
             }
         }
@@ -1468,7 +1553,6 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     template: ReconcileOutcome,
 ) {
     use crate::billing::{EffectivePlan, RENEWAL_SETTLEMENT_ALLOWANCE_SECS};
-    use crate::plan_limits::PlanId;
 
     const WINNER: &str = "native_billing_race_winner";
     const LOSER: &str = "native_billing_race_loser";
@@ -1498,12 +1582,11 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
         (h.period_end_unix, h.amount_cents, h.covered_periods) = (end, amt, vec![(NOW, end)]);
         o
     };
-    let ep = |plan, entitled| EffectivePlan { plan, entitled };
-    let (pro, plus, closed) = (
-        ep(PlanId::Pro, true),
-        ep(PlanId::Plus, true),
-        ep(PlanId::Free, false),
-    );
+    let ep = |plan: &str, entitled| EffectivePlan {
+        plan: plan.to_string(),
+        entitled,
+    };
+    let (pro, plus, closed) = (ep("pro", true), ep("plus", true), ep("free", false));
     let check_base = async || {
         assert_eq!(entitlement_of(USER, NOW + 299).await, pro);
         assert_eq!(entitlement_of(USER, NOW + 300).await, closed);
@@ -1544,25 +1627,28 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     let all = [USER, OTHER_USER, WINNER, LOSER];
     let mut prev = before;
     let g_during = [
-        (USER, NOW + 299, pro),
-        (WINNER, NOW + 499, closed),
-        (LOSER, NOW + 499, closed),
+        (USER, NOW + 299, pro.clone()),
+        (WINNER, NOW + 499, closed.clone()),
+        (LOSER, NOW + 499, closed.clone()),
     ];
-    let s_during = [(LOSER, NOW + 499, closed), (WINNER, NOW + 499, plus)];
+    let s_during = [
+        (LOSER, NOW + 499, closed.clone()),
+        (WINNER, NOW + 499, plus.clone()),
+    ];
     for (w, l, tlock, during, expected) in [
         (
             (WINNER, GLOBAL, "in_native_concurrent_winner"),
             (LOSER, GLOBAL, "in_native_concurrent_loser"),
             true,
             &g_during[..],
-            (plus, closed),
+            (plus.clone(), closed.clone()),
         ),
         (
             (LOSER, SLOT_A, "in_native_slot_race_a"),
             (LOSER, "sub_native_slot_race_b", "in_native_slot_race_b"),
             false,
             &s_during[..],
-            (plus, plus),
+            (plus.clone(), plus.clone()),
         ),
     ] {
         let (w_out, l_out) = (
@@ -1588,7 +1674,7 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     ).await.unwrap();
 
     let probe = NOW + 500 + RENEWAL_SETTLEMENT_ALLOWANCE_SECS + 1;
-    assert_eq!(entitlement_of(LOSER, probe).await, closed);
+    assert_eq!(entitlement_of(LOSER, probe).await, closed.clone());
     let inv2 = "in_native_slot_race_a_2";
     let mut follow_up = mk(SLOT_A, false, inv2, probe + 600);
     (follow_up.read_plan, follow_up.read_anchor) =
@@ -1596,7 +1682,7 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     dispatch(LOSER, &follow_up)
         .await
         .expect("follow-up fold commits cleanly");
-    assert_eq!(entitlement_of(LOSER, probe).await, plus);
+    assert_eq!(entitlement_of(LOSER, probe).await, plus.clone());
     let (subs, hist) = snapshot(observer).await;
     let (s, h) = (subs.as_array().unwrap(), hist.as_array().unwrap());
     assert!(s

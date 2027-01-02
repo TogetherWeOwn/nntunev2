@@ -9,16 +9,18 @@ const reading = (row: unknown) => ({ get: async <T>() => row as T });
 const missing = { get: async () => { throw new ApiError(404, 'not_found', 'not found'); } };
 
 describe('forwardTarget', () => {
-	it('sends a playable song to its page, or to the library track at the shared time', async () => {
+	it('sends a playable song to its page, at the shared time when the link has one', async () => {
 		expect(await forwardTarget(reading({}), 'track', MBID, null, signal)).toBe(`/track/${MBID}`);
 		expect(await forwardTarget(reading({}), 'track', MBID, 'nope', signal)).toBe(`/track/${MBID}`);
-		expect(await forwardTarget(reading({ track_id: TRACK_ID }), 'track', MBID, '1:30', signal)).toBe(`/library/tracks?track=${TRACK_ID}&t=90`);
+		expect(await forwardTarget(reading({ track_id: TRACK_ID }), 'track', MBID, '1:30', signal)).toBe(`/track/${MBID}?t=90`);
 		expect(await forwardTarget(reading({}), 'track', MBID, '90', signal)).toBe(`/track/${MBID}`);
 	});
 
-	it('keeps an unknown or unplayable song on the landing', async () => {
+	it('keeps an unknown or unplayable song on the landing, with the release and position it is listed on', async () => {
 		expect(await forwardTarget(missing, 'track', MBID, null, signal)).toBeNull();
-		expect(await forwardTarget(reading({ available: false }), 'track', MBID, null, signal)).toBeNull();
+		expect(await forwardTarget(reading({ available: false }), 'track', MBID, null, signal)).toEqual({});
+		const row = { available: false, release_mbid: TRACK_ID.toUpperCase(), medium_no: 2, track_no: 1 };
+		expect(await forwardTarget(reading(row), 'track', MBID, null, signal)).toEqual({ release: TRACK_ID, place: { medium_no: 2, track_no: 1 } });
 	});
 
 	it('sends other kinds straight to their page without reading anything', async () => {

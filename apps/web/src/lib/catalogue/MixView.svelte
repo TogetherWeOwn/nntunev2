@@ -1,25 +1,27 @@
 <script lang="ts">
 	import '../design/signed-in.css';
-	import { onMount } from 'svelte';
+	import { createSongLikes } from '../library/song-likes.svelte.js';
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { memberPlaylists } from '../library/member-playlists.svelte.js';
 	import { playlistHref } from '../library/playlist-menu.js';
-	import { savedSongs } from '../library/playlist-rows.js';
+	import { deriveOwned, listener, ownerOf, type Owned } from '../listener/index.svelte.js';
+	import { rowSelection, savedSongs } from '../library/playlist-rows.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
-	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { rowsSummary, type TrackRow } from '../ui/track-table.js';
-	import type { CatalogueTrack } from './client.js';
 	import MixCover from './MixCover.svelte';
 	import { mixPlaylistName, mixTint } from './mixes.js';
 	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
-	import { playAll, playId, playTracks, shuffled, creditFields } from './play.js';
+	import { playAll, playTracks, shuffled, creditFields, type OwnedTrack } from './play.js';
+	import { songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 
 	let { id }: { id: string } = $props();
@@ -31,21 +33,27 @@
 	const mix = $derived(view.kind === 'ready' ? view.data.mixes.find((entry) => entry.id === id) : undefined);
 
 	loadMixesWhileMounted();
-	onMount(() => void memberPlaylists.load());
+	const songLikes = createSongLikes();
+	$effect(() => {
+		void listener.revision;
+		untrack(() => void memberPlaylists.load());
+	});
 
-	const row = (track: CatalogueTrack): TrackRow => ({
-		key: track.mbid, id: playId(track), title: track.title, ...creditFields(track),
+	const row = (track: OwnedTrack): Owned<TrackRow> => deriveOwned(track, {
+		key: track.mbid, recordingMbid: track.mbid, ...rowSelection(track), title: track.title, ...creditFields(track),
 		album: track.release, ...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: track.art_url, durationMs: track.duration_ms, playable: track.available
 	});
 	const rows = $derived(mix?.tracks.map(row) ?? []);
 	const missingRows = $derived(catalogueVisibility.showUnavailable ? (mix?.missing.map(row) ?? []) : []);
-	const savedAs = $derived(mix ? memberPlaylists.playlists.find((row) => row.name === mixPlaylistName(mix)) : undefined);
+	const savedAs = $derived(mix ? memberPlaylists.playlists.find((entry) => entry.name === mixPlaylistName(mix)) : undefined);
 	const isSaved = $derived(!!savedAs);
 	const tint = $derived(mix && `color-mix(in srgb, var(--nt-accent) ${mixTint(mix.id).strength}%, var(--nt-bg))`);
 
 	async function toggleSaved() {
 		if (!mix) return;
+		const owner = ownerOf(mix.tracks);
+		if (!owner?.ensureCurrent()) return;
 		if (savedAs) return void goto(playlistHref(savedAs.id));
 		const name = mixPlaylistName(mix);
 		await memberPlaylists.create({ name, tracks: savedSongs(mix.tracks) }, () => pushToast(`Saved ${name} to Your Library`));
@@ -66,19 +74,20 @@
 		</CollectionHeader>
 		<ActionRow
 			playLabel={`Play ${mix.title}`}
-			onplay={() => mixes.act((session) => playAll(player, mix.tracks, undefined, session))}
-			onshuffle={() => mixes.act((session) => playAll(player, shuffled(mix.tracks), undefined, session))}
+			onplay={() => void playAll(player, mix.tracks)}
+			onshuffle={() => void playAll(player, shuffled(mix.tracks))}
 			saved={isSaved} onsave={toggleSaved}
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
 		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
-			onplay={(picked) => mixes.act((session) => playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), undefined, session))} />
+			likes={(picked) => songLikes.controls(picked.key, picked.id)}
+			onplay={(picked) => void playTracks(player, mix.tracks, mix.tracks.find((track) => track.mbid === picked.key), picked.id)} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">
 				<h2 id="mix-missing">Not on NNTune yet</h2>
 				<p>Ask for these and we’ll try to add them.</p>
 				<TrackTable onradio={songRadio(player)} rows={missingRows} label="Not on NNTune yet" onplay={() => {}}>
-					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} title={picked.title} />{/snippet}
+					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} release={picked.releaseMbid} place={picked.place} title={picked.title} />{/snippet}
 				</TrackTable>
 			</section>
 		{/if}
@@ -88,7 +97,7 @@
 		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
 			{#if view.kind === 'signin'}
 				<h1>Sign in to see this mix</h1>
-				<p>Mixes are made from your listening. <a href="/login">Sign in</a> and we will bring you back.</p>
+				<p>Mixes are made from your listening. <SignInPrompt /></p>
 			{:else if view.kind === 'error'}
 				<h1>This mix didn’t load</h1>
 				<p>Something went wrong on our side.</p>

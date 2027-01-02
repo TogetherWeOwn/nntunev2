@@ -3,22 +3,19 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import { onMount, tick, untrack } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
-		ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS,
-		type RequestFulfilment, type TrackRequest, type TrackRequestKind, type TrackRequestRelease, type TrackRequestReleaseHit,
-		type TrackRequestState, type TrackRequestSummary
+		ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS,
+		type ApiClient, type RequestFulfilment, type TrackRequest, type TrackRequestKind, type TrackRequestRelease, type TrackRequestReleaseHit,
+		type TrackRequestState, type TrackRequestSummary, type TrackRequestTrack
 	} from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
 		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel, createdNotice, REQUEST_COST_NOTE,
-		requestArt, requestChip, requestLibraryHref
+		requestArt, requestChip, requestAlbumHref
 	} from '#lib/trackRequests.js';
 
-	const account = observeAccountSession(clear);
 	const unavailable = 'Track requests aren’t available right now.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	const [queryMin, queryMax] = TRACK_REQUEST_QUERY_BOUNDS;
@@ -51,7 +48,7 @@
 		if (summary && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
-		owner = binding = undefined;
+		owner = activeOwner = binding = undefined;
 		restart = false;
 		summary = results = release = null;
 		notice = actionError = queryError = query = opener = '';
@@ -93,10 +90,14 @@
 		return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', check); };
 	});
 
+	let activeOwner: Fence | undefined;
+
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
 		void load(undefined);
-		return () => { account.dispose(); unsubscribe(); clear(); };
+		return () => { offSwitch(); clear(); };
 	});
 
 	async function load(fence: Fence | undefined, kept?: () => void) {
@@ -132,18 +133,18 @@
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
-		account.prepare();
 		const attempt = new AbortController();
 		request = attempt;
 		try {
-			const guard = fence ?? await account.capture();
-			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding } }), attempt.signal)
+			const guard = fence ?? await listener.acquire(attempt.signal);
+			if (guard && !attempt.signal.aborted) activeOwner = guard;
+			const sent = guard && await guard.session.run(() => attempt.signal.aborted ? undefined : {
+				result: send(guard.boundApi(binding), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
 			if (attempt.signal.aborted) return;
-			const applied = publish && await guard?.run(() => {
+			const applied = publish && await guard?.session.run(() => {
 				if (!attempt.signal.aborted) publish();
 				return true;
 			});
@@ -224,7 +225,7 @@
 		(button ?? queryInput)?.focus();
 	}
 
-	async function ask(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState) {
+	async function ask(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState | TrackRequestTrack) {
 		if (request || !owner || !release) return;
 		if (spent && trackRequestAction(state) !== 'requested') {
 			actionError = spentText;
@@ -233,8 +234,9 @@
 		actionError = notice = '';
 		const fence = owner;
 		const shown = release.release;
+		const chosen = 'track_no' in state ? { release: shown.mbid, place: { medium_no: state.medium_no, track_no: state.track_no } } : undefined;
 		let confirmed = false, check = false;
-		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
+		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal, chosen?.release, chosen?.place), (created) => {
 			confirmed = true;
 			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid, outcome: created.outcome });
 			notice = createdNotice(created.outcome, title, summary?.quota?.limit === null);
@@ -277,12 +279,12 @@
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(undefined); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>Requests — NNTune</title></svelte:head>
 
-{#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState, primary = false)}
+{#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState | TrackRequestTrack, primary = false)}
 	{@const next = trackRequestAction(state)}
 	{@const hint = trackRequestHint(state)}
 	{@const tone = primary ? 'nt-button' : 'nt-button nt-button--ghost'}
 	{#if next === 'available'}
-		<a class={tone} href="/library" aria-label={`Play ${title} from your library`}>Play</a>
+		<a class={tone} href={kind === 'release' ? `/album/${mbid}` : '/library'} aria-label={`Play ${title} from your library`}>Play</a>
 	{:else if next === 'requested'}
 		<span class="request">
 			{#if hint}<span class="hint">{hint}</span>{/if}
@@ -433,7 +435,7 @@
 						<tbody>
 							{#each summary.requests as row (row.id)}
 								{@const chip = requestChip(row)}
-								{@const href = requestLibraryHref(row)}
+								{@const href = requestAlbumHref(row)}
 								<tr>
 									<th scope="row">
 										<div class="who">

@@ -5,7 +5,7 @@ use tokio_postgres::{types::Type, Error, Row};
 
 use crate::{
     catalogue::{display_title, display_title_join, recording_artist_join, TrackDbRow},
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
     radio::{Candidate, Features, Kind, Pool, ResolvedSeed, Seed},
 };
 
@@ -48,7 +48,8 @@ async fn rows(db: &impl PgQuery, sql: &str, mbids: &[String]) -> Result<Vec<Row>
     if mbids.is_empty() {
         return Ok(Vec::new());
     }
-    db.query_typed(sql, &[(&mbids, Type::TEXT_ARRAY)]).await
+    db.query_with_overlays(sql, &[(&mbids, Type::TEXT_ARRAY)])
+        .await
 }
 
 fn song(row: &Row) -> Result<Candidate, Error> {

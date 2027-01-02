@@ -21,6 +21,7 @@ fn charts_show_each_member_only_what_they_can_play_and_only_counts() {
         track_id: None,
         explicit: None,
         position: None,
+        other_prints: Vec::new(),
     };
     let ranked = |mbid: &str, plays: u64| Entry { plays, hit: track(mbid), recordings: vec![mbid.into()] };
     h.store.chart_track_rows.replace(Candidates {

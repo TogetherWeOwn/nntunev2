@@ -2,16 +2,16 @@
 	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import {
-		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED,
-		type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus, type TrackRequestUsage
+		ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED,
+		type ApiClient, type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus, type TrackRequestUsage
 	} from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
-	import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
+	import { TRACK_REQUEST_STATUS_LABELS, uploadInstead, wantedLabel } from '#lib/trackRequests.js';
+	import AlbumUpload from '#lib/admin-albums/AlbumUpload.svelte';
+	import OwnerPlans from '#lib/billing/OwnerPlans.svelte';
 
 	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
-	const account = observeAccountSession(clear);
 	const unavailable = 'Track requests are unavailable. Reload this page to check access again.';
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
@@ -24,6 +24,7 @@
 	let unsettled = $state.raw<string[]>([]);
 	let plans = $state<Plan[]>([]);
 	let request = $state<AbortController>();
+	let answered: Promise<void> | undefined;
 	let busy = $state('');
 	let notice = $state('');
 	let queueError = $state('');
@@ -33,6 +34,14 @@
 	let usageError = $state('');
 	let error = $state('');
 	let heading: HTMLHeadingElement;
+	let albumFor = $state('');
+	let publishing = $state(false);
+
+	function uploadFor(row: TrackRequest) {
+		if (publishing || unsettled.includes(row.id)) return;
+		albumFor = row.id;
+		requestAnimationFrame(() => document.getElementById('album-heading')?.focus());
+	}
 
 	function clear(message = unavailable) {
 		if (queue && heading?.parentElement?.contains(document.activeElement)) heading.focus();
@@ -40,7 +49,7 @@
 		request = undefined;
 		busy = notice = queueError = plansError = usageError = memberId = '';
 		usage = null;
-		owner = binding = undefined;
+		owner = activeOwner = binding = undefined;
 		queue = null;
 		unsettled = [];
 		plans = [];
@@ -72,10 +81,14 @@
 		});
 	}
 
+	let activeOwner: Fence | undefined;
+
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
 		void load();
-		return () => { account.dispose(); unsubscribe(); clear(); };
+		return () => { offSwitch(); clear(); };
 	});
 
 	async function load() {
@@ -93,24 +106,30 @@
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
-		account.prepare();
+		// One call at a time. What the owner presses is refused while another is out; a read that follows a change waits its turn.
+		while (request) await answered;
+		if (owner !== fence) return;
 		const attempt = new AbortController();
 		request = attempt;
+		let settle = () => {};
+		answered = new Promise((resolve) => { settle = resolve; });
 		try {
-			const guard = fence ?? await account.capture();
-			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
+			const guard = fence ?? await listener.acquire(attempt.signal);
+			if (guard && !attempt.signal.aborted) activeOwner = guard;
+			const sent = guard && await guard.session.run(() => attempt.signal.aborted ? undefined : {
+				result: send(guard.boundApi(binding, ''), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
 			if (attempt.signal.aborted) return;
-			const applied = publish && await guard?.run(() => {
+			const applied = publish && await guard?.session.run(() => {
 				if (!attempt.signal.aborted) publish();
 				return true;
 			});
 			if (!applied && !attempt.signal.aborted) clear();
 		} finally {
 			if (request === attempt) { request = undefined; busy = ''; }
+			settle();
 		}
 	}
 
@@ -211,7 +230,7 @@
 	{#if queue}
 		<section aria-labelledby="queue-heading">
 			<h2 class="nt-workbench-heading" id="queue-heading">Queue</h2>
-			<p>Open requests come first, most supported first. A request is fulfilled automatically when its music reaches the shared library.</p>
+			<p>Open requests come first, most supported first. A request is fulfilled automatically when its music reaches the shared library. A song request waits for every edition its members chose.</p>
 			<div role="status">{busy && !busy.startsWith('plan:') ? 'Saving…' : notice}</div>
 			{#if queueError}<p role="alert">{queueError}</p>{/if}
 			{#if queue.length}
@@ -228,22 +247,41 @@
 						</thead>
 						<tbody>
 							{#each queue as row (row.id)}
+								{@const song = row.status === 'open' && row.kind === 'recording'}
 								<tr>
 									<th scope="row">{row.title}</th>
 									<td>{row.artist_name ?? '—'}</td>
 									<td>{row.kind === 'release' ? 'Release' : 'Track'}</td>
 									<td class="nt-num">{row.supporters}</td>
-									<td>{TRACK_REQUEST_STATUS_LABELS[row.status]}</td>
+									<td>{TRACK_REQUEST_STATUS_LABELS[row.status]}{row.reopened ? ' (reopened)' : ''}</td>
 									<td>{dateFormat.format(row.created_at * 1000)}</td>
-									<td>
+									<td rowspan={song || row.start_unconfirmed ? 2 : 1}>
 										<div class="nt-actions">
 											{#each actions.filter((action) => action.when.includes(row.status)) as action (action.status)}
 												<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
 													aria-disabled={!!request || unsettled.includes(row.id)} onclick={() => setStatus(row, action.status)}>{action.label}</button>
 											{/each}
+											{#if row.status === 'open'}
+												<button type="button" class="nt-button nt-button--ghost" aria-label={`Upload album: ${row.title}`}
+													aria-disabled={publishing || unsettled.includes(row.id)} onclick={() => uploadFor(row)}>Upload album</button>
+											{/if}
 										</div>
 									</td>
 								</tr>
+								{#if song}
+									<tr>
+										<td class="waiting" colspan="6">
+											{#if row.wanted.length}
+												Members are waiting for:
+												<ul role="list" aria-label={`Wanted: ${row.title}`}>
+													{#each row.wanted as choice, i (i)}<li>{wantedLabel(choice)}</li>{/each}
+												</ul>
+											{:else if !unsettled.includes(row.id)}Nobody is waiting for this song.{/if}
+										</td>
+									</tr>
+								{:else if row.start_unconfirmed}
+									<tr><td class="waiting" colspan="6"><p>Members are waiting for this album: {uploadInstead('it')}.</p></td></tr>
+								{/if}
 							{/each}
 						</tbody>
 					</table>
@@ -320,9 +358,13 @@
 				</dl>
 			{/if}
 		</section>
+
+		{#key albumFor}<AlbumUpload bind:publishing request={queue.find(({ id }) => id === albumFor)} ondismiss={() => (albumFor = '')}
+			onpublished={() => { if (owner) void reloadQueue(owner); }} />{/key}
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
+	<OwnerPlans />
 </main>
 
 <style>
@@ -335,6 +377,10 @@
 	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
 	.nt-table td { white-space: nowrap; }
+	.nt-table tbody th { overflow-wrap: break-word; }
+	.nt-table td.waiting { vertical-align: top; white-space: normal; }
+	/* The table scrolls sideways on a phone; its longest text must not. It fills the columns above it and never widens them. */
+	.waiting :is(ul, p) { inline-size: 0; min-inline-size: min(100%, 100vw - 6rem); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 	#usage-member { inline-size: 16rem; }
 	.num { font-variant-numeric: tabular-nums; }
 	dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--nt-space-px-4) var(--nt-space-px-12); margin-block: var(--nt-space-px-8); }

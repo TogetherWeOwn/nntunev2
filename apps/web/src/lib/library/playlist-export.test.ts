@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { ImportChoice, ImportPreviewRow } from '../api/playlist-client.js';
-import { confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportRow } from './playlist-export.js';
+import { confirmationRows, confirmedRows, lookups, nameKey, parsePlaylistExport, previewRows, rowPicks, sourceOf, type ExportRow } from './playlist-export.js';
 
 const song = (title: string, album: string, uri: string) =>
 	({ track: { trackName: title, artistName: 'Quartet', albumName: album, trackUri: `fixture:track:${uri}` }, episode: null, localTrack: null, addedDate: '2026-01-02' });
@@ -122,11 +122,26 @@ it('looks up names of up to 300 characters and keeps a longer one in its place w
 		['matched', null], ['matched', null], ['not_found', null], ['not_found', null], ['not_found', 3], ['not_found', null], ['not_found', null], ['matched', null]
 	]);
 	expect(confirmedRows(entries, rowPicks(entries, new Map())).map((row) => ('track_mbid' in row ? row.track_mbid : row))).toEqual([
-		'song0', 'song1', rows[2]!.names, rows[3]!.names, rows[4]!.names, rows[5]!.names, rows[6]!.names, 'song2'
+		'song0', 'song1', ...[at, at, at, emoji].map((title) => ({ title, artist: 'Quartet', album: 'Night' })),
+		{ title: 'Tide', artist: 'Quartet', album: at }, 'song2'
 	]);
 });
 
 it('replaces the half of an emoji that a file cut through', () => {
 	const [list] = parsePlaylistExport(JSON.stringify({ playlists: [{ name: 'Road \ud83c', items: [song('Tide \ud83c', 'Night', 'a')] }] }))!;
 	expect([list!.name, list!.rows[0]!.names.title]).toEqual(['Road \ufffd', 'Tide \ufffd']);
+});
+
+const unmatchedList = (label: string) => previewRows(Array<ExportRow>(5000).fill({
+	kind: 'song', uri: null, names: { title: label, artist: label, album: label }
+}), new Map());
+
+it('fits 5000 unmatched rows with three 150-character labels into a confirmation', () => {
+	const rows = confirmationRows(unmatchedList('a'.repeat(150)), new Map(), { source: 'a'.repeat(64), name: 'List', preview: 'receipt' });
+	expect(rows).toHaveLength(5000);
+	expect(new TextEncoder().encode(JSON.stringify({ source: 'a'.repeat(64), name: 'List', rows, preview: 'receipt' })).length).toBeLessThan(2 ** 21);
+});
+
+it('rejects confirmations still over the byte limit after shortening multibyte labels', () => {
+	expect(confirmationRows(unmatchedList('🎧'.repeat(150)), new Map(), { source: 'a', name: 'List', preview: 'receipt' })).toBeNull();
 });

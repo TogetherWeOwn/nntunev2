@@ -60,10 +60,9 @@ test('profile, notifications, privacy and audio settings persist and the data ex
 
   await page.goto(`${baseURL}/settings`, { waitUntil: 'domcontentloaded' });
   const audio = page.getByTestId('settings-audio');
-  await expect(audio.getByRole('radio', { name: /Data saver/ })).toBeEnabled();
-  await Promise.all([saved(page), audio.getByRole('radio', { name: /Data saver/ }).check()]);
+  await expect(audio).toContainText('Every song plays as lossless FLAC.');
+  await expect(audio.getByRole('radio')).toHaveCount(0);
   await Promise.all([saved(page), audio.getByRole('switch', { name: 'Mono audio' }).click()]);
   await page.reload();
-  await expect(audio.getByRole('radio', { name: /Data saver/ })).toBeChecked();
   await expect(audio.getByRole('switch', { name: 'Mono audio' })).toHaveAttribute('aria-checked', 'true');
 });

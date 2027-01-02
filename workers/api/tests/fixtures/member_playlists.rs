@@ -1,4 +1,43 @@
 #[test]
+fn a_request_key_belongs_to_one_request() {
+    use crate::member_playlists::Command;
+    let key = |path: &str, body: &str, key: Option<&str>| {
+        let request = Request {
+            method: "POST".into(),
+            path: path.into(),
+            cookie: None,
+            origin: None,
+            authorization: None,
+            stripe_signature: None,
+            body: body.into(),
+        };
+        match member_playlists_http::once(&request, key.map(str::to_owned), Command::List) {
+            Ok((201, Command::Once(stored, _))) => Some(stored),
+            Ok((201, Command::List)) => None,
+            _ => panic!("{path} {body}"),
+        }
+    };
+    const LIST: &str = "/v1/me/playlists";
+    let uuid = |n: u8| format!("aaaaaaaa-0000-4000-8000-00000000000{n}");
+    let sent = |path: &str, name: &str, n: u8| {
+        let body = format!(r#"{{"name":"{name}","request_key":"{}"}}"#, uuid(n));
+        key(path, &body, Some(&uuid(n))).unwrap()
+    };
+    let reordered = format!(r#"{{ "request_key":"{}", "name":"Mix" }}"#, uuid(1));
+    assert_eq!(key(LIST, &reordered, Some(&uuid(1))), Some(sent(LIST, "Mix", 1)));
+    let different: std::collections::HashSet<_> = [
+        sent(LIST, "Mix", 1),
+        sent(LIST, "Mix", 2),
+        sent(LIST, "Other", 1),
+        sent("/v1/me/playlists/aaaaaaaaaaaaaaaaaaaaaa/duplicate", "Mix", 1),
+        sent("/v1/me/playlists/bbbbbbbbbbbbbbbbbbbbbb/duplicate", "Mix", 1),
+    ]
+    .into();
+    assert_eq!(different.len(), 5);
+    assert_eq!(key(LIST, r#"{"name":"Mix"}"#, None), None);
+}
+
+#[test]
 fn member_playlist_routes_need_a_session_and_a_valid_request() {
     const ID: &str = "abcdefghijklmnopqrstuv";
     const MBID: &str = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -13,6 +52,7 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
     assert_eq!(call("POST", "/v1/me/playlists", Some("{}"), Some(cookie.clone()), None), 401);
     // Malformed input never reaches the store; a well-formed one does (the fake has none: 503).
     let list = format!("/v1/me/playlists/{ID}");
+    let duplicate = format!("{list}/duplicate");
     let import = |rows: &str| format!(r#"{{"source":"{}","preview":"invalid","name":"Mix","rows":{rows}}}"#, "a".repeat(64));
     let (empty_import, bare_song) = (import("[]"), import(&format!(r#"[{{"track_mbid":"{MBID}"}}]"#)));
     let unpreviewed = import(&format!(r#"[{{"track_mbid":"{MBID}","release_mbid":"{MBID}"}}]"#));
@@ -30,9 +70,13 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         format!("{list}/cover"),
         format!("{list}/tracks/{MBID}"),
     );
+    let (from, from_nothing) = (format!("{order}?from={}", "a".repeat(64)), format!("{order}?from="));
     for (method, path, body) in [
         ("POST", "/v1/me/playlists", "[]"),
         ("POST", "/v1/me/playlists", r#"{"name":"  "}"#),
+        ("POST", "/v1/me/playlists", r#"{"request_key":"again"}"#),
+        ("POST", duplicate.as_str(), r#"{"request_key":"again"}"#),
+        ("POST", duplicate.as_str(), r#"{"name":"x"}"#),
         ("POST", "/v1/me/playlists", r#"{"track_mbids":["nope"]}"#),
         ("POST", "/v1/me/playlists", r#"{"owner":"x"}"#),
         ("POST", "/v1/me/playlists?daylist=", "{}"),
@@ -41,6 +85,7 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         ("PATCH", list.as_str(), r#"{"description":"x","name":""}"#),
         ("POST", tracks.as_str(), "{}"),
         ("PUT", order.as_str(), r#"{"track_mbids":["x"]}"#),
+        ("PUT", from_nothing.as_str(), r#"{"track_mbids":[]}"#),
         ("PUT", cover.as_str(), "not a jpeg"),
         ("POST", "/v1/me/playlists/import/preview", r#"{"source":"x","rows":[]}"#),
         ("POST", "/v1/me/playlists/import/confirm", empty_import.as_str()),
@@ -58,7 +103,12 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
         ("POST", "/v1/me/playlists", r#"{"name":"Mix","track_mbids":["AAAAAAAA-0000-4000-8000-000000000001"]}"#),
         ("POST", "/v1/me/playlists?daylist=2026-12-22-evening", r#"{"name":"Mix"}"#),
         ("PATCH", list.as_str(), r#"{"folder_id":null}"#),
+        ("POST", "/v1/me/playlists", r#"{"request_key":"aaaaaaaa-0000-4000-8000-000000000001"}"#),
+        ("POST", duplicate.as_str(), r#"{"request_key":"aaaaaaaa-0000-4000-8000-000000000001"}"#),
+        ("POST", duplicate.as_str(), "{}"),
+        ("POST", duplicate.as_str(), ""),
         ("DELETE", track.as_str(), ""),
+        ("PUT", from.as_str(), r#"{"track_mbids":[]}"#),
         ("PUT", track.as_str(), a_place.as_str()),
     ] {
         assert_eq!(me(method, path, Some(body)), 503, "{method} {path}");
@@ -82,6 +132,10 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
     let url = || url::Url::parse(&format!("https://example.test{list}/recommendations?limit=5")).ok();
     let routed = crate::worker_entry::route_path(worker::Method::Get, format!("{list}/recommendations"), url);
     assert_eq!(routed, format!("{list}/recommendations?limit=5"));
+    // So does the order that a new one changes.
+    let url = || url::Url::parse(&format!("https://example.test{from}")).ok();
+    let routed = crate::worker_entry::route_path(worker::Method::Put, order.clone(), url);
+    assert_eq!(routed, from);
     // Playlist search needs a session, a good query reaches the store, and its query survives the router.
     assert_eq!(call("GET", "/v1/search/playlists?q=chill", None, None, None), 401);
     for bad in ["", "?q=c", "?q=chill&type=x", "?q=chill&limit=0", "?q=chill&limit=26", "?q=chill&q=again"] {

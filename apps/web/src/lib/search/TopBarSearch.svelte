@@ -5,7 +5,8 @@
 
 	let { browseCurrent = false }: { browseCurrent?: boolean } = $props();
 	$effect(syncFromUrl);
-	beforeNavigate(cancelPending);
+	// The member can still stay, and then the search that they typed runs.
+	beforeNavigate(({ willUnload }) => { if (!willUnload) cancelPending(); });
 
 	function keydown(event: KeyboardEvent) {
 		if (event.key !== 'Escape' || event.isComposing) return;
@@ -18,7 +19,7 @@
 
 <form class="nt-topbar-search" role="search" aria-label="Top bar" onsubmit={(event) => { event.preventDefault(); submit(); }}>
 	<Icon name="search" size={20} />
-	<input id={SEARCH_BOX_ID} type="search" name="q" aria-label="Search" placeholder="Search artists, albums and tracks" maxlength={100}
+	<input id={SEARCH_BOX_ID} type="search" name="q" aria-label="Search" placeholder="Search artists, albums and tracks"
 		autocomplete="off" spellcheck="false" bind:value={searchBox.text} oninput={typed} onkeydown={keydown} />
 	{#if searchBox.text}
 		<button type="button" class="nt-clear" aria-label="Clear search" title="Clear search"

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { hideNoSongs } from './helpers/hidden-list.js';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 import { nextButton, openQueue, visitNewSongs } from './helpers/library-page.js';
 
@@ -18,6 +19,8 @@ const tab = (page: Page, name: string) =>
 	page.getByTestId('shell-tabbar').getByRole('link', { name, exact: true });
 const heading = (page: Page) =>
 	page.getByRole('main').getByRole('heading', { name: 'Now Playing', exact: true });
+
+test.beforeEach(({ page }) => hideNoSongs(page));
 
 async function serveLibrary(page: Page) {
 	await mockLibraryAudio(page);

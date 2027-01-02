@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use tokio_postgres::{types::Type, Error, Row};
 
 use crate::{
+    catalogue::recording_artist_join,
     mixes::{Listen, Mark, Song, EARLY_PER_ARTIST, RECENT_PER_ARTIST},
     postgres::PgQuery,
 };
@@ -20,18 +21,63 @@ FROM m LEFT JOIN public.tracks t ON t.id = CASE WHEN m.kind = 'track' AND m.targ
     '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN m.target_id::uuid END \
 ORDER BY m.part, m.at DESC, m.target_id";
 
-const SONGS_SQL: &str = "\
+// Walk the scoped references primary key in stable order. OFFSET 0 keeps each
+// publication check local to one reference. Rejected rows do not consume the
+// limit, so a sparse scope can still require walking all its references.
+// Match private_catalogue_published_rule.sql before the caller's playback check.
+const STARTERS_SQL: &str = "
+SELECT published.mbid
+FROM public.storage_validated_digest_references r
+CROSS JOIN LATERAL (
+    SELECT t.mbid::text AS mbid
+    FROM public.catalogue_s3_sources s
+    JOIN public.tracks t ON t.id = s.track_id
+    JOIN public.storage_validated_digest_winners w USING (object_id)
+    JOIN public.storage_library_namespaces n
+      ON (n.id, n.environment_id) = (w.library_id, w.environment_id)
+    WHERE (s.track_id, s.object_id) = (r.reference_id, r.object_id)
+      AND (w.environment_id, w.library_id) = (r.environment_id, r.library_id)
+      AND n.owner_id IS NULL AND s.accepted_seq > 0 AND t.mbid IS NOT NULL
+      AND NOT w.quarantined AND w.deleting_at IS NULL AND w.delete_until <= clock_timestamp()
+    OFFSET 0
+) published
+WHERE r.environment_id = $1::text::uuid AND r.library_id = $2::text::uuid
+ORDER BY r.reference_id LIMIT 300";
+
+const SONGS_SQL: &str = concat!(
+    "\
 SELECT DISTINCT ON (rec.mbid) rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
     r.mbid::text AS release_mbid, r.title AS release, r.year, \
-    r.artist_mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
+    ra.mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
     t.medium_no, t.track_no \
 FROM unnest($1::text[]::uuid[]) AS w(k) \
 JOIN mb_recording rec ON rec.mbid = w.k \
 JOIN mb_track t ON t.recording_mbid = rec.mbid \
-JOIN mb_release r ON r.mbid = t.release_mbid \
-LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-ORDER BY rec.mbid, (r.release_type = 'Album') DESC NULLS LAST, r.year ASC NULLS LAST, \
-    r.mbid ASC, t.medium_no ASC, t.track_no ASC";
+JOIN mb_release r ON r.mbid = t.release_mbid",
+    recording_artist_join!(),
+    "ORDER BY rec.mbid, (r.release_type = 'Album') DESC NULLS LAST, r.year ASC NULLS LAST, \
+    r.mbid ASC, t.medium_no ASC, t.track_no ASC"
+);
+
+// A release the catalogue has no row for still answers, with nothing but the song. A release
+// that does not list the song at that place answers no row.
+const EDITIONS_SQL: &str = concat!(
+    "\
+SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
+    r.mbid::text AS release_mbid, r.title AS release, r.year, \
+    CASE WHEN r.mbid IS NOT NULL THEN ra.mbid::text END AS artist_mbid, \
+    CASE WHEN r.mbid IS NOT NULL THEN a.name END AS artist, \
+    CASE WHEN r.mbid IS NOT NULL THEN a.country::text END AS country, \
+    t.medium_no, t.track_no \
+FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::smallint[], $4::smallint[]) \
+    AS w(k, edition, disc, slot) \
+JOIN mb_recording rec ON rec.mbid = w.k \
+LEFT JOIN mb_release r ON r.mbid = w.edition \
+LEFT JOIN mb_track t ON (t.release_mbid, t.medium_no, t.track_no, t.recording_mbid) = \
+    (r.mbid, w.disc, w.slot, rec.mbid)",
+    recording_artist_join!(),
+    "WHERE r.mbid IS NULL OR t.release_mbid IS NOT NULL"
+);
 
 // Probe each artist through the release table's artist index (the LATERAL join):
 // `artist_mbid = ANY(..)` over the whole table makes Postgres scan millions of rows.
@@ -123,6 +169,24 @@ fn song(row: &Row) -> Result<Song, Error> {
     })
 }
 
+pub async fn starters(
+    db: &impl PgQuery,
+    environment: [u8; 16],
+    library: [u8; 16],
+) -> Result<Vec<String>, Error> {
+    use crate::storage_digest_read::uuid_text;
+    let rows = db
+        .query_typed(
+            STARTERS_SQL,
+            &[
+                (&uuid_text(environment), Type::TEXT),
+                (&uuid_text(library), Type::TEXT),
+            ],
+        )
+        .await?;
+    rows.iter().map(|row| row.try_get("mbid")).collect()
+}
+
 pub async fn songs(
     db: &impl PgQuery,
     recordings: &[String],
@@ -130,6 +194,32 @@ pub async fn songs(
     let rows = db
         .query_typed(SONGS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
         .await?;
+    by_recording(&rows)
+}
+
+pub async fn editions(
+    db: &impl PgQuery,
+    wanted: &[crate::mixes::Edition<'_>],
+) -> Result<HashMap<String, Song>, Error> {
+    let recordings: Vec<_> = wanted.iter().map(|e| e.recording).collect();
+    let releases: Vec<_> = wanted.iter().map(|e| e.release).collect();
+    let discs: Vec<_> = wanted.iter().map(|e| e.disc).collect();
+    let slots: Vec<_> = wanted.iter().map(|e| e.slot).collect();
+    let rows = db
+        .query_typed(
+            EDITIONS_SQL,
+            &[
+                (&recordings, Type::TEXT_ARRAY),
+                (&releases, Type::TEXT_ARRAY),
+                (&discs, Type::INT2_ARRAY),
+                (&slots, Type::INT2_ARRAY),
+            ],
+        )
+        .await?;
+    by_recording(&rows)
+}
+
+fn by_recording(rows: &[Row]) -> Result<HashMap<String, Song>, Error> {
     rows.iter()
         .map(|row| song(row).map(|s| (s.mbid.clone(), s)))
         .collect()
@@ -198,3 +288,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[path = "mixes_postgres_tests.rs"]
+mod mixes_postgres_tests;

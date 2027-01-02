@@ -137,11 +137,23 @@ export function rowPicks(entries: readonly PreviewEntry[], chosen: ReadonlyMap<n
 }
 
 /** The rows to confirm, each with its own pick by row number: a chosen edition and place, else the names from the file. */
-export function confirmedRows(entries: readonly PreviewEntry[], picked: ReadonlyMap<number, number | null>): ImportRow[] {
+export function confirmedRows(entries: readonly PreviewEntry[], picked: ReadonlyMap<number, number | null>, limit = MAX_LOOKUP_NAME): ImportRow[] {
+	const label = (name: string) => [...name.trim().replace(/\p{Cc}/gu, '')].slice(0, limit).join('');
 	return entries.map(({ row, choices }, index) => {
 		const choice = row.kind === 'song' ? choices[picked.get(index) ?? -1] : undefined;
 		if (choice) return { track_mbid: choice.track_mbid, release_mbid: choice.release_mbid, ...(choice.place && { place: choice.place }) };
 		const { title, artist, album } = row.names;
-		return { title: title || (row.kind === 'episode' ? 'Podcast episode' : 'Untitled song'), artist, album };
+		return { title: label(title) || (row.kind === 'episode' ? 'Podcast episode' : 'Untitled song'), artist: label(artist), album: label(album) };
 	});
+}
+
+// Keep full server-length labels when possible. At 120 ASCII characters per label,
+// even 5000 unmatched rows fit. Escaping and multibyte text still require a byte check.
+export function confirmationRows(entries: readonly PreviewEntry[], picked: ReadonlyMap<number, Pick>,
+	metadata: { source: string; name: string; preview: string }): ImportRow[] | null {
+	for (const limit of [MAX_LOOKUP_NAME, 120]) {
+		const rows = confirmedRows(entries, picked, limit);
+		if (new TextEncoder().encode(JSON.stringify({ ...metadata, rows })).byteLength <= 2 * 1024 * 1024) return rows;
+	}
+	return null;
 }

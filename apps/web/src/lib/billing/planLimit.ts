@@ -20,12 +20,15 @@ export interface PaywallModel {
 	countdownText: string | null;
 	retry?: () => void;
 	dimension?: string;
+	nonModal?: boolean;
+	playerOwned?: true;
 }
 
 export interface LimitResponseLike {
 	status: number;
 	headers: Headers;
 	body?: unknown;
+	piecePlaying?: boolean;
 }
 
 export type TrackFn = (name: string, props: Record<string, unknown>) => void;
@@ -91,7 +94,7 @@ function atCapDetail(headers: Headers, now: Date = new Date()): string {
 	const reset = formatResetInstant(resetsAt);
 	const resetClause = reset ? ` Your hours ${reset.replace(/^Resets/, 'reset')}.` : '';
 	return (
-		`New playback pauses until your hours reset or you upgrade — ` +
+		`New playback pauses until your hours reset — ` +
 		`a track already playing finishes.${resetClause}`
 	);
 }
@@ -191,8 +194,8 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 				ctaLabel: 'Manage billing',
 				headline: 'Your subscription has lapsed',
 				detail:
-					'Playback is paused until your subscription is active again. ' +
-					'Browsing and your library are unaffected.'
+					'Your library, the catalogue and playback are paused until you have a current plan. ' +
+					'Your account and billing still work.'
 			};
 		}
 		return {
@@ -210,7 +213,9 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 	if (terminal && code === 'plan_limit_exceeded' && dimension === 'stream_hours_month') {
 		return {
 			...base,
-			ctaHref: PRICING_HREF,
+			// The billing page offers an upgrade only to a member who can change plans.
+			ctaHref: BILLING_HREF,
+			ctaLabel: 'Check your usage',
 			headline: "You've used all your listening hours",
 			detail: atCapDetail(res.headers)
 		};
@@ -258,6 +263,8 @@ export { onPaywall, showPaywall, withdrawPaywall } from './paywall-bus.js';
 export function paywallFromResponse(res: LimitResponseLike, retry?: () => void): PaywallModel | null {
 	const model = toPaywallModel(res);
 	if (model !== null) {
+		if (res.piecePlaying) model.nonModal = true;
+		if (res.piecePlaying !== undefined) model.playerOwned = true;
 		if (model.kind === 'retryable' && retry) model.retry = retry;
 		showPaywall(model);
 	}

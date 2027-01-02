@@ -1,4 +1,5 @@
-import { album, id, obj, rows, text, type CatalogueAlbum, type Json, type Reader } from './client.js';
+import type { ListenerOwner } from '../listener/ownership.js';
+import { album, id, obj, rows, text, type CatalogueAlbum, type Json } from './client.js';
 
 export type CatalogueRelease = CatalogueAlbum & {
 	release_date: string | null;
@@ -21,14 +22,37 @@ export function parseNewReleases(value: unknown): NewReleasesPage {
 	return { items: rows(body.items, release), next_cursor: text(body.next_cursor) };
 }
 
-export async function readNewReleases(client: Reader, { type, artists, cursor, limit }: NewReleasesQuery, signal: AbortSignal) {
+export async function readNewReleases(owner: ListenerOwner, { type, artists, cursor, limit }: NewReleasesQuery, signal: AbortSignal) {
 	const ids = (artists ?? []).flatMap((mbid) => id(mbid) ?? []).slice(0, 50);
 	const query = new URLSearchParams({
 		...(type && { type }), ...(ids.length && { artists: ids.join(',') }),
 		...(cursor && { cursor }), ...(limit && { limit: String(limit) })
 	});
 	const qs = String(query);
-	return parseNewReleases(await client.get(`/v1/new-releases${qs && `?${qs}`}`, undefined, signal));
+	return parseNewReleases(await owner.api.get(`/v1/new-releases${qs && `?${qs}`}`, undefined, signal));
+}
+
+const SHELF = 12;
+const HIDDEN_PAGE = 60;
+const HIDDEN_PAGES = 3;
+
+export async function readReleaseShelf(client: ListenerOwner, artists: readonly string[], playableOnly: boolean, signal: AbortSignal) {
+	async function feed(query: NewReleasesQuery) {
+		if (!playableOnly) return (await readNewReleases(client, { ...query, limit: SHELF }, signal)).items;
+		let cursor: string | null = null;
+		for (let read = 0; read < HIDDEN_PAGES; read++) {
+			const page: NewReleasesPage = await readNewReleases(client, { ...query, cursor, limit: HIDDEN_PAGE }, signal);
+			const found = page.items.filter((row) => row.available);
+			cursor = page.next_cursor;
+			if (found.length || !cursor) return found;
+		}
+		return [];
+	}
+	const rows = (await Promise.all([
+		artists.length ? feed({ artists }).catch(() => []) : [],
+		feed({}).catch(() => [])
+	])).flat();
+	return rows.filter((row, at) => rows.findIndex((other) => other.mbid === row.mbid) === at).slice(0, SHELF);
 }
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });

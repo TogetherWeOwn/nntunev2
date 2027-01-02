@@ -57,3 +57,23 @@ fn read_at_stored_timestamp_is_fresh_age_zero() {
     assert!(!serve.needs_revalidate());
     assert_eq!(serve.cache_status(), CacheStatus::Hit);
 }
+
+#[test]
+fn late_or_duplicate_fills_preserve_content_capacity_and_live_claim() {
+    let mut cache = ContentCache::with_max_bytes(4);
+    cache.put_track_at("t", vec![1, 2], 100);
+    cache.put_track_at("peer", vec![3, 4], 99);
+    assert!(cache.try_begin_revalidate("t", 401));
+    for (time, size) in [(99, 4), (98, 5), (100, 2)] {
+        let bytes = vec![0; size];
+        let hash = ContentCache::hex_hash(&bytes);
+        assert_eq!(cache.put_track_at("t", bytes, time), hash);
+        assert_eq!(&*cache.get_track("t").unwrap(), &[1, 2]);
+        assert_eq!(&*cache.get_track("peer").unwrap(), &[3, 4]);
+        assert!(!cache.try_begin_revalidate("t", 402));
+        assert_eq!((cache.total_bytes(), cache.eviction_count()), (4, 0));
+    }
+    cache.put_track_at("t", vec![5], 403);
+    assert_eq!(&*cache.get_track("t").unwrap(), &[5]);
+    assert!(cache.try_begin_revalidate("t", 404));
+}

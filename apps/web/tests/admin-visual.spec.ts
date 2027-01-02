@@ -29,6 +29,9 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await page.route('**/v1/admin/settings', (route) => route.fulfill({ json: {
 			settings: { invite_member_min_paid_months: 3, invite_member_per_window: 2, invite_default_expiry_days: 7 }
 		} }));
+		await page.route('**/v1/admin/plan-streams', (route) => route.fulfill({ json: { plans: [
+			{ plan_id: 'plus', max_concurrent_streams: 1 }, { plan_id: 'pro', max_concurrent_streams: 2 }
+		] } }));
 		await page.route('**/v1/admin/api-playback', (route) => route.fulfill({ json: {
 			switch: false, approved_total: 1, holders_total: 2, would_lose_total: 1,
 			holders: [
@@ -48,7 +51,16 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 			requests: [{
 				id: 'AbCdEfGhIjKlMnOpQrStUv', mbid: visualRelease.mbid, title: visualRelease.title,
 				artist_name: visualRelease.artist_name, kind: 'release', status: 'open',
-				created_at: 1_891_000_000, resolved_at: null, supporters: 2, revision: 1
+				created_at: 1_891_000_000, resolved_at: null, supporters: 2, revision: 1, reopened: false, wanted: []
+			}, {
+				id: 'BbCdEfGhIjKlMnOpQrStUv', mbid: '7a1c0e1e-0000-4000-8000-0000000000a1', title: 'Low Water',
+				artist_name: visualRelease.artist_name, kind: 'recording', status: 'open',
+				created_at: 1_891_000_000, resolved_at: null, supporters: 3, revision: 0, reopened: false,
+				wanted: [
+					{ release_mbid: visualRelease.mbid, place: { medium_no: 2, track_no: 1 }, published: false,
+						edition: { title: visualRelease.title, disambiguation: 'deluxe edition', year: 2026 } },
+					{ release_mbid: null, place: null, published: false, edition: null }
+				]
 			}]
 		} }));
 		await page.route('**/v1/admin/track-request-usage/fixture-member', (route) => route.fulfill({ json: {
@@ -78,7 +90,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expectVisual(page, main, `invite-windows-${name}`);
 
 		await page.goto('/admin/invite-policy');
-		await expect(main.getByRole('form')).toHaveCount(3);
+		await expect(main.getByRole('form')).toHaveCount(5);
 		await expectVisual(page, main, `invite-policy-${name}`);
 
 		await page.goto('/admin/invites/tree');

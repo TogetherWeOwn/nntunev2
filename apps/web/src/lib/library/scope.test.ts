@@ -174,6 +174,11 @@ it.each([401, 503])('neither shows nor clears anything while the server answers 
 	expect(readOpened()).toEqual({ 'playlist:mix': 5 });
 });
 
+it.each([[401, null], [403, null], [503, undefined]])('tells nobody signed in from no answer when the server answers %i', async (status, named) => {
+	server = status;
+	expect(await confirmSignIn()).toBe(named);
+});
+
 it('asks again who is signed in when an answer from before the cookie came is still on its way', async () => {
 	const { fetch } = globalThis, reply = Promise.withResolvers<void>();
 	vi.stubGlobal('fetch', async (...ask: Parameters<typeof fetch>) => { const answer = await fetch(...ask); await reply.promise; return answer; });
