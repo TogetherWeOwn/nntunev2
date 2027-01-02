@@ -693,7 +693,7 @@ new_sha256 = "ba4817d46db7c460fd6555283727e8f7f8224f783f741f240acaadb2c0a99dab"
 [[migration]]
 file = "0128_member_playlist_request_key.sql"
 target = "app"
-sha256 = "0a171f163869a1a03632ea8117190abab6ccd8b5268af17aa15150895e01edcf"
+sha256 = "1ddd47dfacea0d8755f519def7c8f5f018ae2adeb27b891b5ff435c4df2cbac9"
 
 [[migration.source_rename_history]]
 parent = "bf2a193d72f1068e213b50ecf2f286cb955652b1"

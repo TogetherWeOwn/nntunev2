@@ -461,6 +461,10 @@ async fn a_request_sent_again_returns_the_playlist_it_made() {
         done(&mut db, &alice, once(2, Command::Duplicate(id))).await,
         copy
     );
+    assert_ne!(
+        done(&mut db, &alice, once(1, mix())).await["id"],
+        made["id"]
+    );
     let theirs = done(&mut db, &bob, once(2, mix())).await;
     assert_ne!(theirs["id"], copy["id"]);
     assert!(is(

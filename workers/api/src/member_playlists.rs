@@ -204,10 +204,12 @@ const COPY_TRACKS: &str =
 const MADE_BY: &str = concat!(
     "SELECT ",
     summary!(),
-    "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.request_key = $2"
+    "::text FROM public.member_playlist_requests r \
+     JOIN public.member_playlists p ON p.id = r.playlist_id AND p.user_id = r.user_id \
+     WHERE r.user_id = $1 AND r.request_key = $2"
 );
 const KEEP_REQUEST: &str =
-    "UPDATE public.member_playlists SET request_key = $3 WHERE user_id = $1 AND id = $2";
+    "INSERT INTO public.member_playlist_requests (user_id, playlist_id, request_key) VALUES ($1, $2, $3)";
 const APPEND: &str =
     "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
     SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
