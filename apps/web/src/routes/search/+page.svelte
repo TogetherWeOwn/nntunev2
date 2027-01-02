@@ -63,8 +63,8 @@
 	let requiresSignIn = $state(false);
 	let browse = $state.raw<{ albums: Collection[]; artists: Collection[] } | 'error'>();
 
-	let reread = false, signedOutHere = false;
-	/** Words that come in this generation make the page ask nobody: it opened in it, or the server has refused in it. */
+	let reread = false, signedOutHere = false, initialReadPending = true;
+	/** The opening generation stops retrying after the first read finishes. A server refusal also settles its generation. */
 	let settledIn: string | null;
 	/** The server's refusal then was a 403: someone is signed in, without a library. Later words of the same generation change nothing about that. */
 	let signedInWithoutLibrary = false;
@@ -73,6 +73,7 @@
 		invalidateLibraryCache,
 		onAccessRefused: (status) => {
 			if (status) {
+				initialReadPending = false;
 				settledIn = generation();
 				signedInWithoutLibrary = status === 403;
 			}
@@ -84,6 +85,7 @@
 			reread ||= !status;
 		},
 		onStateChange: (state, update) => {
+			if (!state.loading && !update.authBoundary) initialReadPending = false;
 			requiresSignIn = state.requiresSignIn && !(signedInWithoutLibrary && settledIn === generation());
 			if (update.authBoundary) {
 				session = null;
@@ -113,7 +115,11 @@
 		const unmount = mountLibraryRefresher(refresher, ({ key }) => {
 			if (key !== LIBRARY_AUTH_TRANSITION_KEY) return;
 			refresher.handleAuthTransition({ key });
-			if (settledIn === generation()) return;
+			if (settledIn === generation()) {
+				// Replace an interrupted first read before rendering the temporary sign-in state.
+				if (initialReadPending && !signedOutHere) void refresher.refresh();
+				return;
+			}
 			signedOutHere = false;
 			void ask();
 		});
