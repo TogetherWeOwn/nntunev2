@@ -213,6 +213,37 @@ describe('after another listener signs in', () => {
 		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
 	});
 
+	it('resumes the same entry when a song is added during the session read', async () => {
+		const { player, queued } = open(), { account } = listener();
+		session.read = async () => null;
+		await enqueueTracks(player as never, forSession(account, 'a'));
+		const reply = Promise.withResolvers<string | null>();
+		session.read = () => reply.promise;
+		const pending = resumeTrack(player as never, account);
+		session.read = async () => binding;
+		await enqueueTracks(player as never, forSession(account, 'b'));
+		expect(queued()).toEqual(['a', 'b']);
+		reply.resolve(binding);
+		await pending;
+		expect(player.selection.streamUrl).toContain('/v1/plays/media/a/');
+		expect(queued()).toEqual(['a', 'b']);
+	});
+
+	it('does not resume a replacement entry with the same song ID', async () => {
+		const { player } = open(), { account } = listener();
+		session.read = async () => null;
+		await enqueueTracks(player as never, forSession(account, 'a'));
+		const reply = Promise.withResolvers<string | null>();
+		session.read = () => reply.promise;
+		const pending = resumeTrack(player as never, account);
+		player.replaceQueue(createQueue([]));
+		session.read = async () => binding;
+		await enqueueTracks(player as never, forSession(account, 'a'));
+		reply.resolve(binding);
+		await pending;
+		expect(player.selection.streamUrl).toBe('');
+	});
+
 	it('keeps Pause in effect when the session retry succeeds', async () => {
 		const { player } = open(), { account } = listener();
 		session.read = async () => null;

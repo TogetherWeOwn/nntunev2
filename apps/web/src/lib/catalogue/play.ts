@@ -68,12 +68,15 @@ export async function startFirstOpen<T>(songs: readonly T[], isHidden: (song: T)
 	await start(songs.find((song) => !isHidden(song)) ?? first, isLatest);
 }
 
-export async function resumeTrack(player: Player, asker: AccountSession): Promise<void> {
+export async function resumeTrack(player: Player, asker?: AccountSession): Promise<void> {
+	if (asker && !asker.isCurrent()) return;
 	const isLatest = claimPlay();
 	if (player.needsBrowserSession) {
-		const revision = player.queue.revision, intent = player.media.playIntent;
-		if (!await bindBrowserSession(player, asker)) return;
-		if (!isLatest() || !player.queue.isCurrent(revision) || intent !== player.media.playIntent) return;
+		const { queue, media } = player;
+		const entry = queue.entry(), choices = queue.choices, intent = media.playIntent;
+		if (!asker || !await bindBrowserSession(player, asker)) return;
+		// Adding songs can change the queue revision while leaving this entry selected.
+		if (!isLatest() || !entry || entry !== queue.entry() || choices !== queue.choices || intent !== media.playIntent) return;
 		if (player.needsBrowserSession) {
 			pushToast('We couldn’t verify your playback session. Try Play again.');
 			return;

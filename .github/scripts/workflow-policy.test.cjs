@@ -493,6 +493,133 @@ test("every job that checks out code does not keep the token unless it pushes", 
 });
 
 const REPO_ROOT = join(__dirname, "..", "..");
+
+function maskRustLiteralsAndComments(source) {
+  const tokens = /\/\/[^\n]*|\/\*|\b(?:br|cr|r)(#*)"|"(?:\\[\s\S]|[^"\\])*"|'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|.)|[^'\\\n])'/gu;
+  const postgresUrls = new Set();
+  let code = "";
+  let cursor = 0;
+  for (let token; (token = tokens.exec(source));) {
+    const [opening, hashes] = token;
+    let placeholder = "";
+    if (opening === "/*") {
+      const delimiters = /\/\*|\*\//g;
+      delimiters.lastIndex = tokens.lastIndex;
+      let depth = 1;
+      for (let delimiter; depth && (delimiter = delimiters.exec(source));) {
+        depth += delimiter[0] === "/*" ? 1 : -1;
+      }
+      tokens.lastIndex = depth ? source.length : delimiters.lastIndex;
+    } else if (hashes !== undefined || opening.startsWith('"')) {
+      let value = opening.slice(1, -1);
+      if (hashes !== undefined) {
+        const closing = source.indexOf('"' + hashes, tokens.lastIndex);
+        value = source.slice(tokens.lastIndex, closing < 0 ? source.length : closing);
+        tokens.lastIndex = closing < 0 ? source.length : closing + 1 + hashes.length;
+      }
+      if (value === "NNTUNE_TEST_DATABASE_URL" && /^(?:r|")/.test(opening)) {
+        postgresUrls.add(token.index);
+      }
+      placeholder = '"';
+    }
+    // Keep offsets and line breaks so diagnostics still point to the source.
+    code += source.slice(cursor, token.index) + placeholder
+      + source.slice(token.index + placeholder.length, tokens.lastIndex).replace(/[^\n]/g, " ");
+    cursor = tokens.lastIndex;
+  }
+  return { code: code + source.slice(cursor), postgresUrls };
+}
+
+function* topLevelRustTokens(code, blockStart, tokens) {
+  tokens.lastIndex = blockStart;
+  let depth = 1;
+  for (let token; depth && (token = tokens.exec(code));) {
+    if ("([{".includes(token[0])) depth += 1;
+    else if (")]}".includes(token[0])) depth -= 1;
+    else if (depth === 1) yield token;
+  }
+}
+
+function matchReturnsOnMissingUrl(code, armStart) {
+  const armTokens = /[()[\]{}]|\b(?:Err|None)\b/g;
+  const returnTokens = /[()[\]{}]|\breturn\b/g;
+  const missingUrlArm = /(?:Err\s*\(\s*_\s*\)|None)\s*=>\s*(return\b|\{)/y;
+  for (const token of topLevelRustTokens(code, armStart, armTokens)) {
+    missingUrlArm.lastIndex = token.index;
+    const arm = missingUrlArm.exec(code);
+    if (!arm) continue;
+    if (arm[1] === "return") return true;
+    if (!topLevelRustTokens(code, missingUrlArm.lastIndex, returnTokens).next().done) return true;
+  }
+  return false;
+}
+
+// A conditional binding can skip database assertions or switch to an in-memory fixture.
+function conditionalPostgresUrls(source) {
+  const { code, postgresUrls } = maskRustLiteralsAndComments(source);
+  const pattern = /\b(?:let\s+(?:(?:Ok|Err|Some)\s*\([^)]*\)|None)\s*=\s*|(?<match>match)\s+)(?:(?:::)?std\s*::\s*)?(?:env\s*::\s*)?var(?:_os)?\s*\(\s*(?<arg>")\s*,?\s*\)/dg;
+  const matchBody = /\s*(?:\.\s*ok\s*\(\s*\)\s*)?\{/y;
+  const violations = [];
+  for (const match of code.matchAll(pattern)) {
+    if (!postgresUrls.has(match.indices.groups.arg[0])) continue;
+    if (match.groups.match) {
+      matchBody.lastIndex = match.index + match[0].length;
+      if (!matchBody.test(code) || !matchReturnsOnMissingUrl(code, matchBody.lastIndex)) continue;
+    }
+    violations.push(source.slice(0, match.index).split("\n").length);
+  }
+  return violations;
+}
+
+test("PostgreSQL URL policy rejects conditional bindings in Rust tests", () => {
+  const url = 'std::env::var("NNTUNE_TEST_DATABASE_URL")';
+  assert.deepEqual(conditionalPostgresUrls('fn test() {\n  let Ok(url) =\n  ' + url + ' else { return };\n}'), [2]);
+  assert.deepEqual(conditionalPostgresUrls('if let Some(url) = env::var_os(r#"NNTUNE_TEST_DATABASE_URL"#) {}'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('if let Err(_) = ' + url + ' { return; }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('let Some(url) = ' + url + '.ok() else { return };'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('if let Err(_) = ' + url + ' { eprintln!("missing"); return; }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('let Ok(url) = ' + url + ' else { eprintln!("missing"); return; };'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('let url = ' + url + '.expect("disposable PostgreSQL URL");'), []);
+  assert.deepEqual(conditionalPostgresUrls('let Ok(url) = env::var("OTHER_TEST_URL") else { return };'), []);
+});
+
+test("PostgreSQL URL policy rejects match arms that return when the URL is missing", () => {
+  const url = 'std::env::var("NNTUNE_TEST_DATABASE_URL")';
+  assert.deepEqual(conditionalPostgresUrls('let url = match ' + url + ' {\n  Ok(url) => { url }\n  Err(_) => return,\n};'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + '.ok() { Some(url) => url, None => { return; } }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => url, Err(_) => { eprintln!("missing"); return; } }'), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => { let _ = stringify!(Err(_) => return); url }, Err(_) => panic!() }'), []);
+  for (const macro of ["stringify!(Err(_) => return)", "stringify![Err(_) => return]"]) {
+    assert.deepEqual(conditionalPostgresUrls(`match ${url} { Ok(url) => ${macro}, Err(_) => panic!() }`), []);
+  }
+  assert.deepEqual(conditionalPostgresUrls(String.raw`match ${url} { Ok(url) => url, Err(_) => { let _ = ('}', '\''); return; } }`), [1]);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => url, Err(_) => { let _ = stringify!(return); panic!() } }'), []);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' { Ok(url) => url, Err(_) => panic!("missing URL") }'), []);
+  assert.deepEqual(conditionalPostgresUrls('match ' + url + ' {\n  Ok(url) => match check(url) { Ok(checked) => checked, Err(_) => return },\n  Err(_) => panic!("missing URL"),\n}'), []);
+});
+
+test("PostgreSQL URL policy ignores comments and strings that describe conditional guards", () => {
+  const guard = 'let Ok(url) = std::env::var("NNTUNE_TEST_DATABASE_URL") else { return };';
+  for (const source of [
+    '// ' + guard,
+    '/* before /* nested */ ' + guard + ' */',
+    'let example = ' + JSON.stringify(guard) + ';',
+    'let example = r##" ' + guard + ' "# "##;',
+  ]) {
+    assert.deepEqual(conditionalPostgresUrls(source), [], source);
+    assert.deepEqual(conditionalPostgresUrls(source + '\n/* real code follows */ ' + guard), [2], source);
+  }
+});
+
+test("Rust tests require NNTUNE_TEST_DATABASE_URL instead of conditionally binding it", () => {
+  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs"], { cwd: REPO_ROOT, encoding: "utf8" })
+    .split("\0").filter(Boolean);
+  const violations = files.flatMap((file) =>
+    conditionalPostgresUrls(readFileSync(join(REPO_ROOT, file), "utf8")).map((line) => file + ":" + line),
+  );
+  assert.deepEqual(violations, [], "Require the disposable PostgreSQL URL with expect or assert before running database tests.");
+});
+
 const PINNED_RUST = /^\d+\.\d+\.\d+(?:-[a-z0-9_]+-[a-z0-9_-]+)?$/;
 const RUST_TOOLCHAIN_ACTION =
   /^(?:dtolnay\/rust-toolchain|actions-rs\/toolchain|actions-rust-lang\/setup-rust-toolchain|moonrepo\/setup-rust)(?:@|$)/i;

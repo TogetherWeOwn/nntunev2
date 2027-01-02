@@ -48,8 +48,7 @@
 				collections = [];
 			}
 			void update.runIfCurrent?.(() => {
-				const owner = update.accountSession ? listener.fromSession(update.accountSession) : listener.current;
-				if (owner) void loadShelves(epoch, owner);
+				if (update.accountSession) void loadShelves(epoch, listener.fromSession(update.accountSession));
 			});
 		}
 	});

@@ -40,6 +40,7 @@ async fn save(db: &Client, rev: &Revision, done: bool) -> Option<i64> {
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn replay_write() {
     let msg = build_upload_dispatch("user_a", SMALL_NZB).unwrap();
     let mut cp = initial(&msg);
@@ -52,9 +53,8 @@ async fn replay_write() {
     assert_eq!(cp.public_status()["attempt"], 4);
     assert_eq!(cp.public_status()["state"], "done");
 
-    let Ok(url) = std::env::var("NNTUNE_TEST_DATABASE_URL") else {
-        return;
-    };
+    let url = std::env::var("NNTUNE_TEST_DATABASE_URL")
+        .expect("NNTUNE_TEST_DATABASE_URL must name a disposable PostgreSQL database");
     let (mut db, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
         .await
         .unwrap();

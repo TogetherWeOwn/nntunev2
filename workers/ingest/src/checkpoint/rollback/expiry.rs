@@ -2,29 +2,13 @@ use super::*;
 use crate::jobs::advance_checkpoint;
 
 impl Store {
-    async fn save_normal(
-        &self,
-        db: &mut Option<Client>,
-        rev: &Revision,
-        cp: &JobCheckpoint,
-    ) -> Commit {
+    async fn save_normal(&self, db: &mut Client, rev: &Revision, cp: &JobCheckpoint) -> Commit {
         self.attempt(db, rev, cp, PlainWrite::Normal).await.unwrap()
     }
 }
 
-async fn seed(
-    db: &Option<Client>,
-    job: &str,
-    epoch: i64,
-    written: bool,
-    days: Option<i32>,
-) -> Store {
-    let store = Store::default();
-    store.epoch.set(epoch);
-    store.written.set(written);
-    store.expired.set(days == Some(31));
-    if let Some(db) = db {
-        db.execute(
+async fn seed(db: &Client, job: &str, epoch: i64, written: bool, days: Option<i32>) -> Store {
+    db.execute(
             "INSERT INTO metered_admission (job_id, stage, claim_epoch, state, claimed_at, queued_at)
              VALUES ($1, 'write', $2, CASE WHEN $3 THEN 'queued' ELSE 'pending' END,
                      now() - $4::int * interval '1 day', CASE WHEN $3 THEN now() END)
@@ -32,11 +16,11 @@ async fn seed(
                  state = EXCLUDED.state, claimed_at = EXCLUDED.claimed_at, queued_at = EXCLUDED.queued_at",
             &[&job, &epoch, &written, &days],
         ).await.unwrap();
-    }
-    store
+    Store::default()
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn checkpoint_lifetimes() {
     with_database(async |db, reader| {
         let msg = build_upload_dispatch("user_a", SMALL_NZB).unwrap();
@@ -58,8 +42,8 @@ async fn checkpoint_lifetimes() {
 }
 
 async fn check_case(
-    db: &mut Option<Client>,
-    reader: &Option<Client>,
+    db: &mut Client,
+    reader: &Client,
     msg: &QueueMsg,
     case: (i64, bool, Option<i32>, bool),
 ) {
@@ -137,12 +121,11 @@ async fn age(db: &Client, job: &str) {
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn legacy_write_without_done_follows_snapshot_retention() {
     with_database(async |writer, reader| {
-        let Some(db) = writer.as_ref() else { return };
-        library(db).await;
+        library(writer).await;
         for permanent in [true, false] {
-            let db = writer.as_mut().unwrap();
             let store = Store::default();
             let msg = build_upload_dispatch(if permanent { "user_a" } else { "user_b" }, SMALL_NZB)
                 .unwrap();
@@ -166,8 +149,8 @@ async fn legacy_write_without_done_follows_snapshot_retention() {
             );
             let (rev, _) = store.current(&reader, job).await;
             assert_eq!(rev.epoch, 0);
-            assert!(replay_write::write(db, &rev, &msg).await.is_some());
-            assert!(replay_write::write(db, &rev, &msg).await.is_none());
+            assert!(replay_write::write(writer, &rev, &msg).await.is_some());
+            assert!(replay_write::write(writer, &rev, &msg).await.is_none());
             // Drop Done. The write still restores it until the plain key expires.
             assert_eq!(
                 store.current(&reader, job).await.1.unwrap().state,
@@ -175,7 +158,7 @@ async fn legacy_write_without_done_follows_snapshot_retention() {
             );
             store.values.borrow_mut().clear();
             assert!(store.read(&reader, job).await.is_err());
-            age(db, job).await;
+            age(writer, job).await;
             let read = store.read(&reader, job).await;
             if permanent {
                 assert!(read.is_err(), "manifest must never expire");
@@ -193,6 +176,7 @@ async fn legacy_write_without_done_follows_snapshot_retention() {
 }
 
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn competing_deliveries_restart_once() {
     with_database(async |first, mut second| {
         let msg = build_upload_dispatch("user_a", SMALL_NZB).unwrap();
@@ -201,24 +185,19 @@ async fn competing_deliveries_restart_once() {
         let (a, _) = store.current(first, job).await;
         let (b, _) = store.current(&second, job).await;
         // Recheck the stamp even when the epoch still matches.
-        if let Some(db) = first {
-            db.execute(
+        first
+            .execute(
                 "UPDATE metered_admission SET claimed_at = now()
                  WHERE job_id = $1 AND stage = 'write'",
                 &[job],
             )
             .await
             .unwrap();
-        }
-        store.expired.set(false);
         assert_eq!(
             store.save_normal(first, &a, &initial(&msg)).await,
             Commit::Superseded
         );
-        if let Some(db) = first {
-            age(db, job).await;
-        }
-        store.expired.set(true);
+        age(first, job).await;
         let mut parsing = initial(&msg);
         advance_checkpoint(&mut parsing, false);
         assert_eq!(parsing.state, JobState::Parsing);
@@ -244,28 +223,28 @@ async fn competing_deliveries_restart_once() {
 
 // Review case 3: run the same upload through both admissions to completion.
 #[tokio::test]
+#[ignore = "requires disposable PostgreSQL; run via run_postgres_tests.py"]
 async fn readmitted_upload_finishes_again() {
     with_database(async |writer, reader| {
-        let Some(db) = writer.as_ref() else { return };
-        library(db).await;
+        library(writer).await;
         let msg = build_upload_dispatch("user_a", SMALL_NZB).unwrap();
         let job = &msg.job_id;
         let store = Store::default();
         let mut events = Vec::new();
-        db.execute(
-            "INSERT INTO metered_admission (job_id, stage) VALUES ($1, 'parse')",
-            &[job],
-        )
-        .await
-        .unwrap();
+        writer
+            .execute(
+                "INSERT INTO metered_admission (job_id, stage) VALUES ($1, 'parse')",
+                &[job],
+            )
+            .await
+            .unwrap();
         for upload in 1..=2 {
-            let db = writer.as_mut().unwrap();
-            let claim = db
+            let claim = writer
                 .query_one(crate::admission_claim_sql(), &[job, &"parse"])
                 .await
                 .unwrap();
             let epoch: i64 = claim.get(0);
-            let marked = db
+            let marked = writer
                 .execute(crate::admission_mark_queued_sql(), &[job, &"parse", &epoch])
                 .await
                 .unwrap();
@@ -286,10 +265,9 @@ async fn readmitted_upload_finishes_again() {
                     break;
                 }
                 if cp.state == JobState::Writing {
-                    let db = writer.as_mut().unwrap();
-                    let receipt = replay_write::write(db, &rev, &msg).await.unwrap();
+                    let receipt = replay_write::write(writer, &rev, &msg).await.unwrap();
                     receipt
-                        .deliver(db, |stage| {
+                        .deliver(writer, |stage| {
                             assert!(
                                 matches!(stage, crate::MeterStage::Write(ev) if ev.for_job(job))
                             );
@@ -298,26 +276,25 @@ async fn readmitted_upload_finishes_again() {
                         })
                         .await
                         .unwrap();
-                    assert!(replay_write::write(db, &rev, &msg).await.is_none());
+                    assert!(replay_write::write(writer, &rev, &msg).await.is_none());
                 }
                 advance_checkpoint(&mut cp, false);
                 assert_eq!(store.save_normal(writer, &rev, &cp).await, Commit::Saved);
             }
             assert_eq!(store.legacy(job), Some(cp));
             assert_eq!(events.len(), upload);
-            let db = writer.as_mut().unwrap();
-            let only_row = db
+            let only_row = writer
                 .query_one("SELECT idempotency_key FROM library", &[])
                 .await
                 .unwrap();
             assert_eq!(only_row.get::<_, String>(0), msg.idempotency_key);
-            assert!(db
+            assert!(writer
                 .query_opt(crate::admission_claim_sql(), &[job, &"parse"])
                 .await
                 .unwrap()
                 .is_none());
             if upload == 1 {
-                age(db, job).await;
+                age(writer, job).await;
                 // Exercise the SQL fence directly, even though put also rejects terminal saves.
                 let (rev, done) = store.current(&reader, job).await;
                 assert_eq!(done.unwrap().state, JobState::Done);
@@ -325,7 +302,7 @@ async fn readmitted_upload_finishes_again() {
                     let mut late = initial(&msg);
                     late.state = state;
                     let refused = save(
-                        db,
+                        writer,
                         &rev,
                         &late,
                         checkpoint_key(job).unwrap(),

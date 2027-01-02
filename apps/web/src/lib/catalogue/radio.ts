@@ -90,21 +90,25 @@ export async function enhancePlaylist(owner: ListenerOwner, id: string): Promise
 	const before = playlists.tracksOf(id) ?? [];
 	if (!before.length) return void pushToast('Add a few songs first, then Enhance can suggest more.');
 	try {
-		const have = new Set(before);
-		const found = await readRadio(owner, rawTrackSeeds(before), ENHANCE_ADDS * 3);
-		if (!owner.isCurrent()) return;
-		const songs = [...new Map(found.map((song) => [song.mbid, song])).values()].filter((song) => !have.has(song.mbid)).slice(0, ENHANCE_ADDS);
-		if (!songs.length) return void pushToast('We have no new songs to suggest for this playlist yet.');
-		const added = songs.map((song) => song.mbid);
-		if (!(await playlists.add(id, added)) || !owner.isCurrent()) return;
-		const fresh = [...added];
-		const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
-		await playlists.reorderTracks(id, [...order, ...fresh], [...before, ...added]);
-		if (owner.isCurrent()) {
-			pushToast(`Enhanced with ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
-				action: { label: 'Undo', run: () => { if (owner.ensureCurrent()) void Promise.all(added.map((mbid) => playlists.removeTrack(id, mbid))); } }
-			});
+		const result = await playlists.enhanceTracks(id, async () => {
+			const have = new Set(before);
+			const found = await readRadio(owner, rawTrackSeeds(before), ENHANCE_ADDS * 3);
+			return [...new Set(found.map((song) => song.mbid))].filter((mbid) => !have.has(mbid)).slice(0, ENHANCE_ADDS);
+		}, owner.session);
+		if (!result || !owner.isCurrent()) return;
+		const { added, undo } = result;
+		if (!added.length) return void pushToast('We have no new songs to suggest for this playlist yet.');
+		const from = [...before, ...added];
+		// If another device changed the playlist while Enhance was waiting, keep its order.
+		if (playlists.tracksOf(id)?.join() === from.join()) {
+			const fresh = [...added];
+			const order = before.flatMap((mbid, index) => (index % 2 === 1 && fresh.length ? [mbid, fresh.shift()!] : [mbid]));
+			await playlists.reorderTracks(id, [...order, ...fresh], from);
 		}
+		if (!owner.isCurrent()) return;
+		pushToast(`Enhanced with ${added.length} ${added.length === 1 ? 'song' : 'songs'}.`, {
+			action: { label: 'Undo', run: () => { if (owner.ensureCurrent()) void undo(); } }
+		});
 	} catch {
 		if (owner.isCurrent()) pushToast('We couldn’t enhance this playlist. Try again.');
 	}

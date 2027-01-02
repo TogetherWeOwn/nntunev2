@@ -238,6 +238,215 @@ mod metadata_correction {
         .unwrap();
     }
 
+    async fn replace_harbour_in_the_mirror(db: &Client, old: u32, new: u32) {
+        let mut mirror = Catalogue(Vec::new());
+        mirror.recording(new, "Harbour", 11);
+        for release in [10, 11] {
+            mirror.0.push(format!(
+                "UPDATE mb_track SET recording_mbid = '{}' WHERE release_mbid = '{}' AND recording_mbid = '{}'",
+                song(new), uid(RELEASE, release), song(old)
+            ));
+        }
+        mirror.0.push(format!(
+            "DELETE FROM mb_recording WHERE mbid = '{}'",
+            song(old)
+        ));
+        db.batch_execute(&mirror.0.join(";")).await.unwrap();
+    }
+
+    fn apply_current_plan(receipt: &str) {
+        let plan = script(&[]).unwrap();
+        script(&[
+            "--apply",
+            plan["plan"].as_str().unwrap(),
+            "--receipt",
+            receipt,
+        ])
+        .unwrap();
+    }
+
+    async fn assert_refused_without_writes(db: &Client, receipts: &[&str], reason: &str) {
+        async fn snapshot(db: &Client) -> Vec<String> {
+            let mut state = Vec::new();
+            for table in STATE.into_iter().chain(["tracks"]) {
+                let sql = format!(
+                    "SELECT COALESCE(jsonb_agg(jsonb_build_array(t.xmin, t) ORDER BY t.ctid), '[]')::text FROM public.{table} t"
+                );
+                state.push(db.query_one(&sql, &[]).await.unwrap().get(0));
+            }
+            state
+        }
+
+        let before = snapshot(db).await;
+        let error = script(receipts).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(snapshot(db).await, before);
+    }
+
+    async fn chained_rollback(db: &Client, folder: &std::path::Path) {
+        let receipt = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+        let original = rows(db, &STATE).await;
+        let tracks = rows(db, &["tracks"]).await;
+
+        // Rollback must recover both kinds of duplicate: the intermediate entry that was
+        // deleted and the one whose recording was updated.
+        db.batch_execute(&format!(
+            "INSERT INTO member_playlist_tracks VALUES ('{LIST}', '{0}', 0, 201), ('{BOTH}', '{0}', 5, 202)",
+            song(50)
+        ))
+        .await
+        .unwrap();
+        let saved = rows(db, &STATE).await;
+        let (older, newer) = (receipt("chain-older"), receipt("chain-newer"));
+        apply_current_plan(&older);
+
+        // A receipt left by an aborted apply can describe the same track IDs as a later apply.
+        db.batch_execute("BEGIN").await.unwrap();
+        let aborted: String = db
+            .query_one("SELECT pg_current_xact_id()::text", &[])
+            .await
+            .unwrap()
+            .get(0);
+        db.batch_execute("ROLLBACK").await.unwrap();
+        let aborted_receipt = receipt("aborted-apply");
+        let mut bad: Value = serde_json::from_slice(&std::fs::read(&older).unwrap()).unwrap();
+        bad["transaction"] = aborted.into();
+        std::fs::write(&aborted_receipt, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(script(&["--rollback", &aborted_receipt])
+            .unwrap_err()
+            .contains("an apply that did not commit"));
+
+        replace_harbour_in_the_mirror(db, 40, 50).await;
+        apply_current_plan(&newer);
+        let corrected = rows(db, &STATE).await;
+        let corrected_tracks = rows(db, &["tracks"]).await;
+        assert!(script(&["--rollback", &older]).is_err());
+        assert!(script(&["--rollback", &older, &newer]).is_err());
+
+        let incomplete = receipt("chain-incomplete");
+        let mut bad: Value = serde_json::from_slice(&std::fs::read(&newer).unwrap()).unwrap();
+        bad["saved"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["table"] == "account_taste" && row.get("moved").is_some())
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("prior_version")
+            .unwrap();
+        std::fs::write(&incomplete, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert_refused_without_writes(db, &["--rollback", &incomplete, &older], "prior_version")
+            .await;
+
+        // Force a failure in the older step after the newer step has run its SQL.
+        let interrupted = receipt("chain-interrupted");
+        let mut bad: Value = serde_json::from_slice(&std::fs::read(&older).unwrap()).unwrap();
+        let changed = bad["saved"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["table"] == "member_playlist_tracks" && row.get("removed").is_some())
+            .unwrap();
+        changed["removed"]["position"] = "invalid-position".into();
+        std::fs::write(&interrupted, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(script(&["--rollback", &newer, &interrupted])
+            .unwrap_err()
+            .contains("22P02"));
+        assert_eq!(rows(db, &STATE).await, corrected);
+        assert_eq!(rows(db, &["tracks"]).await, corrected_tracks);
+
+        assert_eq!(
+            script(&["--rollback", &newer, &older]).unwrap()["tracks"],
+            3
+        );
+        assert_eq!(rows(db, &STATE).await, saved);
+        assert_eq!(rows(db, &["tracks"]).await, tracks);
+        assert_eq!(
+            script(&["--rollback", &newer, &older]).unwrap()["tracks"],
+            0
+        );
+        assert_eq!(rows(db, &STATE).await, saved);
+
+        // The same A -> B -> C plans now have fresh track and save versions.
+        replace_harbour_in_the_mirror(db, 50, 40).await;
+        let (first, second) = (receipt("reapply-older"), receipt("reapply-newer"));
+        apply_current_plan(&first);
+        replace_harbour_in_the_mirror(db, 40, 50).await;
+        apply_current_plan(&second);
+        assert_eq!(rows(db, &STATE).await, corrected);
+        assert_eq!(rows(db, &["tracks"]).await, corrected_tracks);
+        assert_refused_without_writes(db, &["--rollback", &newer, &older], "changed since").await;
+        assert_eq!(
+            script(&["--rollback", &second, &first]).unwrap()["tracks"],
+            3
+        );
+        assert_eq!(rows(db, &STATE).await, saved);
+        assert_eq!(rows(db, &["tracks"]).await, tracks);
+
+        db.execute(
+            "DELETE FROM member_playlist_tracks WHERE track_mbid = $1",
+            &[&song(50)],
+        )
+        .await
+        .unwrap();
+        replace_harbour_in_the_mirror(db, 50, 40).await;
+
+        let (older, newer) = (receipt("edited-older"), receipt("edited-newer"));
+        apply_current_plan(&older);
+        // A byte-identical delete/re-add between applies must remain a new save.
+        db.batch_execute(&format!(
+            "CREATE TEMP TABLE readded_like AS SELECT * FROM account_taste WHERE target_id = '{0}';
+             DELETE FROM account_taste WHERE target_id = '{0}';
+             INSERT INTO account_taste SELECT * FROM readded_like;
+             DROP TABLE readded_like",
+            song(40)
+        ))
+        .await
+        .unwrap();
+        replace_harbour_in_the_mirror(db, 40, 50).await;
+        apply_current_plan(&newer);
+        db.execute(
+            "UPDATE member_playlist_tracks SET position = 7 WHERE playlist_id = $1 AND track_mbid = $2",
+            &[&LIST, &song(50)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            script(&["--rollback", &newer, &older]).unwrap()["tracks"],
+            3
+        );
+        let like: String = db
+            .query_one(
+                "SELECT target_id FROM account_taste WHERE created_at = 20",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(like, song(40));
+        let ordered: Vec<String> = db.query_one(
+            "SELECT array_agg(track_mbid ORDER BY position) FROM member_playlist_tracks WHERE playlist_id = $1",
+            &[&LIST],
+        ).await.unwrap().get(0);
+        assert_eq!(ordered, [12, 14, 11, 13, 15, 50].map(song));
+        assert_eq!(rows(db, &["tracks"]).await, tracks);
+
+        // Reset the two deliberate member edits for the single-receipt scenarios below.
+        db.batch_execute(&format!(
+            "UPDATE member_playlist_tracks SET position = 1, track_mbid = '{0}'
+              WHERE playlist_id = '{LIST}' AND track_mbid = '{1}';
+             UPDATE account_taste SET target_id = '{0}' WHERE target_id = '{2}'",
+            song(10),
+            song(50),
+            song(40)
+        ))
+        .await
+        .unwrap();
+        assert_eq!(rows(db, &STATE).await, original);
+        replace_harbour_in_the_mirror(db, 50, 40).await;
+    }
+
     #[tokio::test]
     async fn a_correction_keeps_audio_playlists_favorites_and_history() {
         let mut db = connect_metadata().await.unwrap();
@@ -410,6 +619,8 @@ mod metadata_correction {
         assert_eq!((rows(&db, &STATE).await, rows(&db, &["tracks"]).await), (saved, tracks));
         assert_eq!(rows(&db, &AUDIO).await, audio);
         assert_eq!(script(&[]).unwrap(), plan);
+
+        chained_rollback(&db, &folder).await;
 
         // A rollback keeps what the member did after the correction.
         let undo = receipt("later");
