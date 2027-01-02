@@ -163,6 +163,51 @@ test('an empty library gets a plain empty state', async ({ page }) => {
 	await expect(page.getByRole('link', { name: 'Request music' })).toHaveAttribute('href', '/requests');
 });
 
+test('Playlists links and requests preserve both spellings of Café', async ({ page }) => {
+	await installSearchMocks(page);
+	const long = 'a'.repeat(96) + 'Cafe\u0301';
+	const titles = ['Café', 'Cafe\u0301', 'Café Noir', long];
+	await page.route('**/v1/search/playlists?*', (route) => {
+		const q = new URL(route.request().url()).searchParams.get('q')?.normalize('NFC');
+		const items = titles.filter(name => q && name.normalize('NFC').includes(q))
+			.map((name, i) => ({ ...publicPlaylists[0], id: 'p'.repeat(21) + i, name }));
+		return route.fulfill({ json: { items } });
+	});
+	const main = page.getByRole('main');
+	for (const q of ['Café', 'Cafe\u0301', long]) {
+		const expected = q === long ? [long] : titles;
+		await page.goto('/search?' + new URLSearchParams({ q }));
+		const link = main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: 'Playlists' });
+		await expect(link).toHaveAttribute('href', '/search?' + new URLSearchParams({ q, type: 'playlists' }));
+		await expect(main.getByRole('status')).toHaveText(`${expected.length} ${expected.length === 1 ? 'result' : 'results'} for “${q}”.`);
+		const request = page.waitForRequest((req) => new URL(req.url()).pathname === '/v1/search/playlists');
+		await link.click();
+		expect(new URL((await request).url()).searchParams.get('q')).toBe(q);
+		for (const title of expected) await expect(main.getByText(title, { exact: true })).toBeVisible();
+	}
+});
+
+test('search checks the maximum after NFC expansion and composition', async ({ page }) => {
+	await installSearchMocks(page);
+	const searches: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (url.pathname === '/v1/search') searches.push(url.searchParams.get('q') ?? '');
+	});
+	await page.goto('/search');
+	const main = page.getByRole('main');
+	await box(page).fill('क़' + 'a'.repeat(99));
+	await expect(main.getByRole('paragraph').filter({ hasText: /^Shorten your search/ })).toBeVisible();
+	await expect(main.getByRole('alert')).toHaveCount(0);
+	expect(searches).toHaveLength(0);
+
+	for (const q of ['क़' + 'a'.repeat(98), 'e\u0301'.repeat(100)]) {
+		await box(page).fill(q);
+		await expect(main.getByRole('status')).toHaveText(`0 results for “${q}”.`);
+		expect(searches.at(-1)).toBe(q);
+	}
+});
+
 test('a failed search shows its error reference and can be retried', async ({ page }) => {
 	await installSearchMocks(page);
 	let failing = true;

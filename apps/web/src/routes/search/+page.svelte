@@ -131,10 +131,13 @@
 
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
 	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
-	const query = $derived(applied.trim().slice(0, QUERY_MAX));
-	// Count NFC for the hint, but preserve the exact spelling for playlist matches.
-	// Also respect the API's raw scalar minimum when NFC expands a single code point.
-	const searchable = $derived([...query].length >= QUERY_MIN && [...query.normalize('NFC')].length >= QUERY_MIN);
+	// Keep the pasted spelling in links and requests. Count composed code points for hints.
+	const query = $derived(applied.replace(/\p{White_Space}+/gu, ' ').trim());
+	const length = $derived([...query.normalize('NFC')].length);
+	const lengthHint = $derived(length < QUERY_MIN || [...query].length < QUERY_MIN
+		? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		: length > QUERY_MAX ? `Shorten your search to ${QUERY_MAX} characters or fewer.` : '');
+	const searchable = $derived(!lengthHint);
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
 	const TAGS = ['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new'];
@@ -261,7 +264,7 @@
 	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
-		query === '' ? '' : !searchable ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
+		query === '' ? '' : !searchable ? lengthHint
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
 	);
 	function keepRecent() {
@@ -322,7 +325,7 @@
 			{/if}
 		</div>
 	{:else if query && !searchable}
-		<p class="notice">Keep typing: search needs at least {QUERY_MIN} characters.</p>
+		<p class="notice">{lengthHint}</p>
 	{:else if query}
 		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
 	{:else if !query}

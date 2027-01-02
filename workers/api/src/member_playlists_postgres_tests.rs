@@ -526,6 +526,36 @@ async fn search_lists_only_public_playlists_without_their_owner() {
         limit,
     };
     let (session, _) = sign_in(&db, &alice, 2_000).await;
+    let accent = format!("accent{}", &token[..16]);
+    for title in ["Café", "Cafe\u{301}", "Café Noir"] {
+        let name = format!("{title} {accent}");
+        let made = done(&mut db, &alice, new_playlist(&name, mbids(1..3))).await;
+        done(
+            &mut db,
+            &alice,
+            visibility(made["id"].as_str().unwrap(), true, &session),
+        )
+        .await;
+    }
+    for title in ["Café", "Cafe\u{301}"] {
+        let query = format!("q={title} {accent}");
+        let found = done(
+            &mut db,
+            &bob,
+            crate::handlers::member_playlists_http::search_command(&query).unwrap(),
+        )
+        .await;
+        let names: Vec<_> = found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 3);
+        for saved in ["Café", "Cafe\u{301}", "Café Noir"] {
+            assert!(names.contains(&format!("{saved} {accent}").as_str()));
+        }
+    }
     let mut ids = Vec::new();
     for (name, public) in [
         (format!("Late {token} drive"), true),

@@ -99,6 +99,8 @@ CASTS = {
 SLOW_FILTERS = {
     ("catalogue_search.rs", "mb_search_artist"): {7},
     ("catalogue_search.rs", "mb_search_album"): {5, 6, 7, 9, 11},
+    # The Unicode album statement has the same single-filter plans. Pin its exact SQL.
+    ("catalogue_search.rs:e2aca927", "mb_search_album"): {5, 6, 7, 9, 11},
     ("catalogue_search.rs", "mb_search_track"): {7, 8, 10, 12, 13},
 }
 # Statements that name the album's artist next to a song, by file and digest. Editing one ends its exception.
@@ -164,6 +166,10 @@ def fill(sql: str, types: list[str], given: int | None, text: str) -> str:
     def value(match):
         number = int(match[1])
         kind = types[number - 1]
+        # The ASCII fixture has no second spelling. A paired LIKE pattern is
+        # absent even when its primary filter is supplied.
+        if re.search(rf"\b([\w.()]+ I?LIKE )\$\d+ OR \1\${number}\b", sql):
+            return f"NULL::{kind}"
         if number != given and (kind == "boolean" or tested(sql, number)):
             return "false" if kind == "boolean" else f"NULL::{kind}"
         if kind in ("smallint", "integer", "bigint", "real", "double precision"):
@@ -293,6 +299,8 @@ def check(url: str) -> tuple[list[str], str]:
     used = {}
     for place, given, what, message in found:
         file, identity, _ = statements[place]
+        if isinstance(identity, str) and (identity, what) in SLOW_FILTERS:
+            file = identity
         known = identity if what == "credit" else (file, what, given)
         if known not in excepted or used.setdefault(known, place) != place:
             failures.append(f"{place}: {message}")
