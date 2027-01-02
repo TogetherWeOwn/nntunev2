@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { artSrcset, libraryArt } from './art.js';
-import { COLLECTION_LIMIT, displayCollections, loadCollections } from './collections.js';
+import { albumHref, COLLECTION_LIMIT, displayCollections, loadCollections } from './collections.js';
 
 const id = 'abcdef00-0000-4000-8000-000000000001';
 const path = `/v1/art/release/${id}/500`;
@@ -90,4 +90,16 @@ it('accepts enabled member artwork only at the matching catalogue path', async (
 		cover.replace('https://', 'https://member@'), cover.replace('0001/500', '0002/500')]) {
 		expect(libraryArt({ release_mbid: id, art_url }, 250)).toBeNull();
 	}
+});
+
+it('keeps same-title albums distinct and prefers a release group when present', async () => {
+	const north = '70000000-0000-4000-8000-000000000001';
+	const south = '70000000-0000-4000-8000-000000000002';
+	const northGroup = '70000000-0000-4000-8000-000000000003';
+	const albums = await loadCollections({ get: async () => [
+		{ mbid: north, release_group_mbid: northGroup, title: 'Echoes', artist: 'North', release_type: 'Album' },
+		{ mbid: south, title: 'Echoes', artist: 'South', release_type: 'Album' }
+	] }, 'albums');
+
+	expect(albums.map(albumHref)).toEqual([`/album/${northGroup}`, `/album/${south}`]);
 });

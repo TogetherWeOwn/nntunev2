@@ -186,8 +186,21 @@ export async function readArtist(client: Reader, mbid: string, signal: AbortSign
 }
 
 export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
-	if (!id(mbid)) throw new TypeError('Invalid album MBID');
-	const detail = parseAlbum(await client.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
+	const releaseId = id(mbid);
+	if (!releaseId) throw new TypeError('Invalid album MBID');
+	const body = await client.get(`/v1/release-groups/${releaseId}${playableOnly ? '?playable=1' : ''}`, undefined, signal)
+		.catch(async (cause: unknown) => {
+			if (!(cause instanceof ApiError && cause.status === 404)) throw cause;
+			// A release without a catalogue group still has its own track list.
+			const detail = obj(await client.get(`/v1/releases/${releaseId}`, undefined, signal));
+			const release = obj(detail?.release);
+			if (!release || id(release.mbid) !== releaseId) throw new Error('Invalid release');
+			return {
+				album: { ...release, type: release.release_type, release_mbid: releaseId },
+				tracks: detail?.tracks
+			};
+		});
+	const detail = parseAlbum(body);
 	const versions = playableOnly
 		? detail.versions.filter((v) => v.playable_count > 0 || v.release_mbid === detail.album.release_mbid)
 		: detail.versions;

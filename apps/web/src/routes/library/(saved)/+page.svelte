@@ -14,6 +14,9 @@
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { FILTER_LABELS, groupLibrary, playlistItem, type LibraryItem, type LibraryKind } from '#lib/shell/library-sidebar.js';
 	import { onMount, untrack } from 'svelte';
+	import type { PageProps } from './$types';
+
+	let { data }: PageProps = $props();
 
 	const filters: { id: LibraryKind | 'all'; label: string }[] = [{ id: 'all', label: 'All' }, ...Object.entries(FILTER_LABELS).map(([id, label]) => ({ id: id as LibraryKind, label }))];
 	const hrefs: Record<LibraryKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
@@ -64,9 +67,19 @@
 	};
 </script>
 
-<svelte:head><title>Your Library — NNTune</title></svelte:head>
+<svelte:head><title>{data.unresolvedAlbum ? 'Album' : 'Your Library'} — NNTune</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page library" id="main-content">
+	{#if data.unresolvedAlbum}
+		<h1 class="nt-workbench-title">We couldn’t find that album</h1>
+		<p>This older link only contains the album title. <a href="/search">Find the album in Search</a>.</p>
+	{:else}
+		{@render savedLibrary()}
+	{/if}
+</main>
+{#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
+
+{#snippet savedLibrary()}
 	<div class="top">
 		<h1 class="nt-workbench-title">Your Library</h1>
 		<button type="button" class="create" aria-haspopup="menu" onclick={(event) => show(event.currentTarget, 'Create', [
@@ -160,8 +173,7 @@
 	{:else if !groups.items.length && !groups.folders.length}
 		<EmptyState icon="library" title="Save something to start your library" hint="Albums, artists and playlists you save show up here." action={{ label: 'Find music', href: '/search' }} />
 	{/if}
-</main>
-{#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
+{/snippet}
 
 <style>
 	.library { display: grid; gap: var(--nt-space-px-24); align-content: start; }

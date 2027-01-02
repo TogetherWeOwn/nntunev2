@@ -154,6 +154,31 @@ describe('catalogue client', () => {
 		expect((await readAlbum({ get }, group, signal, true)).versions.map((v) => v.release_mbid)).toEqual([A]);
 	});
 
+	it('opens a groupless release by the same ID and filters unavailable tracks', async () => {
+		const signal = new AbortController().signal;
+		const get = vi.fn()
+			.mockRejectedValueOnce(new ApiError(404, 'not_found', 'not found'))
+			.mockResolvedValueOnce({
+				release: { mbid: A, title: 'Echoes', artist: 'South', release_type: 'Album', release_group_mbid: null },
+				tracks: [{ mbid: B, title: 'Southbound', available: true, track_id: C }, { mbid: C, title: 'Missing', available: false }]
+			});
+		const detail = await readAlbum({ get }, A, signal, true);
+		expect(get.mock.calls).toEqual([
+			[`/v1/release-groups/${A}?playable=1`, undefined, signal],
+			[`/v1/releases/${A}`, undefined, signal]
+		]);
+		expect(detail.album).toMatchObject({ mbid: A, release_mbid: A, title: 'Echoes', artist: 'South', type: 'Album' });
+		expect(detail.tracks).toMatchObject([{ mbid: B, title: 'Southbound', release_mbid: A, track_id: C }]);
+		expect(detail.versions).toEqual([]);
+	});
+
+	it('keeps the group lookup error when the service is unavailable', async () => {
+		const error = new ApiError(503, 'service_unavailable', 'unavailable');
+		const get = vi.fn().mockRejectedValue(error);
+		await expect(readAlbum({ get }, A, new AbortController().signal)).rejects.toBe(error);
+		expect(get).toHaveBeenCalledTimes(1);
+	});
+
 	it('searches lyrics with the tags left out and keeps only rows that carry a line', async () => {
 		const signal = new AbortController().signal;
 		const get = vi.fn().mockResolvedValue({ items: [
