@@ -689,3 +689,16 @@ old_path = "migrations/0107_playlist_enhance_batches.sql"
 new_path = "migrations/0127_playlist_enhance_batches.sql"
 old_sha256 = "57670aa62d541b29011630411080ee2c4ac7fc3e551062d03fd20578e4c48cf1"
 new_sha256 = "ba4817d46db7c460fd6555283727e8f7f8224f783f741f240acaadb2c0a99dab"
+
+[[migration]]
+file = "0128_member_playlist_request_key.sql"
+target = "app"
+sha256 = "1ddd47dfacea0d8755f519def7c8f5f018ae2adeb27b891b5ff435c4df2cbac9"
+
+[[migration.source_rename_history]]
+parent = "bf2a193d72f1068e213b50ecf2f286cb955652b1"
+commit = "299cf4f22a8415c4e345ef2605b722abf3415ad1"
+old_path = "migrations/0107_member_playlist_request_key.sql"
+new_path = "migrations/0128_member_playlist_request_key.sql"
+old_sha256 = "8ab05ea1f8ce7b1bb4ff2b05f8031c942341299d4796357f2a02f872ad9c01ac"
+new_sha256 = "0a171f163869a1a03632ea8117190abab6ccd8b5268af17aa15150895e01edcf"

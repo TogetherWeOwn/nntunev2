@@ -395,6 +395,10 @@
   {
    "file": "0127_playlist_enhance_batches.sql",
    "sha256": "ae4a39e4ca3d3779db79768142f9c4d44820df2c44fcc0c68176a234054f8176"
+  },
+  {
+   "file": "0128_member_playlist_request_key.sql",
+   "sha256": "1ddd47dfacea0d8755f519def7c8f5f018ae2adeb27b891b5ff435c4df2cbac9"
   }
  ],
  "objects": {
@@ -958,6 +962,12 @@
     "sha256": "30aada7eaa20c8c375eade109a22ae1e47e9b2da7c8f15da6a2357d5228c5fa5"
    }
   ],
+  "table public.member_playlist_requests": [
+   {
+    "migration": "0128_member_playlist_request_key.sql",
+    "sha256": "4b9ad8126631208a7ed3246b9b9ae0a1cdba998c6343082e5b65eb7b47758534"
+   }
+  ],
   "table public.member_playlist_slots": [
    {
     "migration": "0118_member_playlist_import.sql",
@@ -1469,5 +1479,5 @@
    }
   ]
  },
- "digest": "b5e684ab66ffa75eedd8167e6e1594916e931e659ee27201fbbd837769626f7f"
+ "digest": "b7f259308a35ac3b381df87148fe52f3d94533aed5c63226fabc40857c8d4117"
 }
