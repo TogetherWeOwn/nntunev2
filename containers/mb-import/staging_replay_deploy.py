@@ -164,6 +164,15 @@ COMPACT_MODES = ("compact-pause", "compact-build", "compact-status", *COMPACT_WR
 COMPACT_STATE = "mb_pruned.mb_cc0_refresh_state"
 COMPACT_MARKER = "mb_pruned.mb_cutover_active"
 COMPACT_ARTIFACT = "mb_pruned.mb_build_artifact"
+# A same-sequence title recheck can change either layout without changing SQLite publication state.
+COMPACT_MATCH = f"""SELECT a.sha FROM {COMPACT_ARTIFACT} a, {CHECKPOINT} r, {COMPACT_STATE} p
+    WHERE r.singleton AND p.singleton
+      AND to_jsonb(a)->'checkpoint' = jsonb_build_array(r.sequence,r.schema_sequence,r.snapshot_sha256,
+                                                       r.titles_sequence,r.revision)
+      AND to_jsonb(a)->'checkpoint' = jsonb_build_array(p.sequence,p.schema_sequence,p.snapshot_sha256,
+                                                       p.titles_sequence,p.revision)"""
+# This standalone command cannot import the replay job. Pin the sorted live_projection.LINKS set.
+COMPACT_LINKS_SHA = "028945c4fc74da6bbf8d214fa8195f6876196c5bbbfbe379f09700b5d55fd24d"
 COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
 # Serialize catalogue layout changes with ci/production-mb-reader.mjs.
 COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
@@ -172,7 +181,7 @@ COMPACT_RELATION_CAP = 5_589_530_303
 # The API switches layout once the marker commits, so its own role must first find a known release through each packed
 # read. Plain names need no LIKE escapes and always use the trigram index. A long one matches few others.
 COMPACT_PROOF = """DO $proof$
-        DECLARE known record; credit record; titled record;
+        DECLARE known record; credit record; titled record; confirmed boolean;
         BEGIN
             SELECT * INTO known FROM (
                 SELECT r.mbid AS release, r.title, r.release_group_mbid AS release_group, a.mbid AS artist, a.name,
@@ -186,7 +195,13 @@ COMPACT_PROOF = """DO $proof$
                   AND NOT EXISTS (SELECT FROM mb_pruned.delta_artist d WHERE d.mbid=a.mbid)
                 LIMIT 100) plain
             ORDER BY least(length(title), length(name)) DESC LIMIT 1;
+            SELECT titles_sequence IS NOT DISTINCT FROM sequence INTO STRICT confirmed
+            FROM public.mb_cc0_refresh_state WHERE singleton;
             EXECUTE format('SET LOCAL ROLE %I', current_setting('nntune.compact_api_reader'));
+            PERFORM s.sequence, (j ->> 'revision')::bigint
+            FROM mb_pruned.mb_cc0_refresh_state s, to_jsonb(s) j
+            WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text AND j ->> 'revision' IS NOT NULL;
+            IF FOUND <> confirmed THEN RAISE EXCEPTION 'the API reader cannot confirm packed titles'; END IF;
             -- Either table may be empty. The login then has to find no row, which still takes the right to look.
             SELECT * INTO credit FROM public.mb_recording_credit c WHERE NOT EXISTS (
                 SELECT FROM mb_pruned.delta_recording_credit d
@@ -197,6 +212,7 @@ COMPACT_PROOF = """DO $proof$
                 AND known.title = (SELECT title FROM mb_pruned.mb_release_lookup(ARRAY[known.release]))
                 AND known.recording = (SELECT mbid FROM mb_pruned.mb_recording_lookup(ARRAY[known.recording]))
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_tracks_for_release(known.release))
+                AND known.release IN (SELECT release_mbid FROM mb_pruned.mb_tracks_for_recording(known.recording))
                 AND known.recording IN (SELECT recording_mbid FROM mb_pruned.mb_isrc_recordings(ARRAY[known.isrc]))
                 AND known.isrc IN (SELECT mb_pruned.mb_recording_isrcs(known.recording))
                 AND known.release IN (SELECT mb_pruned.mb_linked_releases(known.release_group, 'group'))
@@ -396,7 +412,7 @@ def moved(env):
         timeout=TITLES_CLIENT_LIMIT) != "f"
 
 
-def source_state(remote):
+def source_state(remote: str):
     file = WORK / "source.sqlite"
     if remote == "absent":
         with file.open("rb") as source:
@@ -446,7 +462,42 @@ def pending_titles(local, env):
 
 def title_state() -> str:
     with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            return "cleared"
         return cast(str, db.execute("SELECT state FROM track_title").fetchone()[0])
+
+
+def compact_links():
+    with closing(sqlite3.connect(f"{(WORK / 'source.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projection_link'").fetchone():
+            return None
+        rows = cast(list[tuple[str]], db.execute("SELECT gid FROM projection_link ORDER BY gid").fetchall())
+        links = "\n".join(gid for gid, in rows)
+        return hashlib.sha256(links.encode()).hexdigest()
+
+
+def prepare_cleared_store(migrator: dict[str, str]):
+    # A downgrade also leaves format 2 if the mirror transaction failed. Only upgrade after proving it committed.
+    require(sql(migrator, "SELECT NOT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL);",
+                timeout=TITLES_CLIENT_LIMIT) == "t", "track_titles_unchecked")
+    store = WORK / "source.sqlite"
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db, db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA synchronous=EXTRA")
+        with unstopped("stopped_during_compact_step"):
+            db.execute("BEGIN IMMEDIATE")
+        require(cast(int, db.execute("PRAGMA user_version").fetchone()[0]) == 2, "unknown_store_format")
+        db.execute("ALTER TABLE track ADD COLUMN name TEXT")
+        journal = Path(f"{store}-journal")
+        if journal.exists():
+            owner = store.stat()
+            os.chown(journal, owner.st_uid, owner.st_gid)
+        db.execute("CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL "
+                   "CHECK (state IN ('unchecked','untitled','published')))")
+        db.execute("INSERT INTO track_title SELECT seq, 'untitled' FROM state")
+        db.execute("PRAGMA user_version=3")
 
 
 def titles_published():
@@ -927,7 +978,7 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
                       **mirror_plan(migrator, entries)}))
 
 
-def clear_titles(migrator, remote):
+def clear_titles(migrator: dict[str, str], remote: str):
     """Back up and clear every mirror title and return a titled store to format 2, as one retryable step."""
     store = WORK / "source.sqlite"
     # A downgrade that a crash cut off leaves a hot journal, which no read-only read gets past. Opening the store
@@ -1018,10 +1069,22 @@ def clear_titles(migrator, remote):
     print(json.dumps({"store_format": version}))
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='{TITLES_STATEMENT_LIMIT}s';
         SET LOCAL search_path = pg_catalog;
+        {COMPACT_GRANT_LOCK}
         DO $$ DECLARE cleared bigint; BEGIN
             IF NOT EXISTS (SELECT FROM {CHECKPOINT} WHERE singleton AND sequence={sequence} AND schema_sequence=31
                            AND snapshot_sha256='{snapshot}' FOR UPDATE) THEN
                 RAISE EXCEPTION 'mirror checkpoint changed'; END IF;
+            IF to_regclass('{COMPACT_MARKER}') IS NOT NULL THEN
+                IF NOT EXISTS (SELECT FROM {COMPACT_STATE} WHERE singleton AND sequence={sequence}
+                               AND schema_sequence=31 AND snapshot_sha256='{snapshot}' FOR UPDATE) THEN
+                    RAISE EXCEPTION 'packed checkpoint changed'; END IF;
+                UPDATE mb_pruned.mb_track_pages
+                    SET titles = array_fill(NULL::text, ARRAY[cardinality(titles)])
+                    WHERE cardinality(array_remove(titles, NULL)) > 0;
+                UPDATE mb_pruned.delta_track SET title = NULL WHERE title IS NOT NULL;
+                UPDATE {COMPACT_STATE} SET titles_sequence = NULL, revision = revision + 1 WHERE singleton;
+                DELETE FROM {COMPACT_ARTIFACT};
+            END IF;
             LOCK TABLE public.mb_track IN SHARE ROW EXCLUSIVE MODE;
             UPDATE public.mb_track SET title = NULL WHERE title IS NOT NULL;
             GET DIAGNOSTICS cleared = ROW_COUNT;
@@ -1054,9 +1117,13 @@ def unstopped(reason):
         yield
 
 
-def compact_status(migrator: dict[str, str]):
+def check_compact_identity(migrator: dict[str, str]):
     identity = sql(migrator, f"BEGIN READ ONLY; SELECT current_database(), {CURSORS}; ROLLBACK;")
     require(identity == f"postgres|{CURSOR_SHA}", "unexpected_mirror_database")
+
+
+def compact_status(migrator: dict[str, str]):
+    check_compact_identity(migrator)
     active, original, candidate = sql(migrator, f"""BEGIN READ ONLY;
         SELECT to_regclass('{COMPACT_MARKER}') IS NOT NULL,
                to_regclass('{CHECKPOINT}') IS NOT NULL, to_regclass('{COMPACT_STATE}') IS NOT NULL;
@@ -1116,7 +1183,15 @@ def activate_compact(migrator: dict[str, str], role: str, api_reader: str):
     delta = ",".join(f"mb_pruned.delta_{name}" for name in TABLES)
     sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='20s';
         SET LOCAL search_path=pg_catalog;
+        -- Match chunk_layout.py's lock order and keep the verified checkpoints stable through marker commit.
+        SELECT FROM {CHECKPOINT} WHERE singleton FOR SHARE;
+        SELECT FROM {COMPACT_STATE} WHERE singleton FOR SHARE;
         {COMPACT_GRANT_LOCK}
+        DO $$ BEGIN
+            IF NOT EXISTS ({COMPACT_MATCH}) THEN
+                RAISE EXCEPTION 'packed checkpoint changed since build';
+            END IF;
+        END $$;
         SELECT set_config('nntune.compact_replay_role', :'runtime', true),
                set_config('nntune.compact_api_reader', :'api_reader', true);
         REVOKE ALL ON ALL TABLES IN SCHEMA mb_pruned FROM PUBLIC;
@@ -1137,7 +1212,7 @@ def activate_compact(migrator: dict[str, str], role: str, api_reader: str):
             LOOP
                 EXECUTE format('GRANT USAGE ON SCHEMA mb_pruned TO %I', reader);
                 EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO %I', reader);
-                EXECUTE format('REVOKE ALL ON {COMPACT_ARTIFACT}, {COMPACT_STATE} FROM %I', reader);
+                EXECUTE format('REVOKE ALL ON {COMPACT_ARTIFACT} FROM %I', reader);
             END LOOP;
         END
         $grants$;
@@ -1152,8 +1227,22 @@ def activate_compact(migrator: dict[str, str], role: str, api_reader: str):
         begin=unstopped("stopped_during_compact_step"))
 
 
+def compact_digest(migrator: dict[str, str], digest: str, candidate: str | None, *, building: bool):
+    # Link and title backfills can change the copied rows without advancing the checkpoint.
+    titles = title_state()
+    require(titles != "unchecked", "track_titles_unchecked")
+    links = compact_links()
+    if not building:
+        require(links == COMPACT_LINKS_SHA, "compact_link_backfill_required")
+    if titles == "cleared":
+        require(building and candidate is None, "compact_build_artifact_mismatch")
+        prepare_cleared_store(migrator)
+        titles = "untitled"
+    return hashlib.sha256(f"{digest}|{titles}|{links}".encode()).hexdigest()
+
+
 def compact_artifact(migrator: dict[str, str], digest: str):
-    require(sql(migrator, f"SELECT sha FROM {COMPACT_ARTIFACT};") == digest, "compact_build_artifact_mismatch")
+    require(sql(migrator, COMPACT_MATCH) == digest, "compact_build_artifact_mismatch")
     return sql(migrator, "SELECT to_regclass('mb_pruned.delta_recording') IS NOT NULL;") == "t"
 
 
@@ -1204,13 +1293,14 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
     with applier_locks():
         quiet(migrator, None, None)
         active, original, candidate, receipt, size = status()
-        if mode in ("compact-build", "compact-activate"):
-            # The packed layout cannot hold the title an edition prints, and replay stops rather than drop one.
-            require(title_state() == "untitled", "compact_track_titles_unsupported")
         if mode == "compact-build":
             if active or not original or source_state(original) != original:
                 raise Refused("compact_source_moved")
             require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
+            # Reserve the packed relation budget plus an equal allowance for temporary build files.
+            if candidate is None:
+                used = int(sql(migrator, "SELECT pg_database_size(current_database());"))
+                require(used + 2 * COMPACT_RELATION_CAP <= DISK_CAP, "insufficient_disk_headroom")
             # This login owns the packed views of both tables and the hand-back after an undo, and runs their loads.
             require(sql(migrator, f"""SELECT bool_and(has_table_privilege(name, privilege)) FROM (VALUES
                     ('{CHECKPOINT}', '{{TRIGGER,UPDATE}}'::text[]),
@@ -1223,6 +1313,7 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
                     AND has_table_privilege(barcodes, 'UPDATE, DELETE, TRUNCATE, MAINTAIN')
                 FROM to_regclass('public.mb_release_barcode') AS barcodes;""") == "t",
                     "compact_barcode_rights_missing")
+            digest = compact_digest(migrator, digest, candidate, building=True)
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
             if candidate is None:
@@ -1236,6 +1327,7 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
         if mode == "compact-activate":
             require(original and candidate == original and source_state(original) == original,
                     "compact_cutover_checkpoint_moved")
+            digest = compact_digest(migrator, digest, candidate, building=False)
             require(size < COMPACT_RELATION_CAP and compact_artifact(migrator, digest), "compact_candidate_not_ready")
             check_credentials()
             role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
@@ -1262,8 +1354,8 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
             require(compact_status(migrator) == (False, original, candidate), "compact_undo_readback_mismatch")
         else:
             checkpoint = candidate if active else original
-            require(mode == "compact-resume" and checkpoint,
-                    "compact_resume_checkpoint_moved")
+            if mode != "compact-resume" or not checkpoint:
+                raise Refused("compact_resume_checkpoint_moved")
             source_state(checkpoint)  # A pending outbox is validated and retried by replay itself.
             check_credentials()
             install(read, runtime, None, compact=active, start=False)

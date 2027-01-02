@@ -1050,14 +1050,23 @@ os._exit(0)"""
 
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (work / deploy.ARMED).touch()
+        built: dict[str, str] = {}
+
+        def artifact(_: dict[str, str], sha: str):
+            return built.setdefault("sha", sha) == sha
+
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db, db:
+            db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO projection_link VALUES (?)", ((gid,) for gid in live_replay.LINKS))
         with (
+            patch.object(deploy, "WORK", work),
             patch.object(deploy, "DEPLOY", work),
             patch.object(deploy, "applier_locks", side_effect=contextlib.nullcontext),
             patch.object(deploy, "quiet"), patch.object(deploy, "check_credentials"),
             patch.object(deploy, "compact_status", return_value=(False, checkpoint, checkpoint)) as status,
             patch.object(deploy, "source_state", return_value=checkpoint),
-            patch.object(deploy, "title_state", return_value="published") as titles,
-            patch.object(deploy, "compact_artifact", return_value=True),
+            patch.object(deploy, "title_state", return_value="unchecked") as titles,
+            patch.object(deploy, "compact_artifact", side_effect=artifact),
             patch.object(deploy, "sql", side_effect=lambda _, query, **reader:
                          "t|t" if reader else "migrator" if "current_user" in query else "100"),
             patch.object(deploy, "runtime_role", return_value="replay"),
@@ -1065,11 +1074,13 @@ os._exit(0)"""
             patch.object(deploy, "activate_compact") as activate,
             patch.object(deploy, "command") as command, patch("builtins.print"),
         ):
-            with self.assertRaisesRegex(deploy.Refused, "compact_track_titles_unsupported"):
-                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
-            titles.return_value = "untitled"
-            with self.assertRaisesRegex(deploy.Refused, "compact_api_reader_missing"):
-                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
+            # A build made with titles, then the same checkpoint after they were cleared, then with them again.
+            for state, reason in (("unchecked", "track_titles_unchecked"), ("published", "compact_api_reader_missing"),
+                                  ("untitled", "compact_candidate_not_ready"),
+                                  ("published", "compact_api_reader_missing")):
+                titles.return_value = state
+                with self.subTest(state), self.assertRaisesRegex(deploy.Refused, reason):
+                    deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
             install.assert_not_called()
             with self.assertRaises(OSError):
                 deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
@@ -1508,6 +1519,7 @@ class MirrorPostgresTest(unittest.TestCase):
         self.assertEqual(self.readable(), {"replay"})
 
     def test_postgres_compact_activation_needs_the_named_api_login_to_read_it(self):
+        self.add_writer_columns()
         replay, api, other, group, migrator = (self.role[k] for k in ("replay", "api", "other", "readers", "worker"))
         database = f"ts-nntunev2-reader{os.getpid()}-db"
         rows = [f"public.mb_{name}" for name in deploy.TABLES]
@@ -1544,11 +1556,17 @@ class MirrorPostgresTest(unittest.TestCase):
         def build():
             with (patch.object(deploy, "applier_locks", contextlib.nullcontext), patch.object(deploy, "quiet"),
                   patch.object(deploy, "title_state", return_value="untitled"),
+                  patch.object(deploy, "compact_links", return_value=deploy.COMPACT_LINKS_SHA),
                   patch.object(deploy, "source_state", return_value=self.remote),
                   patch.object(deploy, "compact_status", side_effect=lambda _: (
                       False, self.remote, self.remote if self.sql(packed_schema) else None)), patch("builtins.print")):
                 deploy.compact("compact-build", "a" * 40, None, lambda path: (migrations.parent / path).read_bytes(),
                                coordinator, None)
+
+        with patch.object(deploy, "DISK_CAP", 2 * deploy.COMPACT_RELATION_CAP):
+            with self.assertRaisesRegex(deploy.Refused, "insufficient_disk_headroom"):
+                build()
+            self.assertFalse(self.sql(packed_schema))
 
         schema = f"SET search_path = pg_catalog; SELECT {deploy.SCHEMA}"
         planned = self.sql(schema)
@@ -1592,6 +1610,9 @@ class MirrorPostgresTest(unittest.TestCase):
         refused("compact_api_reader_not_scoped", deploy.check_api_reader, api)
         self.sql(f"REVOKE UPDATE ON public.mb_url FROM {api}")
         deploy.check_api_reader(coordinator, api)
+        self.sql(f"UPDATE {deploy.COMPACT_STATE} SET revision = revision + 1")
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql(f"UPDATE {deploy.COMPACT_STATE} SET revision = revision - 1")
         for kind in (1, 2):  # Artist names, then release titles.
             with self.subTest(trigrams=kind):
                 self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = kind + 10 WHERE kind = {kind}")
@@ -1603,6 +1624,9 @@ class MirrorPostgresTest(unittest.TestCase):
                     CREATE POLICY api_only ON {table} TO {api} USING (true)""")
                 refused("psql_failed", deploy.activate_compact, replay, api)
                 self.sql(f"DROP POLICY api_only ON {table}; ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
+        self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
 
         owner = self.role["partial"]
         self.sql(f"""ALTER ROLE {owner} LOGIN PASSWORD 'synthetic-fixture-only';
@@ -1702,12 +1726,15 @@ class MirrorPostgresTest(unittest.TestCase):
                 if replaying is not None:
                     replaying.result()
                 self.assertEqual(shown("public"), f"{recording}|{name}\n{name}")
+                if packet:  # Restore the build checkpoint before the next independent switch.
+                    self.sql(f"""UPDATE {deploy.CHECKPOINT} SET sequence = sequence - 1;
+                        UPDATE {deploy.COMPACT_STATE} SET sequence = sequence - 1""")
         with self.subTest("a load while a switch compares the layouts"), ThreadPoolExecutor() as pool:
             with held("mb_pruned.mb_title_trigrams", "ACCESS EXCLUSIVE"):
                 switching = pool.submit(deploy.activate_compact, coordinator, replay, api)
                 waits(switching, "relation = 'mb_pruned.mb_title_trigrams'::regclass")
                 loading = pool.submit(load, "Switch")
-                waits(loading, "locktype = 'advisory'")
+                waits(loading, "locktype = 'transactionid'")
             switching.result()
             loading.result()
             deploy.undo_compact(coordinator)

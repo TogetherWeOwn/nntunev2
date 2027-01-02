@@ -1348,6 +1348,9 @@ jobs:
           ReplayTest.test_postgres_compact_replay_shows_what_changed
           ReplayTest.test_postgres_recheck_requires_a_matching_publication
           ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
+          ReplayTest.test_postgres_compact_link_backfill_invalidates_build
+          ReplayTest.test_postgres_compact_rebuild_after_title_clear
+          ReplayTest.test_postgres_compact_clear_withdraws_active_titles
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
           ReplayTest.test_postgres_titles_reach_a_store_seeded_without_names
           ReplayTest.test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles

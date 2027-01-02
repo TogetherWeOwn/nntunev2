@@ -34,8 +34,14 @@ CREATE SCHEMA mb_pruned;
 REVOKE ALL ON SCHEMA mb_pruned FROM PUBLIC;
 
 \if :{?compact_build_sha}
-CREATE TABLE mb_pruned.mb_build_artifact (sha text PRIMARY KEY CHECK (sha ~ '^[a-f0-9]{64}$'));
-INSERT INTO mb_pruned.mb_build_artifact VALUES (:'compact_build_sha');
+-- Pin the title proof from the same snapshot as the packed rows, including an unconfirmed NULL.
+CREATE TABLE mb_pruned.mb_build_artifact (
+    sha text PRIMARY KEY CHECK (sha ~ '^[a-f0-9]{64}$'),
+    checkpoint jsonb NOT NULL
+);
+INSERT INTO mb_pruned.mb_build_artifact
+SELECT :'compact_build_sha', jsonb_build_array(sequence, schema_sequence, snapshot_sha256, titles_sequence, revision)
+FROM public.mb_cc0_refresh_state WHERE singleton;
 \endif
 
 CREATE FUNCTION mb_pruned.mb_bucket(mbid uuid) RETURNS integer
