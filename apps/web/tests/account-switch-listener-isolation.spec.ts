@@ -784,7 +784,7 @@ test('B creates and opens a new playlist on the first press from sidebar + after
 	await sidebar.getByRole('menuitem', { name: 'Create a new playlist', exact: true }).click();
 
 	await expect.poll(() => playlistWrites).toEqual([
-		{ who: 'B', method: 'POST', path: '/v1/me/playlists', body: { name: 'My playlist #1' } }
+		{ who: 'B', method: 'POST', path: '/v1/me/playlists', body: { name: 'My playlist #1', request_key: expect.any(String) } }
 	]);
 	await expect(page).toHaveURL(/\/playlist\/created-playlist-1$/);
 	await expect(main(page).getByRole('heading', { name: 'My playlist #1' })).toBeVisible();
@@ -804,7 +804,7 @@ test('B creates and opens a new playlist on the first press from /library + Crea
 	await page.getByRole('menuitem', { name: 'Create a new playlist', exact: true }).click();
 
 	await expect.poll(() => playlistWrites).toEqual([
-		{ who: 'B', method: 'POST', path: '/v1/me/playlists', body: { name: 'My playlist #1' } }
+		{ who: 'B', method: 'POST', path: '/v1/me/playlists', body: { name: 'My playlist #1', request_key: expect.any(String) } }
 	]);
 	await expect(page).toHaveURL(/\/playlist\/created-playlist-1$/);
 	await expect(main(page).getByRole('heading', { name: 'My playlist #1' })).toBeVisible();
