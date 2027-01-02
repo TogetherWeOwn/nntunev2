@@ -138,6 +138,93 @@ test('versioned encrypted playback over a disposable HTTPS origin', { timeout: 2
   }
 });
 
+const r2Path = '/nntunev2-preview-private/pr7' + path.slice('/fixture-media'.length) + `/${'a'.repeat(64)}`;
+
+function verifyR2Get(req, host) {
+  assert.equal(req.method, 'GET');
+  assert.equal(req.url, r2Path);
+  assert.equal(req.headers.host, host);
+  assert.equal(req.headers.range, 'bytes=65600-65616');
+  assert.equal(req.headers['if-match'], '"media"');
+  assert.equal(req.headers['x-amz-content-sha256'], hash(''));
+  const date = req.headers['x-amz-date'];
+  const signed = 'host;if-match;range;x-amz-content-sha256;x-amz-date';
+  const headers = signed.split(';').map(key => `${key}:${req.headers[key]}\n`).join('');
+  const canonical = ['GET', r2Path, '', headers, signed, hash('')].join('\n');
+  const scope = `${date.slice(0, 8)}/fixture-1/s3/aws4_request`;
+  const key = scope.split('/').reduce(mac, Buffer.from('AWS4fixture-reader-signing-material'));
+  const signature = mac(key, ['AWS4-HMAC-SHA256', date, scope, hash(canonical)].join('\n'));
+  assert.equal(req.headers.authorization,
+    `AWS4-HMAC-SHA256 Credential=FixtureAccess/${scope}, SignedHeaders=${signed}, Signature=${signature.toString('hex')}`);
+}
+
+test('R2 preview seeks read only the pinned tag under the preview\'s own prefix', { timeout: 20_000 }, async (t) => {
+  const fixture = make_s3_fixture();
+  const ciphertext = Buffer.from(fixture.ciphertext());
+  // The object R2 currently holds, and whether this origin ignores If-Match.
+  let object = {};
+  const paths = [];
+  let host;
+  const server = createServer({
+    key: readFileSync(process.env.S3_FIXTURE_KEY),
+    cert: readFileSync(process.env.NODE_EXTRA_CA_CERTS),
+  }, (req, res) => {
+    paths.push(req.url);
+    if (!req.url.startsWith('/nntunev2-preview-private/pr7/')) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    verifyR2Get(req, host);
+    const etag = object.etag ?? '"media"';
+    if (!object.ignoresIfMatch && req.headers['if-match'] !== etag) {
+      res.writeHead(412);
+      res.end();
+      return;
+    }
+    const headers = { 'content-range': span, 'content-length': ciphertext.length, etag, ...object.headers };
+    for (const [name, value] of Object.entries(headers)) {
+      if (value !== null) res.setHeader(name, value);
+    }
+    res.writeHead(206);
+    res.end(object.body ?? ciphertext);
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    fixture.free();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  host = `127.0.0.1:${server.address().port}`;
+  const play = (fault = 'r2') => fixture.play(`https://${host}`, 5000, fault);
+  const refuses = p => assert.rejects(p, error => error === 'storage read refused');
+
+  assert.deepEqual(Buffer.from(await play()), Buffer.from('Z'));
+  assert.deepEqual(paths, [r2Path]);
+  // A reader without the preview's prefix cannot reach the bucket; another preview's prefix finds nothing.
+  await refuses(play('r2-unprefixed'));
+  assert.equal(paths.length, 1);
+  await refuses(play('r2-other-preview'));
+  assert.equal(paths.length, 2);
+  assert.ok(paths[1].startsWith('/nntunev2-preview-private/pr8/'));
+
+  for (const fault of [
+    { etag: '"overwritten"' },
+    { etag: '"overwritten"', ignoresIfMatch: true },
+    { ignoresIfMatch: true, headers: { etag: null } },
+    { headers: { 'x-amz-version-id': 'fabricated' } },
+    { body: Buffer.from(ciphertext.map(byte => byte ^ 1)) },
+  ]) {
+    object = fault;
+    const before = paths.length;
+    await refuses(play());
+    assert.equal(paths.length, before + 1, JSON.stringify(fault));
+  }
+  object = {};
+  assert.deepEqual(Buffer.from(await play()), Buffer.from('Z'));
+});
+
 test('versioned digest pages require exact complete response framing', { timeout: 10_000 }, async (t) => {
   const fixture = make_s3_fixture();
   const page = Buffer.from(fixture.digest_page());
@@ -588,7 +675,11 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   await t.test('a sealed piece is the range route bytes under the key its pool object released', { timeout: 5_000 }, async (t) => {
     const salt = Buffer.alloc(16, 9), key = Buffer.alloc(32, 5);
     const asks = [];
-    let answer = () => Response.json({ salt: salt.toString('hex'), piece_key: key.toString('hex') });
+    const release = () => Response.json({ salt: salt.toString('hex'), piece_key: key.toString('hex') });
+    let answer = release;
+    const logs = t.mock.method(console, 'log', () => {});
+    const errorClass = () => logs.mock.calls.map(({ arguments: [record] }) => record)
+      .findLast(record => record.event === 'stream.request.served').fields.error_class;
     const NNTP_POOL = new DurableObjectNamespace(async req => {
       assert.equal(req.url, 'https://nntp-pool/piece');
       asks.push(await req.json());
@@ -597,9 +688,12 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     clockHeaders = { 'x-nntune-lease-slot': '2', 'x-nntune-track-duration-ms': '10000' };
     t.after(() => { clockHeaders = undefined; });
     const reportStart = reports.length;
+    const custodyStart = custody.length;
     const piece = (n = 0) => request({ NNTP_POOL }, `/piece/track/${n}`, bearer, {});
     const { response, bytes } = await piece();
     assert.equal(response.status, 200);
+    const checks = ['resolve', 'lease'].map(x => `/internal/v1/private-playback/${x}`);
+    assert.deepEqual(custody.slice(custodyStart), checks);
     assert.equal(response.headers.get('content-type'), 'application/octet-stream');
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.deepEqual(asks, [{
@@ -632,14 +726,48 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.equal(exhausted.response.status, 429);
     assert.equal(exhausted.response.headers.get('retry-after'), '7');
     assert.equal(JSON.parse(exhausted.bytes).code, 'piece_budget_exhausted');
+    assert.equal(errorClass(), 'piece_budget_exhausted', 'a paced player is not logged as a client error');
     answer = () => new Response(null, { status: 404 });
     assert.equal((await piece()).response.status, 404);
+    assert.equal(errorClass(), 'client_error');
     const asked = asks.length;
     assert.equal((await piece(1)).response.status, 404, 'there is no second piece');
     assert.equal(asks.length, asked);
-    assert.equal((await request({ NNTP_POOL }, '/piece/track/0', bearer, {}).then(r => r.response.status)), 404);
+    answer = release;
+    assert.equal((await piece()).response.status, 200);
+    assert.deepEqual(custody.slice(custodyStart), checks, 'later pieces ride the first one\'s checks');
+
+    // A new grant holds no pass, so its first piece reads the clock headers again.
+    const fresh = async (epoch) => {
+      const token = grant('track', play, epoch);
+      return (await request({ NNTP_POOL, API: new ServiceStub(token) }, '/piece/track/0', token, {})).response.status;
+    };
+    assert.equal(await fresh(43), 200);
     clockHeaders = undefined;
-    assert.equal((await piece()).response.status, 404, 'no clock headers, no piece');
+    assert.equal(await fresh(44), 404, 'no clock headers, no piece');
+  });
+
+  await t.test('a sealed piece is sent while storage is still being read, and breaks off when storage does', { timeout: 5_000 }, async (t) => {
+    const NNTP_POOL = new DurableObjectNamespace(async () => Response.json({ salt: '09'.repeat(16), piece_key: '05'.repeat(32) }));
+    clockHeaders = { 'x-nntune-lease-slot': '2', 'x-nntune-track-duration-ms': '10000' };
+    t.after(() => { clockHeaders = undefined; });
+    const firstFetch = fetches.length;
+    const storageWaits = new Promise(resolve => { truncateTail = resolve; });
+    const { response, settled } = await open({ NNTP_POOL }, '/piece/track/0', bearer, {});
+    const breakOff = await storageWaits;
+    assert.equal(response.status, 200);
+    const sealedLen = 39 + play.length + plaintext.length + 5 * 16;
+    assert.equal(response.headers.get('x-nntune-relay-length'), String(sealedLen));
+    const reader = response.body.getReader();
+    let read = 0;
+    while (read < 39 + play.length + 4 * 16_400) read += (await reader.read()).value.length;
+    breakOff();
+    await assert.rejects(reader.read());
+    await settled;
+
+    const retry = await request({ NNTP_POOL }, '/piece/track/0', bearer, {});
+    assert.equal(retry.bytes.length, sealedLen);
+    assert.equal(fetches.slice(firstFetch).filter(what => what === 'media').length, 2);
   });
 
   await t.test('a transient usage write retries the batch after valid range reads', { timeout: 5_000 }, async (t) => {

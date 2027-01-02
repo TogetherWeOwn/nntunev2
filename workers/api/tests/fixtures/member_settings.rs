@@ -2,7 +2,7 @@
 fn member_settings_default_on_and_follow_the_member() {
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let call = |method: &str, body: Option<&str>, cookie: Option<String>, origin: Option<&str>| {
-        h.call_full(method, "/v1/me/settings", body.map(str::to_string), cookie, origin)
+        h.call_named(method, "/v1/me/settings", body.map(str::to_string), cookie, origin)
     };
     let shown = |response: Response| {
         assert_eq!(response.status, 200, "{}", response.body);
@@ -38,7 +38,7 @@ fn member_settings_default_on_and_follow_the_member() {
 fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
     let (h, cookie, _) = play_bearer_harness("library:read", false);
     let call = |method: &str, body: &str| {
-        h.call_full(method, "/v1/me/settings", Some(body.to_string()), Some(cookie.clone()), Some(ORIGIN))
+        h.call_named(method, "/v1/me/settings", Some(body.to_string()), Some(cookie.clone()), Some(ORIGIN))
     };
     let put = |body: &str| call("PUT", body);
     let json = |response: Response| {
@@ -52,6 +52,7 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
             "show_unavailable": true, "tailored_recommendations": true, "streaming_quality": "auto",
             "mono_audio": false, "country": null, "birthday": null, "gender": null,
             "email_news": false, "email_new_music": false, "autoplay": true,
+            "session_binding": current_likes_binding(&h, &cookie),
         })
     );
     let saved = json(put(r#"{"country":"NZ","birthday":"2000-02-29","gender":"non_binary","tailored_recommendations":false}"#));
@@ -85,7 +86,9 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
     ] {
         assert_eq!(put(bad).status, 422, "{bad}");
     }
-    assert_eq!(json(h.call_full("GET", "/v1/me/settings", None, Some(cookie.clone()), None)), next);
+    let mut stored = json(h.call_full("GET", "/v1/me/settings", None, Some(cookie.clone()), None));
+    stored.as_object_mut().unwrap().remove("session_binding");
+    assert_eq!(stored, next);
 }
 
 #[test]
@@ -93,7 +96,7 @@ fn taste_exclusions_are_idempotent_capped_and_private_to_the_member() {
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let path = "/v1/me/taste-exclusions";
     let call = |method: &str, body: Option<&str>, origin: Option<&str>| {
-        h.call_full(method, path, body.map(str::to_string), Some(cookie.clone()), origin)
+        h.call_named(method, path, body.map(str::to_string), Some(cookie.clone()), origin)
     };
     let json = |response: Response| {
         assert_eq!(response.status, 200, "{}", response.body);
@@ -159,7 +162,7 @@ fn account_export_needs_a_cookie_session_and_is_rate_limited() {
         build(&request(None, None, Some(format!("Bearer {secret}")))).err().unwrap().status,
         404
     );
-    h.call_full(
+    h.call_named(
         "PUT",
         "/v1/me/taste-exclusions",
         Some(r#"{"kind":"track","target_id":"t1"}"#.into()),
@@ -190,7 +193,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     seed_catalogue(&h);
     h.store.browser_playback_armed.set(true);
     for (mbid, track_id) in [(OWNED, "track-1"), (SECOND, "track-2")] {
-        h.store.browser_playable.borrow_mut().push((mbid.into(), crate::catalogue::Audio { release: None, track_id: Some(track_id.into()) }));
+        h.store.browser_playable.borrow_mut().push((mbid.into(), crate::catalogue::Audio { release: None, track_id: Some(track_id.into()), position: None }));
     }
     let hit = |mbid: &str| crate::catalogue_search::TrackHit {
         mbid: mbid.into(),
@@ -207,6 +210,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         available: false,
         track_id: None,
         explicit: None,
+        position: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OTHER), hit(OWNED), hit(SECOND)],
@@ -276,6 +280,12 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     assert_eq!(h.store.playable_reads.borrow().last(), Some(&vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]));
     assert_eq!(get(&format!("{page}?playable=2")).status, 422);
     // An album page keeps only the rows the member can play.
+    {
+        let mut copies = h.store.browser_playable.borrow_mut();
+        let (_, owned) = copies.iter_mut().find(|(id, _)| id == OWNED).unwrap();
+        owned.release = Some("bbbbbbbb-0000-4000-8000-000000000002".into());
+        owned.position = Some((1, 2));
+    }
     let row = |mbid: &str, no: i16| crate::catalogue_detail::AlbumTrack {
         mbid: mbid.into(),
         title: format!("Song {no}"),
@@ -302,16 +312,17 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
                 art_url: String::new(),
             },
             release_mbid: None,
+            disambiguation: None,
         },
         requested: None,
         editions: vec![crate::catalogue_detail::Edition {
-            releases: vec!["bbbbbbbb-0000-4000-8000-000000000002".into()],
+            release: "bbbbbbbb-0000-4000-8000-000000000002".into(),
             title: "Album".into(),
             year: None,
             countries: Vec::new(),
+            disambiguation: None,
             tracks: vec![row(OTHER, 1), row(OWNED, 2)],
         }],
-        group: Vec::new(),
     })));
     let album = "/v1/release-groups/bbbbbbbb-0000-4000-8000-000000000003";
     let mbids = |response: Response| {
@@ -361,10 +372,11 @@ fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() 
     };
     // Two editions of one album: the member can play a song of the second only.
     let edition = |release: &str, song: &str| Edition {
-        releases: vec![release.into()],
+        release: release.into(),
         title: "Album".into(),
         year: None,
         countries: Vec::new(),
+        disambiguation: None,
         tracks: vec![AlbumTrack {
             mbid: song.into(),
             title: "Song".into(),
@@ -381,10 +393,9 @@ fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() 
         }],
     };
     let page = |group: &str, editions: Vec<Edition>| AlbumPage {
-        album: AlbumInfo { hit: album(group), release_mbid: None },
+        album: AlbumInfo { hit: album(group), release_mbid: None, disambiguation: None },
         requested: None,
         editions,
-        group: Vec::new(),
     };
     h.store.group_pages.replace(vec![
         page(&empty_group, vec![edition(&id(33), &other_song)]),
@@ -443,7 +454,7 @@ fn playable_search_and_typeahead_hide_artists_and_albums_with_nothing_to_play() 
     assert_eq!((typed(&body, "artist").len(), typed(&body, "album").len()), (2, 2));
     // One song of the second edition is playable: its artist and album stay, shown by that edition.
     let release = Some(second_release.clone());
-    h.store.browser_playable.borrow_mut().push((second_song.clone(), crate::catalogue::Audio { release, track_id: Some("track-2".into()) }));
+    h.store.browser_playable.borrow_mut().push((second_song.clone(), crate::catalogue::Audio { release, track_id: Some("track-2".into()), position: Some((1, 1)) }));
     let cover = Some(format!("/v1/releases/{second_release}/art"));
     let body = get("/v1/search?q=time&playable=1");
     assert_eq!(found(&body, "artists").into_iter().map(|a| a.0).collect::<Vec<_>>(), [plays.as_str()]);
@@ -472,7 +483,7 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     let artists = |n: u32| (0..n).map(|i| artist(100 + i)).collect::<Vec<_>>();
     let song = |artist: u32| id(1000 + artist);
     let play = |h: &Harness, mbid: String| {
-        let audio = crate::catalogue::Audio { release: None, track_id: Some("track".into()) };
+        let audio = crate::catalogue::Audio { release: None, track_id: Some("track".into()), position: None };
         h.store.browser_playable.borrow_mut().push((mbid, audio));
     };
     // Every artist holds one song of their own; the member can play the songs named.
@@ -532,14 +543,15 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     assert_eq!(names(&body, "artists"), [id(101)]);
     assert_eq!(reads(), 9, "a failed round went on to the next");
     h.store.artist_failures.borrow_mut().clear();
-    // Albums: an edition keeps its album only with a song it plays itself or from outside the
-    // album; a song only another edition plays does not, as on the album page.
+    // Albums: an edition keeps its album only with a song it plays itself, as on the album
+    // page. A copy published under another edition or another album does not count.
     let (first, second, elsewhere) = (id(31), id(32), id(39));
     let edition = |release: &str, song: &str| Edition {
-        releases: vec![release.into()],
+        release: release.into(),
         title: "Album".into(),
         year: None,
         countries: Vec::new(),
+        disambiguation: None,
         tracks: vec![AlbumTrack {
             mbid: song.into(),
             title: "Song".into(),
@@ -559,10 +571,10 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
         album: AlbumInfo {
             hit: crate::catalogue_search::AlbumHit { mbid: group.into(), title: "Album".into(), r#type: None, year: None, artist_mbid: None, artist: None, art_url: String::new() },
             release_mbid: None,
+            disambiguation: None,
         },
         requested: None,
         editions,
-        group: Vec::new(),
     };
     let (own, other_edition, outside) = (id(21), id(22), id(23));
     h.store.group_pages.replace(vec![
@@ -577,16 +589,16 @@ fn playable_search_and_typeahead_find_lower_ranked_matches_with_bounded_work() {
     });
     h.store.browser_playable.borrow_mut().clear();
     let copy = |h: &Harness, mbid: String, release: &str| {
-        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some("track".into()) };
+        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some("track".into()), position: Some((1, 1)) };
         h.store.browser_playable.borrow_mut().push((mbid, audio));
     };
     copy(&h, song(2), &second);
     copy(&h, song(3), &id(34));
     copy(&h, song(5), &elsewhere);
     let body = get("/v1/search?q=time&type=album&playable=1");
-    assert_eq!(names(&body, "albums"), [outside.clone(), own.clone()]);
+    assert_eq!(names(&body, "albums"), [own.as_str()]);
     let covers: Vec<_> = body["albums"].as_array().unwrap().iter().map(|a| a["art_url"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(covers, [format!("/v1/releases/{}/art", id(35)), format!("/v1/releases/{second}/art")]);
+    assert_eq!(covers, [format!("/v1/releases/{second}/art")]);
     // A failed edition read hides the albums it could not check; the search still answers.
     h.store.group_editions_fail.set(true);
     assert_eq!(names(&get("/v1/search?q=time&type=album&playable=1"), "albums"), Vec::<String>::new());
@@ -675,7 +687,7 @@ fn typeahead_answers_inside_its_budget_across_every_sequential_read() {
     ]);
     h.store.artist_recordings.borrow_mut().insert(id(1), vec![id(10)]);
     for mbid in [id(10), id(2)] {
-        let audio = crate::catalogue::Audio { release: None, track_id: Some("track".into()) };
+        let audio = crate::catalogue::Audio { release: None, track_id: Some("track".into()), position: None };
         h.store.browser_playable.borrow_mut().push((mbid, audio));
     }
     // Only a lookup that asks about the tracks is slow; the artist's check is quick.

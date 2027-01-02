@@ -1,5 +1,6 @@
-//! MusicBrainz gives a remaster the original's recording MBIDs, so an edition
-//! never plays a copy published under another edition of the same album.
+//! An edition is one release. MusicBrainz gives pressings, disc layouts, clean
+//! and explicit versions and remasters the same recording MBIDs, so a release
+//! plays only a copy published under it at that disc and track.
 
 use std::{
     cmp::Reverse,
@@ -13,7 +14,9 @@ use tokio_postgres::{
 };
 
 use crate::{
-    catalogue::{display_title, display_title_join, release_art_path, Audio, Playable},
+    catalogue::{
+        display_title_join, release_art_path, track_title, Audio, Playable, ReleasePosition,
+    },
     catalogue_credit::{Credit, Credited, Credits},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
@@ -25,39 +28,7 @@ const TOP_TRACKS: usize = 10;
 pub(crate) const ARTIST_SQL: &str =
     "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
-const ARTIST_ALBUMS_SQL: &str =
-    "WITH grp AS (SELECT g.mbid, g.name, g.\"type\", g.artist_mbid, h.year \
-       FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
-           rank() OVER (ORDER BY min(r.year) DESC NULLS LAST) AS rk FROM mb_release r \
-         WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
-           AND ($2::text[] IS NULL OR r.release_group_mbid IN (SELECT r2.release_group_mbid \
-             FROM mb_track t JOIN mb_release r2 ON r2.mbid = t.release_mbid \
-             WHERE t.recording_mbid = ANY($2::text[]::uuid[]))) \
-         GROUP BY r.release_group_mbid) x WHERE rk <= 200) h \
-       JOIN mb_release_group g ON g.mbid = h.gid WHERE g.\"type\" IS NOT NULL \
-       ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 200), \
-     rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.title, r.year, \
-         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS rec \
-       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-       WHERE r.release_group_mbid IN (SELECT mbid FROM grp) \
-       GROUP BY r.release_group_mbid, r.mbid, r.title, r.year), \
-     ed AS (SELECT gid, rec, min(mbid::text) AS release_mbid, min(year) AS year, \
-         (array_agg(title ORDER BY length(title) DESC, mbid ASC))[1] AS title, \
-         array_agg(mbid::text) AS releases, min(min(year)) OVER (PARTITION BY gid) AS first_year, \
-         row_number() OVER (PARTITION BY gid ORDER BY min(year) ASC NULLS LAST, min(mbid::text)) = 1 AS original \
-       FROM rel GROUP BY gid, rec, COALESCE(year::text, mbid::text)) \
-     SELECT grp.mbid::text AS mbid, ed.title, grp.\"type\" AS type, ed.year, \
-       grp.artist_mbid::text AS artist_mbid, a.name AS artist, ed.release_mbid, \
-       cardinality(ed.rec) AS track_count, COALESCE(ed.year > ed.first_year, false) AS reissue, ed.original, \
-       CASE WHEN $2::text[] IS NOT NULL THEN ed.releases END AS releases, \
-       CASE WHEN $2::text[] IS NOT NULL THEN ed.rec::text[] END AS recordings, \
-       CASE WHEN $2::text[] IS NOT NULL AND row_number() OVER (PARTITION BY ed.gid \
-           ORDER BY ed.year ASC NULLS LAST, ed.release_mbid ASC) = 1 \
-         THEN (SELECT array_agg(mbid::text) FROM rel WHERE rel.gid = ed.gid) END AS album \
-     FROM ed JOIN grp ON grp.mbid = ed.gid LEFT JOIN mb_artist a ON a.mbid = grp.artist_mbid \
-     WHERE $2::text[] IS NULL OR ed.rec && $2::text[]::uuid[] \
-     ORDER BY grp.year DESC NULLS LAST, grp.name ASC, grp.mbid ASC, \
-       ed.year ASC NULLS LAST, ed.release_mbid ASC LIMIT 500";
+const ARTIST_ALBUMS_SQL: &str = include_str!("artist_albums.sql");
 pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
          row_number() OVER (PARTITION BY COALESCE(release_group_mbid, mbid) \
            ORDER BY year ASC NULLS LAST, mbid ASC) AS n \
@@ -70,7 +41,96 @@ pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, relea
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
 const ARTIST_RECORDINGS_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
      FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-     WHERE r.artist_mbid = $1::text::uuid LIMIT 50000";
+     WHERE r.artist_mbid = $1::text::uuid LIMIT $2";
+const ARTIST_RELEASES_SQL: &str = "SELECT mbid::text AS mbid FROM mb_release \
+     WHERE artist_mbid = $1::text::uuid LIMIT $2";
+const ARTIST_SHARED_RECORDINGS_SQL: &str = "SELECT DISTINCT t.recording_mbid::text AS mbid \
+     FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+     WHERE r.artist_mbid = $1::text::uuid AND EXISTS ( \
+       SELECT FROM mb_track o JOIN mb_release s ON s.mbid = o.release_mbid \
+       WHERE o.recording_mbid = t.recording_mbid AND s.artist_mbid IS DISTINCT FROM r.artist_mbid) \
+     LIMIT $2";
+
+// More than $4 rows are too many to sort for one page, and then this finds none.
+const ARTIST_SONG_PAGE_SQL: &str = "WITH songs AS MATERIALIZED (SELECT t.recording_mbid \
+       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+       WHERE r.artist_mbid = $1::text::uuid LIMIT $4 + 1) \
+     SELECT recording_mbid::text AS mbid FROM songs WHERE (SELECT count(*) FROM songs) <= $4 \
+     GROUP BY recording_mbid ORDER BY recording_mbid LIMIT $2 OFFSET $3";
+
+// Blocks go by release, so each reads only its own share of the rows and sorts none.
+const ARTIST_SONG_BLOCK_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
+     FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+     WHERE r.artist_mbid = $1::text::uuid AND uuid_hash(r.mbid) & ($4::int8 - 1) = $3::int8 LIMIT $2";
+
+/// A list of what an artist has out, for finding what a member holds of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtistList {
+    /// The songs on their releases.
+    Songs,
+    /// One of the `SONG_PAGES` pages of all their songs, for an artist with more than
+    /// `Songs` holds.
+    SongPage(usize),
+    /// The songs on one of `SONG_BLOCKS` shares of their releases, for an artist with
+    /// too many songs for `SongPage`.
+    SongBlock(usize),
+    Releases,
+    /// Their songs that are also on another artist's release. A copy of any other
+    /// song can only be on one of their own releases, or on one the mirror doesn't know.
+    SharedSongs,
+}
+
+impl ArtistList {
+    pub(crate) fn slug(self) -> &'static str {
+        match self {
+            Self::Songs => "artist-recordings",
+            Self::SongPage(page) => SONG_PAGE_SLUGS[page],
+            Self::SongBlock(block) => SONG_BLOCK_SLUGS[block],
+            Self::Releases => "artist-releases",
+            Self::SharedSongs => "artist-shared-recordings",
+        }
+    }
+
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Songs => ARTIST_RECORDINGS_SQL,
+            Self::SongPage(_) => ARTIST_SONG_PAGE_SQL,
+            Self::SongBlock(_) => ARTIST_SONG_BLOCK_SQL,
+            Self::Releases => ARTIST_RELEASES_SQL,
+            Self::SharedSongs => ARTIST_SHARED_RECORDINGS_SQL,
+        }
+    }
+}
+
+/// A list this long is cut short: the artist has more.
+pub(crate) const ARTIST_RECORDINGS_MAX: usize = 50_000;
+const SONG_PAGE_SLUGS: [&str; SONG_PAGES] = [
+    "artist-songs-1",
+    "artist-songs-2",
+    "artist-songs-3",
+    "artist-songs-4",
+];
+pub(crate) const SONG_PAGES: usize = 4;
+const SONG_BLOCK_SLUGS: [&str; SONG_BLOCKS] = [
+    "artist-song-block-1",
+    "artist-song-block-2",
+    "artist-song-block-3",
+    "artist-song-block-4",
+    "artist-song-block-5",
+    "artist-song-block-6",
+    "artist-song-block-7",
+    "artist-song-block-8",
+    "artist-song-block-9",
+    "artist-song-block-10",
+    "artist-song-block-11",
+    "artist-song-block-12",
+    "artist-song-block-13",
+    "artist-song-block-14",
+    "artist-song-block-15",
+    "artist-song-block-16",
+];
+/// A power of two, for the mask that picks a block.
+pub(crate) const SONG_BLOCKS: usize = 16;
 const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
@@ -85,17 +145,21 @@ const PLAYLIST_ARTISTS_SQL: &str = "SELECT r.artist_mbid::text AS mbid FROM mb_t
      WHERE t.recording_mbid = ANY($1::text[]::uuid[]) AND r.artist_mbid IS NOT NULL \
        AND r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' \
      GROUP BY r.artist_mbid ORDER BY count(DISTINCT t.recording_mbid) DESC, r.artist_mbid LIMIT 5";
+// A song is titled as its first position on the release prints it.
 const TITLES_SQL: &str = concat!(
     "SELECT split_part(w.k, ' ', 1) AS mbid, ",
-    display_title!(),
+    track_title!(),
     " AS title, rec.duration_ms, \
      rel.title AS release_title FROM unnest($1::text[]) AS w(k) \
      JOIN mb_recording rec ON rec.mbid = split_part(w.k, ' ', 1)::uuid \
-     JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid",
+     LEFT JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid \
+     LEFT JOIN LATERAL (SELECT * FROM mb_track WHERE release_mbid = rel.mbid \
+       AND recording_mbid = rec.mbid ORDER BY medium_no, track_no LIMIT 1) t ON true",
     display_title_join!()
 );
 
-pub type Titles = HashMap<String, (String, Option<i32>, String)>;
+/// A song's title, length and the title of its release, if the mirror knows the release.
+pub type Titles = HashMap<String, (String, Option<i32>, Option<String>)>;
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
@@ -103,42 +167,41 @@ const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\
      WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
        $1::text::uuid)";
 const GROUP_EDITIONS_SQL: &str = concat!(
-    "WITH rel AS (SELECT r.mbid, r.title, r.year, i.country, \
-         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings \
+    "WITH rel AS (SELECT r.mbid, r.title, r.year, i.country, count(*) AS n, \
+         to_jsonb(r) ->> 'disambiguation' AS disambiguation \
        FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
        LEFT JOIN mb_release_info i ON i.release_mbid = r.mbid \
-       WHERE r.release_group_mbid = $1::text::uuid GROUP BY r.mbid, r.title, r.year, i.country), \
-     ed AS (SELECT array_agg(mbid::text ORDER BY mbid ASC) AS releases, min(year) AS year, \
-         (array_agg(title ORDER BY length(title) DESC, mbid ASC))[1] AS title, \
-         array_remove(array_agg(DISTINCT country::text), NULL) AS countries, \
-         cardinality(recordings) AS n, row_number() OVER (ORDER BY bool_or(mbid = $2::text::uuid) DESC, \
-           min(year) ASC NULLS LAST, cardinality(recordings), min(mbid::text)) AS k \
-       FROM rel GROUP BY recordings, COALESCE(year::text, mbid::text)), \
+       WHERE r.release_group_mbid = $1::text::uuid GROUP BY r.mbid, i.country), \
+     ed AS (SELECT rel.*, row_number() OVER (ORDER BY mbid = $2::text::uuid DESC, \
+         year ASC NULLS LAST, n, mbid::text) AS k FROM rel), \
      kept AS (SELECT * FROM (SELECT ed.*, sum(n) OVER (ORDER BY k) AS upto FROM ed) e \
        WHERE k = 1 OR (k <= 200 AND upto <= 6000)) \
-     SELECT kept.releases, kept.year, kept.title AS edition, kept.countries, \
-       CASE WHEN row_number() OVER () = 1 THEN (SELECT array_agg(mbid::text) FROM rel) END AS album, \
-       t.recording_mbid::text AS mbid, ",
-    display_title!(),
+     SELECT kept.mbid::text AS release, kept.year, kept.title AS edition, kept.disambiguation, \
+       array_remove(ARRAY[kept.country::text], NULL) AS countries, t.recording_mbid::text AS mbid, ",
+    track_title!(),
     " AS title, rec.duration_ms, t.medium_no, t.track_no \
-     FROM kept JOIN mb_track t ON t.release_mbid = kept.releases[1]::uuid \
+     FROM kept JOIN mb_track t ON t.release_mbid = kept.mbid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
     display_title_join!(),
-    " ORDER BY kept.year ASC NULLS LAST, kept.releases[1], t.medium_no, t.track_no"
+    " ORDER BY kept.year ASC NULLS LAST, kept.mbid::text, t.medium_no, t.track_no"
 );
+// A group asks for its editions in display order. A release asks for its own edition only.
 const GROUPS_EDITIONS_SQL: &str = "WITH rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.year, \
-         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings \
+         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings, \
+         array_agg(t.medium_no ORDER BY t.medium_no, t.track_no) AS media, \
+         array_agg(t.track_no ORDER BY t.medium_no, t.track_no) AS numbers \
        FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-       WHERE r.release_group_mbid = ANY($1::text[]::uuid[]) GROUP BY r.release_group_mbid, r.mbid, r.year), \
-     ed AS (SELECT gid, array_agg(mbid::text ORDER BY mbid ASC) AS releases, min(year) AS year, \
-         recordings, cardinality(recordings) AS n, row_number() OVER (PARTITION BY gid \
-           ORDER BY min(year) ASC NULLS LAST, cardinality(recordings), min(mbid::text)) AS k \
-       FROM rel GROUP BY gid, recordings, COALESCE(year::text, mbid::text)), \
+       WHERE r.release_group_mbid = ANY(ARRAY(SELECT unnest($1::text[]::uuid[]) UNION ALL \
+         SELECT release_group_mbid FROM mb_release WHERE mbid = ANY($1::text[]::uuid[]))) \
+       GROUP BY r.release_group_mbid, r.mbid, r.year), \
+     ed AS (SELECT rel.*, cardinality(recordings) AS n, row_number() OVER (PARTITION BY gid \
+           ORDER BY year ASC NULLS LAST, cardinality(recordings), mbid::text) AS k FROM rel), \
      kept AS (SELECT * FROM (SELECT ed.*, sum(n) OVER (PARTITION BY gid ORDER BY k) AS upto FROM ed) e \
-       WHERE k = 1 OR (k <= 200 AND upto <= 6000)) \
-     SELECT kept.gid::text AS gid, kept.releases, kept.year, kept.recordings::text[] AS recordings, \
-       CASE WHEN kept.k = 1 THEN (SELECT array_agg(mbid::text) FROM rel WHERE rel.gid = kept.gid) END AS album \
-     FROM kept ORDER BY kept.gid, kept.year ASC NULLS LAST, kept.releases[1]";
+       WHERE (gid = ANY($1::text[]::uuid[]) AND (k = 1 OR (k <= 200 AND upto <= 6000))) \
+          OR mbid = ANY($1::text[]::uuid[])) \
+     SELECT kept.gid::text AS gid, kept.mbid::text AS release, kept.year, \
+       kept.recordings::text[] AS recordings, kept.media, kept.numbers \
+     FROM kept ORDER BY kept.gid, kept.year ASC NULLS LAST, kept.mbid::text";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistAlbum {
@@ -150,6 +213,8 @@ pub struct ArtistAlbum {
     pub reissue: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub original: bool,
+    #[serde(skip)]
+    pub issued: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,9 +227,17 @@ pub struct ArtistPage {
 }
 
 #[derive(Serialize, Deserialize)]
+struct StoredAlbum {
+    #[serde(flatten)]
+    album: ArtistAlbum,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issued: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct StoredArtist {
     artist: ArtistHit,
-    albums: Vec<ArtistAlbum>,
+    albums: Vec<StoredAlbum>,
     tracks: Vec<(String, String, Option<i16>)>,
     pool: Option<Vec<String>>,
 }
@@ -174,7 +247,14 @@ impl From<ArtistPage> for StoredArtist {
         let same = page.pool.iter().eq(page.candidates.iter().map(|t| &t.mbid));
         Self {
             artist: page.artist,
-            albums: page.albums,
+            albums: page
+                .albums
+                .into_iter()
+                .map(|mut album| {
+                    let issued = album.issued.take();
+                    StoredAlbum { album, issued }
+                })
+                .collect(),
             tracks: (page.candidates.into_iter())
                 .filter_map(|t| Some((t.mbid, t.release_mbid?, t.year)))
                 .collect(),
@@ -193,7 +273,14 @@ impl From<StoredArtist> for ArtistPage {
             .unwrap_or_else(|| candidates.iter().map(|t| t.mbid.clone()).collect());
         Self {
             artist: stored.artist,
-            albums: stored.albums,
+            albums: stored
+                .albums
+                .into_iter()
+                .map(|StoredAlbum { mut album, issued }| {
+                    album.issued = issued;
+                    album
+                })
+                .collect(),
             candidates,
             pool,
         }
@@ -221,13 +308,49 @@ fn candidate(
         available: false,
         track_id: None,
         explicit: None,
+        position: None,
+    }
+}
+
+impl ArtistAlbum {
+    fn same_card(&self, other: &Self) -> bool {
+        self.hit.mbid == other.hit.mbid
+            && self.original == other.original
+            && (self.original || self.hit.title.to_lowercase() == other.hit.title.to_lowercase())
     }
 }
 
 impl ArtistPage {
+    /// The shared page can't know what a caller plays, so it can screen out a
+    /// playable release or show a pressing that doesn't play.
+    pub fn keep_playable(&mut self, playable: Vec<ArtistAlbum>) {
+        for card in playable {
+            match self.albums.iter_mut().find(|shown| shown.same_card(&card)) {
+                Some(shown) => *shown = card,
+                None => self.albums.push(card),
+            }
+        }
+        self.albums.sort_by(|a, b| {
+            b.hit
+                .year
+                .cmp(&a.hit.year)
+                .then_with(|| b.issued.cmp(&a.issued))
+                .then_with(|| a.hit.title.cmp(&b.hit.title))
+                .then_with(|| a.release_mbid.cmp(&b.release_mbid))
+        });
+    }
+
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
-        tracks.iter_mut().for_each(|t| t.set_playable(available));
+        for track in &mut tracks {
+            track.set_playable(available);
+            let playing = available.audio(&track.mbid, track.release_mbid.as_deref());
+            if let Some(release) = playing.and_then(|a| a.release.clone()) {
+                track.position = playing.and_then(|a| a.position);
+                track.art_url = release_art_path(&release);
+                track.release_mbid = Some(release);
+            }
+        }
         let mut tracks = playable_first(tracks);
         tracks.truncate(TOP_TRACKS);
         tracks
@@ -239,6 +362,9 @@ pub struct AlbumInfo {
     #[serde(flatten)]
     pub hit: AlbumHit,
     pub release_mbid: Option<String>,
+    /// The shown edition's disambiguation belongs to this release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disambiguation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,10 +388,13 @@ pub struct AlbumTrack {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edition {
-    pub releases: Vec<String>,
+    pub release: String,
     pub title: String,
     pub year: Option<i16>,
     pub countries: Vec<String>,
+    /// What MusicBrainz calls this release to tell it from the album's others, such as "clean".
+    #[serde(default)]
+    pub disambiguation: Option<String>,
     pub tracks: Vec<AlbumTrack>,
 }
 
@@ -273,6 +402,7 @@ pub struct Edition {
 pub struct Version {
     pub release_mbid: String,
     pub title: String,
+    pub disambiguation: Option<String>,
     pub year: Option<i16>,
     pub countries: Vec<String>,
     pub track_count: usize,
@@ -284,50 +414,37 @@ pub struct AlbumPage {
     pub album: AlbumInfo,
     pub requested: Option<String>,
     pub editions: Vec<Edition>,
-    pub group: Vec<String>,
-}
-
-/// The copy an edition of `releases` plays for `recording`: its own, else one from
-/// outside the `album`.
-fn edition_audio<'a>(
-    releases: &[String],
-    album: &HashSet<String>,
-    available: &'a Playable,
-    recording: &str,
-) -> Option<&'a Audio> {
-    let copies = available.copies(recording);
-    let own = |a: &&Audio| a.release.as_ref().is_some_and(|r| releases.contains(r));
-    let outside = |a: &&Audio| a.release.as_ref().is_none_or(|r| !album.contains(r));
-    copies
-        .iter()
-        .find(own)
-        .or_else(|| copies.iter().find(outside))
 }
 
 impl Edition {
-    pub fn audio<'a>(
-        &self,
-        available: &'a Playable,
-        album: &HashSet<String>,
-        recording: &str,
-    ) -> Option<&'a Audio> {
-        edition_audio(&self.releases, album, available, recording)
+    /// The copy this release plays for `track`.
+    pub fn audio<'a>(&self, available: &'a Playable, track: &AlbumTrack) -> Option<&'a Audio> {
+        ReleasePosition {
+            release: &self.release,
+            recording: &track.mbid,
+            medium_no: track.medium_no,
+            track_no: track.track_no,
+        }
+        .audio(available)
     }
 }
 
 impl AlbumPage {
-    pub fn playable_tracks(self, available: &Playable) -> HashSet<String> {
-        let (_, tracks, _) = self.resolve(available);
-        tracks
-            .into_iter()
-            .filter(|t| t.available)
-            .map(|t| t.mbid)
-            .collect()
+    /// The positions of `release` that its own page can't play, or `None` without such an edition.
+    pub(crate) fn unplayable(
+        &self,
+        release: &str,
+        available: &Playable,
+    ) -> Option<Vec<&AlbumTrack>> {
+        let edition =
+            (self.editions.iter()).find(|e| !e.tracks.is_empty() && e.release == release)?;
+        let silent = |t: &&AlbumTrack| edition.audio(available, t).is_none();
+        Some(edition.tracks.iter().filter(silent).collect())
     }
 
-    fn releases(&self) -> HashSet<String> {
-        let editions = self.editions.iter().flat_map(|e| e.releases.iter());
-        editions.chain(&self.group).cloned().collect()
+    /// Whether some edition here plays one of its songs.
+    pub(crate) fn plays(&self, available: &Playable) -> bool {
+        (self.editions.iter()).any(|e| (e.tracks.iter()).any(|t| e.audio(available, t).is_some()))
     }
 
     fn track_mbids(&self) -> impl Iterator<Item = &str> {
@@ -352,12 +469,11 @@ impl AlbumPage {
     }
 
     fn resolve(mut self, available: &Playable) -> (AlbumInfo, Vec<AlbumTrack>, Vec<Version>) {
-        let album = self.releases();
         let mut editions = std::mem::take(&mut self.editions);
         for edition in &mut editions {
             let marked: Vec<_> = (edition.tracks.iter())
                 .map(|t| {
-                    let audio = edition.audio(available, &album, &t.mbid);
+                    let audio = edition.audio(available, t);
                     let elsewhere = audio.is_none() && available.contains(&t.mbid);
                     (
                         audio.is_some(),
@@ -374,7 +490,7 @@ impl AlbumPage {
         let opened = self
             .requested
             .as_ref()
-            .and_then(|r| editions.iter().position(|e| e.releases.contains(r)));
+            .and_then(|r| editions.iter().position(|e| &e.release == r));
         let shown = opened.or_else(|| {
             (0..editions.len()).min_by_key(|&i| {
                 let playable = count(&editions[i]);
@@ -382,14 +498,11 @@ impl AlbumPage {
                 (Reverse(playable), (playable > 0).then_some(missing), i)
             })
         });
-        let link = |i: usize, e: &Edition| match (opened == Some(i), &self.requested) {
-            (true, Some(r)) => r.clone(),
-            _ => e.releases.first().cloned().unwrap_or_default(),
-        };
-        let versions = (editions.iter().enumerate())
-            .map(|(i, e)| Version {
-                release_mbid: link(i, e),
+        let versions = (editions.iter())
+            .map(|e| Version {
+                release_mbid: e.release.clone(),
                 title: e.title.clone(),
+                disambiguation: e.disambiguation.clone(),
                 year: e.year,
                 countries: e.countries.clone(),
                 track_count: e.tracks.len(),
@@ -399,8 +512,8 @@ impl AlbumPage {
         let Some(i) = shown else {
             return (self.album, Vec::new(), versions);
         };
-        let link = link(i, &editions[i]);
         let mut edition = editions.swap_remove(i);
+        let link = edition.release.clone();
         edition
             .tracks
             .iter_mut()
@@ -412,6 +525,7 @@ impl AlbumPage {
             info.hit.art_url = path;
         }
         info.release_mbid = Some(link);
+        info.disambiguation = edition.disambiguation;
         (info.hit.title, info.hit.year) = (edition.title, edition.year.or(info.hit.year));
         (info, edition.tracks, versions)
     }
@@ -497,12 +611,27 @@ impl Page {
 
     pub fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = match self {
-            Self::Artist(page) => page.candidates.iter().map(|t| t.mbid.as_str()).collect(),
+            Self::Artist(page) => {
+                let candidates = page.candidates.iter().map(|t| &t.mbid);
+                candidates.chain(&page.pool).map(String::as_str).collect()
+            }
             Self::Album(page) => page.track_mbids().collect(),
         };
         mbids.sort_unstable();
         mbids.dedup();
         mbids
+    }
+
+    /// The releases whose own copies the page's songs should play.
+    pub fn releases(&self) -> Vec<&str> {
+        match self {
+            Self::Artist(page) => (page.candidates.iter())
+                .filter_map(|t| t.release_mbid.as_deref())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect(),
+            Self::Album(page) => page.editions.iter().map(|e| e.release.as_str()).collect(),
+        }
     }
 
     pub fn untitled(&self, available: &Playable) -> Vec<String> {
@@ -534,7 +663,12 @@ impl Page {
                     if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
                         track.title.clone_from(title);
                         track.duration_ms = *duration_ms;
-                        track.release = Some(release.clone());
+                        track.release.clone_from(release);
+                        if release.is_none() {
+                            // A copy can be on a release the mirror doesn't know, which has no page or cover.
+                            (track.release_mbid, track.art_url, track.position) =
+                                (None, None, None);
+                        }
                     }
                 }
                 tracks.retain(|t| !t.title.is_empty());
@@ -584,9 +718,9 @@ pub(crate) fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
 }
 
 pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Titles, Error> {
-    let rows = db
-        .query_typed(TITLES_SQL, &[(&wanted, Type::TEXT_ARRAY)])
-        .await?;
+    static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let sql = (crate::catalogue::track_titles(db).await).shown(&RECORDED, TITLES_SQL);
+    let rows = db.query_typed(sql, &[(&wanted, Type::TEXT_ARRAY)]).await?;
     rows.iter()
         .map(|row| {
             Ok((
@@ -620,13 +754,45 @@ pub(crate) async fn read(
 ) -> Result<Option<Page>, Error> {
     Ok(match kind {
         Kind::Artist => artist_page(db, &mbid, only).await?.map(Page::Artist),
-        Kind::ReleaseGroup => album_page(db, &mbid).await?.map(Page::Album),
+        Kind::ReleaseGroup => match album_mbid(db, mbid).await? {
+            Some(shown) => album_page(db, &shown.as_str()).await?.map(Page::Album),
+            None => None,
+        },
     })
 }
 
-pub(crate) async fn artist_recordings(db: &impl PgQuery, mbid: &str) -> Result<Vec<String>, Error> {
+/// An album link names an edition (a release) or its release group, either possibly merged
+/// away since it was saved. An edition resolves only as a release, never to another edition of
+/// its group, so the page opens on the edition the link named.
+async fn album_mbid(db: &impl PgQuery, mbid: &str) -> Result<Option<String>, Error> {
+    use crate::catalogue::{current, Entity};
+    match current(db, Entity::Release, mbid).await? {
+        Some(release) => Ok(Some(release)),
+        None => current(db, Entity::ReleaseGroup, mbid).await,
+    }
+}
+
+pub(crate) async fn artist_list(
+    db: &impl PgQuery,
+    list: ArtistList,
+    mbid: &str,
+) -> Result<Vec<String>, Error> {
+    let most = ARTIST_RECORDINGS_MAX as i64;
+    let (skip, limit) = match list {
+        ArtistList::SongPage(page) => (page as i64 * most, SONG_PAGES as i64 * most),
+        ArtistList::SongBlock(block) => (block as i64, SONG_BLOCKS as i64),
+        _ => (0, 0),
+    };
     let rows = db
-        .query_typed(ARTIST_RECORDINGS_SQL, &[param(&mbid)])
+        .query_typed(
+            list.sql(),
+            &[
+                param(&mbid),
+                (&most, Type::INT8),
+                (&skip, Type::INT8),
+                (&limit, Type::INT8),
+            ],
+        )
         .await?;
     rows.iter().map(|row| row.try_get("mbid")).collect()
 }
@@ -641,11 +807,29 @@ async fn artist_page(
         return Ok(None);
     };
     let artist = artist(row)?;
-    let scope: Option<Vec<&str>> = only.map(|p| p.recordings().map(String::as_str).collect());
+    let copies: Option<Vec<(&str, &Audio)>> = only.map(|playable| {
+        let recordings = playable.recordings();
+        let copies =
+            recordings.flat_map(|id| playable.copies(id).iter().map(move |a| (id.as_str(), a)));
+        copies.collect()
+    });
+    let scope: Option<Vec<&str>> = (copies.as_ref()).map(|c| c.iter().map(|(id, _)| *id).collect());
+    let sources: Option<Vec<Option<&str>>> =
+        (copies.as_ref()).map(|c| c.iter().map(|(_, a)| a.release.as_deref()).collect());
+    let place = |of: fn((i16, i16)) -> i16| -> Option<Vec<Option<i16>>> {
+        (copies.as_ref()).map(|c| c.iter().map(|(_, a)| a.position.map(of)).collect())
+    };
+    let (media, numbers) = (place(|at| at.0), place(|at| at.1));
     let albums = db
         .query_typed(
             ARTIST_ALBUMS_SQL,
-            &[param(mbid), (&scope, Type::TEXT_ARRAY)],
+            &[
+                param(mbid),
+                (&scope, Type::TEXT_ARRAY),
+                (&sources, Type::TEXT_ARRAY),
+                (&media, Type::INT2_ARRAY),
+                (&numbers, Type::INT2_ARRAY),
+            ],
         )
         .await?;
     let tracks = match scope {
@@ -686,35 +870,25 @@ async fn artist_page(
             pool
         }
     };
-    let mut cards = Vec::with_capacity(albums.len());
-    // Sent on each album's first edition.
-    let mut group = HashSet::new();
-    for row in &albums {
-        if let Some(only) = only {
-            if let Some(releases) = row.try_get::<_, Option<Vec<String>>>("album")? {
-                group = releases.into_iter().collect();
-            }
-            let releases: Vec<String> = row.try_get("releases")?;
-            let recordings: Vec<String> = row.try_get("recordings")?;
-            let plays = |r: &String| edition_audio(&releases, &group, only, r).is_some();
-            if !recordings.iter().any(plays) {
-                continue;
-            }
-        }
-        let mut hit = album(row)?;
-        let release_mbid: String = row.try_get("release_mbid")?;
-        hit.art_url = release_art_path(&release_mbid).unwrap_or(hit.art_url);
-        cards.push(ArtistAlbum {
-            hit,
-            track_count: row.try_get("track_count")?,
-            reissue: row.try_get("reissue")?,
-            original: row.try_get("original")?,
-            release_mbid,
-        });
-    }
+    let albums = albums
+        .iter()
+        .map(|row| {
+            let mut hit = album(row)?;
+            let release_mbid: String = row.try_get("release_mbid")?;
+            hit.art_url = release_art_path(&release_mbid).unwrap_or(hit.art_url);
+            Ok(ArtistAlbum {
+                hit,
+                track_count: row.try_get("track_count")?,
+                reissue: row.try_get("reissue")?,
+                original: row.try_get("original")?,
+                issued: row.try_get("issued")?,
+                release_mbid,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
     Ok(Some(ArtistPage {
         artist,
-        albums: cards,
+        albums,
         candidates,
         pool,
     }))
@@ -743,30 +917,29 @@ pub(crate) async fn group_editions(
                         art_url: String::new(),
                     },
                     release_mbid: None,
+                    disambiguation: None,
                 },
                 requested: None,
                 editions: Vec::new(),
-                group: Vec::new(),
             });
         }
         let Some(page) = pages.last_mut() else {
             continue;
         };
-        if let Some(album) = row.try_get::<_, Option<Vec<String>>>("album")? {
-            page.group = album;
-        }
-        let releases: Vec<String> = row.try_get("releases")?;
-        let lead = releases.first().cloned().unwrap_or_default();
-        let tracks = (row.try_get::<_, Vec<String>>("recordings")?.into_iter())
-            .map(|mbid| AlbumTrack {
+        let release: String = row.try_get("release")?;
+        let media: Vec<i16> = row.try_get("media")?;
+        let numbers: Vec<i16> = row.try_get("numbers")?;
+        let recordings: Vec<String> = row.try_get("recordings")?;
+        let tracks = (recordings.into_iter().zip(media.into_iter().zip(numbers)))
+            .map(|(mbid, (medium_no, track_no))| AlbumTrack {
                 mbid,
                 title: String::new(),
-                medium_no: 0,
-                track_no: 0,
+                medium_no,
+                track_no,
                 duration_ms: None,
                 artist: None,
                 artist_mbid: None,
-                release_mbid: lead.clone(),
+                release_mbid: release.clone(),
                 available: false,
                 track_id: None,
                 other_version: false,
@@ -774,10 +947,11 @@ pub(crate) async fn group_editions(
             })
             .collect();
         page.editions.push(Edition {
-            releases,
+            release,
             title: String::new(),
             year: row.try_get("year")?,
             countries: Vec::new(),
+            disambiguation: None,
             tracks,
         });
     }
@@ -792,29 +966,21 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
     let hit = album(group)?;
     let artist_mbid: Option<String> = group.try_get("artist_mbid")?;
     let artist: Option<String> = group.try_get("artist")?;
+    static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let sql = (crate::catalogue::track_titles(db).await).shown(&RECORDED, GROUP_EDITIONS_SQL);
     let rows = db
-        .query_typed(
-            GROUP_EDITIONS_SQL,
-            &[param(&hit.mbid.as_str()), param(mbid)],
-        )
+        .query_typed(sql, &[param(&hit.mbid.as_str()), param(mbid)])
         .await?;
-    let (mut editions, mut group): (Vec<Edition>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut editions: Vec<Edition> = Vec::new();
     for row in &rows {
-        group.extend(
-            row.try_get::<_, Option<Vec<String>>>("album")?
-                .unwrap_or_default(),
-        );
-        let releases: Vec<String> = row.try_get("releases")?;
-        let lead = releases.first().cloned().unwrap_or_default();
-        if editions
-            .last()
-            .is_none_or(|e| e.releases.first() != Some(&lead))
-        {
+        let release: String = row.try_get("release")?;
+        if editions.last().is_none_or(|e| e.release != release) {
             editions.push(Edition {
-                releases,
+                release: release.clone(),
                 title: row.try_get("edition")?,
                 year: row.try_get("year")?,
                 countries: row.try_get("countries")?,
+                disambiguation: row.try_get("disambiguation")?,
                 tracks: Vec::new(),
             });
         }
@@ -829,7 +995,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
             duration_ms: row.try_get("duration_ms")?,
             artist: artist.clone(),
             artist_mbid: artist_mbid.clone(),
-            release_mbid: lead,
+            release_mbid: release,
             available: false,
             track_id: None,
             other_version: false,
@@ -841,10 +1007,10 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
         album: AlbumInfo {
             hit,
             release_mbid: None,
+            disambiguation: None,
         },
         requested,
         editions,
-        group,
     }))
 }
 
@@ -875,6 +1041,7 @@ mod tests {
             track_count: 14,
             reissue,
             original: !reissue,
+            issued: Some("2008-05-01".into()),
         };
         let page = Page::Artist(ArtistPage {
             albums: vec![album(false), album(true)],
@@ -900,13 +1067,15 @@ mod tests {
                     art_url: "/art".into(),
                 },
                 release_mbid: None,
+                disambiguation: None,
             },
             requested: Some("e1".into()),
             editions: vec![Edition {
-                releases: vec!["e1".into()],
+                release: "e1".into(),
                 title: "Album".into(),
                 year: Some(2001),
                 countries: vec!["XW".into()],
+                disambiguation: None,
                 tracks: vec![AlbumTrack {
                     mbid: "r1".into(),
                     title: "Song".into(),
@@ -922,7 +1091,6 @@ mod tests {
                     explicit: None,
                 }],
             }],
-            group: vec!["e1".into(), "e2".into()],
         });
         for page in [page, playable_pool, album] {
             let json = serde_json::to_string(&page).unwrap();
@@ -944,13 +1112,15 @@ mod tests {
                     art_url: "/art".into(),
                 },
                 release_mbid: None,
+                disambiguation: None,
             },
             requested: None,
             editions: vec![Edition {
-                releases: vec!["e1".into()],
+                release: "e1".into(),
                 title: "Album".into(),
                 year: None,
                 countries: Vec::new(),
+                disambiguation: None,
                 tracks: ["r1", "r2"]
                     .map(|mbid| AlbumTrack {
                         mbid: mbid.into(),
@@ -968,7 +1138,6 @@ mod tests {
                     })
                     .into(),
             }],
-            group: vec!["e1".into()],
         });
         let credits: Credits = [
             ("r1".to_owned(), "A", " feat. "),
@@ -1015,18 +1184,19 @@ mod tests {
                         art_url: format!("/v1/release-groups/{GROUP}/art"),
                     },
                     release_mbid: None,
+                    disambiguation: None,
                 },
                 requested: requested.map(String::from),
                 editions: [OTHER, OPENED]
                     .map(|release| Edition {
-                        releases: vec![release.into()],
+                        release: release.into(),
                         title: "Album".into(),
                         year: None,
                         countries: Vec::new(),
+                        disambiguation: None,
                         tracks: Vec::new(),
                     })
                     .into(),
-                group: vec![OTHER.into(), OPENED.into()],
             })
         };
         let cover = |requested| {
@@ -1061,14 +1231,16 @@ mod tests {
                         art_url: String::new(),
                     },
                     release_mbid: None,
+                    disambiguation: None,
                 },
                 requested: requested.map(String::from),
                 editions: [(FIRST, "a"), (DELUXE, "b"), (LIVE, "c")]
                     .map(|(release, recording)| Edition {
-                        releases: vec![release.into()],
+                        release: release.into(),
                         title: String::new(),
                         year: None,
                         countries: Vec::new(),
+                        disambiguation: None,
                         tracks: [recording, "z"]
                             .map(|mbid| AlbumTrack {
                                 mbid: mbid.into(),
@@ -1087,7 +1259,6 @@ mod tests {
                             .into(),
                     })
                     .into(),
-                group: vec![FIRST.into(), DELUXE.into(), LIVE.into()],
             })
         };
         // Only the first edition has anything to play, and only one of its two songs.
@@ -1096,6 +1267,7 @@ mod tests {
             Audio {
                 release: Some(FIRST.into()),
                 track_id: None,
+                position: Some((1, 1)),
             },
         )]
         .into_iter()
@@ -1152,6 +1324,7 @@ mod tests {
                     art_url: format!("/v1/release-groups/{GROUP}/art"),
                 },
                 release_mbid: None,
+                disambiguation: None,
             },
             requested: None,
             editions: [
@@ -1159,10 +1332,11 @@ mod tests {
                 (DELUXE, &["a", "b", "c", "d"][..]),
             ]
             .map(|(release, recordings)| Edition {
-                releases: vec![release.into()],
+                release: release.into(),
                 title: String::new(),
                 year: None,
                 countries: Vec::new(),
+                disambiguation: None,
                 tracks: recordings
                     .iter()
                     .map(|mbid| AlbumTrack {
@@ -1182,7 +1356,6 @@ mod tests {
                     .collect(),
             })
             .into(),
-            group: vec![FIRST.into(), DELUXE.into()],
         };
         let playable = |on: &[(&str, &str)]| -> Playable {
             on.iter()
@@ -1190,6 +1363,7 @@ mod tests {
                     let audio = Audio {
                         release: Some((*release).into()),
                         track_id: None,
+                        position: Some((1, 1)),
                     };
                     ((*recording).into(), audio)
                 })
@@ -1225,4 +1399,75 @@ mod tests {
         };
         assert_eq!(bare.shown_release(&Playable::default()), None);
     }
+
+    #[test]
+    fn keep_playable_orders_same_year_cards_by_issued_date_without_exposing_it() {
+        let card =
+            |group: &str, release: &str, title: &str, year: Option<i16>, issued: Option<&str>| {
+                ArtistAlbum {
+                    hit: AlbumHit {
+                        mbid: group.into(),
+                        title: title.into(),
+                        r#type: Some("Album".into()),
+                        year,
+                        artist_mbid: None,
+                        artist: None,
+                        art_url: format!("/v1/releases/{release}/art"),
+                    },
+                    release_mbid: release.into(),
+                    track_count: 1,
+                    reissue: false,
+                    original: true,
+                    issued: issued.map(String::from),
+                }
+            };
+        let page = ArtistPage {
+            artist: ArtistHit {
+                mbid: "a".into(),
+                name: "Artist".into(),
+                r#type: None,
+                country: None,
+            },
+            albums: vec![
+                card("g1", "r1", "Worldwide", Some(2015), Some("2015-01-01")),
+                card("g3", "r3", "Undated", None, None),
+            ],
+            candidates: Vec::new(),
+            pool: Vec::new(),
+        };
+        // Round-trip through the cache representation to prove `issued` survives caching.
+        let cached = serde_json::to_string(&Page::Artist(page)).unwrap();
+        let Page::Artist(mut restored) = serde_json::from_str::<Page>(&cached).unwrap() else {
+            panic!("expected artist page");
+        };
+        restored.keep_playable(vec![card(
+            "g2",
+            "r2",
+            "Self Released",
+            Some(2015),
+            Some("2015-12-01"),
+        )]);
+        let titles: Vec<&str> = restored
+            .albums
+            .iter()
+            .map(|album| album.hit.title.as_str())
+            .collect();
+        assert_eq!(titles, vec!["Self Released", "Worldwide", "Undated"]);
+
+        let rendered = Page::Artist(restored).render(
+            &Default::default(),
+            &Default::default(),
+            false,
+            &Default::default(),
+            &Default::default(),
+        );
+        assert!(rendered["albums"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|album| album.get("issued").is_none()));
+    }
 }
+
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
+mod editions_postgres_tests;

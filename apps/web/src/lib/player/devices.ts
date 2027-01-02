@@ -39,5 +39,5 @@ export function positionAfter(device: MemberDevice, elapsed: number, durationMs?
 	if (!state) return 0;
 	const moved = isPlaying(device) ? state.state_ago_ms + elapsed : 0;
 	const position = state.position_ms + moved;
-	return durationMs ? Math.min(position, durationMs) : position;
+	return durationMs !== undefined ? Math.min(position, durationMs) : position;
 }
