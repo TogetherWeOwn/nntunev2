@@ -73,8 +73,11 @@ async fn connect(schema: &str) -> (Client, Arc<AtomicUsize>) {
 
 /// A new record in a schema of its own, with `closed` starts that are long over.
 async fn record(schema: &str, closed: i64) -> Client {
+    record_with_schema(schema, closed, include_str!("../../source_record.sql")).await
+}
+
+async fn record_with_schema(schema: &str, closed: i64, table: &str) -> Client {
     let (owner, _) = connect(schema).await;
-    let table = include_str!("../../source_record.sql");
     let new = format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; {table}");
     owner.batch_execute(&new).await.unwrap();
     let lines = format!(
@@ -252,4 +255,52 @@ async fn callers_on_their_own_connections_never_share_the_last_slot() {
     assert_eq!(got, LIMIT as usize, "{opened:?}");
     let full = Err(MusicSourceError::NoSlot("waiting_for_slot"));
     assert_eq!(callers[0].open_start(LIMIT).await, full);
+}
+
+#[tokio::test]
+async fn upgrading_keeps_open_starts_and_leaves_old_lines_untouched() {
+    // The original source_record.sql, including its append-only triggers.
+    const ORIGINAL: &str = "CREATE TABLE source_requests (
+    seq bigint PRIMARY KEY,
+    line jsonb NOT NULL
+);
+CREATE FUNCTION source_requests_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'source_requests is append-only';
+END $$;
+CREATE TRIGGER source_requests_no_change BEFORE UPDATE OR DELETE ON source_requests
+    FOR EACH ROW EXECUTE FUNCTION source_requests_append_only();
+CREATE TRIGGER source_requests_no_truncate BEFORE TRUNCATE ON source_requests
+    FOR EACH STATEMENT EXECUTE FUNCTION source_requests_append_only();";
+    let owner = record_with_schema("record_upgrade", 100, ORIGINAL).await;
+    owner.batch_execute(&format!(
+        r#"INSERT INTO source_requests VALUES
+            (602, jsonb_build_object('n', 301, 'at', {LONG_AGO} + 6000, 'label', 'nntune', 'send', 'POST /v1/starts')),
+            (603, jsonb_build_object('n', 301, 'at', {LONG_AGO} + 6000, 'status', 201, 'start', 'old-100'));
+        CREATE TEMP TABLE original AS SELECT * FROM source_requests;"#
+    )).await.unwrap();
+    for _ in 0..2 {
+        owner
+            .batch_execute(include_str!("../../source_record.sql"))
+            .await
+            .unwrap();
+    }
+    let source = Source::default();
+    let starts = starts(&source, connect("record_upgrade").await.0);
+    start_once(&starts).await;
+    let checkpoint = owner
+        .query_one(
+            "SELECT ARRAY(SELECT item->>'start' FROM jsonb_array_elements(kept->'lines') item
+                          WHERE item ? 'start') FROM source_requests WHERE kept IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(checkpoint.get::<_, Vec<String>>(0), ["old-100"]);
+    starts.settle_starts(&[]).await;
+    assert_eq!(source.closes.get(), 2);
+    start_once(&starts).await;
+    assert!(owner.query(
+        "SELECT * FROM original EXCEPT SELECT seq, line FROM source_requests WHERE kept IS NULL", &[]
+    ).await.unwrap().is_empty());
 }

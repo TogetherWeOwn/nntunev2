@@ -902,6 +902,10 @@ The API reads these fields of it, and a missing field never counts as 0:
 | `GET /v1/keys/self` | `jobs_without_start` | Starts nothing unless it is there (`source_record_incomplete`) and 0 (`source_jobs_unsettled`). The source may send it only while it refuses jobs without a start |
 | `GET /v1/jobs/{id}` | `failure_reason` | With `status` `cancelled`, `ledger_restored` means that a restore of the source ended the job. The API closes its start and fetches again if someone still waits |
 
+For an existing record, rerun [`source_record.sql`](../workers/api/source_record.sql)
+as the database owner before deploying the API. It adds `kept` without updating
+old lines. Skip the setup steps below.
+
 To set it up:
 
 1. As the database's owner, run
