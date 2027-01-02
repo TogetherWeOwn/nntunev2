@@ -133,7 +133,8 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	const body = obj(value) ?? {};
 	const head = album(obj(body.album) ?? {});
 	if (!head) throw new Error('Invalid album');
-	const tracks = rows(body.tracks, (row) => track({ ...row, release_mbid: row.release_mbid ?? head.release_mbid }))
+	// Read the full edition returned by the album API so later positions remain playable.
+	const tracks = rows(body.tracks, (row) => track({ ...row, release_mbid: row.release_mbid ?? head.release_mbid }), Infinity)
 		.map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks, versions: rows(body.versions, version) };
 }
