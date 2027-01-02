@@ -152,13 +152,36 @@ fn swapped_files() -> Vec<JobFile> {
     files
 }
 
-/// Runs one request to its end. The source lists `found` for `query` and delivers `files`.
+fn samples(recording: u8) -> super::import::Decoded {
+    super::import::Decoded {
+        sha256: [recording; 32],
+        sample_rate: 44_100,
+        bits_per_sample: 16,
+        channels: 2,
+        channel_mask: None,
+        samples: 8_820_000,
+    }
+}
+
+/// Runs one request with a single search answer and the original album fixtures.
 async fn request(
     mirror: Mirrored,
     target: Target,
     answer: (String, Vec<SourceTrack>),
     files: Vec<JobFile>,
 ) -> (State, Vec<PulledFile>) {
+    let files = files
+        .into_iter()
+        .map(|file| {
+            let at = file.disc_number.zip(file.track_number).unwrap();
+            let recording = if let Some(isrc) = &file.isrc {
+                isrc.as_str()[5..].parse().unwrap()
+            } else {
+                BARE.iter().find(|(_, slot, ..)| *slot == at).unwrap().0 as u8
+            };
+            (file, recording)
+        })
+        .collect();
     request_from(mirror, target, vec![answer], files).await
 }
 
@@ -166,11 +189,12 @@ async fn request_from(
     mirror: Mirrored,
     target: Target,
     answers: Vec<(String, Vec<SourceTrack>)>,
-    files: Vec<JobFile>,
+    files: Vec<(JobFile, u8)>,
 ) -> (State, Vec<PulledFile>) {
     let mut deps = Deps {
         settings: FulfilmentSettings {
             enabled: true,
+            start_imports: true,
             ..FulfilmentSettings::default()
         },
         source: MemorySource::default(),
@@ -182,10 +206,31 @@ async fn request_from(
     let queued = enqueue_request(&deps, "r1", target, Requester::SuperAdmin, 0).await;
     assert_eq!(queued, Ok(EnqueueOutcome::Queued));
     run_tick(&deps, 0).await.unwrap();
-    if let Some(job) = deps.source.jobs.borrow_mut().get_mut("sj-r1") {
-        job.state = JobState::Completed { files };
+    for release_no in [1, 5, 6, 7, 13, 14] {
+        let target = release(release_no);
+        let listed = deps.mirror.tracklist(&target).await.unwrap().unwrap();
+        let approved: Vec<_> = listed
+            .tracks
+            .into_iter()
+            .map(|t| super::placement::Reference {
+                at: (t.medium_no, t.track_no),
+                audio: samples(t.recording_mbid[24..].parse().unwrap()),
+                recording: t.recording_mbid,
+            })
+            .collect();
+        deps.ingest.approved.insert(target.mbid, approved);
     }
-    for tick in 1..=4 {
+    for (file, recording) in &files {
+        deps.ingest
+            .decoded
+            .insert(file.file_id.as_str().into(), samples(*recording));
+    }
+    if let Some(job) = deps.source.jobs.borrow_mut().get_mut("sj-r1") {
+        job.state = JobState::Completed {
+            files: files.into_iter().map(|(file, _)| file).collect(),
+        };
+    }
+    for tick in 1..=12 {
         run_tick(&deps, tick * POLL_SECS).await.unwrap();
     }
     let state = deps.store.job("r1").unwrap().state;
@@ -242,10 +287,18 @@ async fn requests_keep_their_edition() {
     let mismatch = State::Failed {
         reason: "album_tracklist_mismatch".into(),
     };
-    for files in [swapped_files(), album_files()[..3].to_vec()] {
+    for (files, expected) in [
+        (swapped_files(), mismatch),
+        (
+            album_files()[..3].to_vec(),
+            State::Failed {
+                reason: super::transitions::NOT_ON_SOURCE.into(),
+            },
+        ),
+    ] {
         let answer = (ean(1), listed());
         let (state, pulled) = request(mirror().await, release(1), answer, files).await;
-        assert_eq!((state, pulled.len()), (mismatch.clone(), 0));
+        assert_eq!((state, pulled.len()), (expected, 0));
     }
 
     let mut contradicted = pulled[0].clone();
@@ -275,21 +328,34 @@ async fn requests_keep_their_edition() {
         (3, (2, 1), 200_500, 1, "Fixture Band", "Night Drive"),
         (7, (1, 2), 140_000, 5, "Various Artists", "City Hits"),
     ] {
-        let answer = (code(n).as_str().to_owned(), vec![song(n, at, ms)]);
-        let files = vec![job_file(Some(n), at)];
+        let answer = (
+            code(n).as_str().to_owned(),
+            vec![on(release, song(n, at, ms))],
+        );
+        let files = match release {
+            1 => album_files(),
+            _ => vec![job_file(Some(2), (1, 1)), job_file(Some(7), (1, 2))],
+        };
+        let count = files.len();
+        let wanted = job_file(Some(n), at).file_id;
         let (state, pulled) = request(mirror().await, recording(n), answer, files).await;
-        assert_eq!((state, pulled.len()), (State::Playable, 1));
-        let tags = tags(&mirror_now, &pulled[0]).await.unwrap();
+        assert_eq!((state, pulled.len()), (State::Playable, count));
+        let selected = pulled
+            .iter()
+            .find(|f| f.file.file_id == wanted.as_str())
+            .unwrap();
+        let tags = tags(&mirror_now, selected).await.unwrap();
         assert_eq!((tags.0, tags.1), (id('e', release), id('c', n)));
         assert_eq!((tags.5.as_str(), tags.6.as_str()), (credit, album));
     }
 
     // No artist and no occurrence: matched, but ingest is refused rather than guessed.
-    for (n, ms) in [(8, 150_000), (6, 130_000)] {
-        let answer = (code(n).as_str().to_owned(), vec![song(n, (1, 1), ms)]);
-        let files = vec![job_file(Some(n), (1, 1))];
-        let (_, pulled) = request(mirror().await, recording(n), answer, files).await;
-        let refused = tags(&mirror_now, &pulled[0]).await.unwrap_err();
+    for n in [8, 6] {
+        let mut file = pulled[0].clone();
+        file.release_mbid = None;
+        file.file.recording_mbid = Some(id('c', n));
+        file.file.isrc = Some(code(n).to_string());
+        let refused = tags(&mirror_now, &file).await.unwrap_err();
         assert!(!refused.retryable);
         assert_eq!(refused.code, "fulfilment_occurrence_unconfirmed");
     }
@@ -303,27 +369,37 @@ async fn a_song_is_found_under_a_barcode_of_another_release() {
     };
     assert_eq!(barcodes(2).await, [1, 2, 3, 4, 5, 8].map(ean));
     assert_eq!(barcodes(18).await, [ean(1201)], "past 200 editions");
-    for (n, isrc, at, ms) in [
-        (21, Some(code(21)), (1, 1), 110_000),
-        (22, None, (1, 2), 115_000),
-    ] {
+    let tracks = [(21, Some(21), (1, 1), 110_000), (22, None, (1, 2), 115_000)];
+    for (n, isrc, at, _) in tracks {
         assert_eq!(barcodes(n).await, [15, 13, 14].map(ean));
-        let on_release = |upc| SourceTrack {
-            isrc: isrc.clone(),
-            ..on(upc, song(n, at, ms))
-        };
         // Only the compilation is on the source, then a sibling edition as well.
         for listed in [&[13][..], &[14, 13]] {
-            let answers = listed.iter().map(|&upc| (ean(upc), vec![on_release(upc)]));
-            let files = vec![job_file(isrc.is_some().then_some(n), at)];
-            let (state, pulled) =
-                request_from(mirror().await, recording(n), answers.collect(), files).await;
+            let answers = listed.iter().map(|&upc| {
+                let album = tracks.map(|(n, isrc, at, ms)| SourceTrack {
+                    isrc: isrc.map(code),
+                    ..on(upc, song(n, at, ms))
+                });
+                (ean(upc), album.to_vec())
+            });
+            let files = tracks.map(|(n, isrc, at, _)| (job_file(isrc, at), n as u8));
+            let wanted = job_file(isrc, at).file_id;
+            let (state, pulled) = request_from(
+                mirror().await,
+                recording(n),
+                answers.collect(),
+                files.to_vec(),
+            )
+            .await;
             assert_eq!(
                 (state, pulled.len()),
-                (State::Playable, 1),
+                (State::Playable, 2),
                 "{n} {listed:?}"
             );
-            let tags = tags(&mirror().await, &pulled[0]).await.unwrap();
+            let selected = pulled
+                .iter()
+                .find(|f| f.file.file_id == wanted.as_str())
+                .unwrap();
+            let tags = tags(&mirror().await, selected).await.unwrap();
             assert_eq!((tags.0, tags.1), (id('e', 13), id('c', n)), "{listed:?}");
         }
     }
@@ -340,6 +416,7 @@ async fn evidence(mirror: &Mirrored) {
     let own = hints(recording(2)).await;
     assert_eq!((own.title.as_str(), own.isrcs), ("Song", codes(&[2])));
     assert_eq!(own.artist.as_deref(), Some("Fixture Band"));
+    assert_eq!(own.barcodes, eans(&[1, 2, 3, 4, 5, 8]));
     assert_eq!(hints(release(3)).await.barcodes, eans(&[3, 1, 2, 4]));
     assert_eq!(hints(release(3)).await.isrcs, codes(&[1, 2, 3, 4]));
     let compilation = hints(recording(7)).await.artist;
@@ -471,14 +548,14 @@ async fn editions(mirror: &Mirrored) {
         (1, album_files(), album(1, &whole, true)),
         (3, album_files(), album(3, &whole, true)),
         (1, extra, album(1, &whole, true)),
-        (1, twice, album(1, &whole, true)),
+        (1, twice, Ok(None)),
         (
             1,
             deluxe.to_vec(),
             album(4, &[(1, 1), (1, 2), (1, 3)], false),
         ),
         (4, album_files(), album(1, &whole, false)),
-        (1, swapped_files(), Ok(None)),
+        (1, swapped_files(), album(1, &whole, true)),
         (1, album_files()[..3].to_vec(), Ok(None)),
         (1, vec![], Ok(None)),
     ] {
@@ -488,6 +565,7 @@ async fn editions(mirror: &Mirrored) {
 
     let list = async |target: Target| mirror.tracklist_without_isrcs(&target).await.unwrap();
     let bare = list(release(7)).await.unwrap();
+    assert_eq!(bare.tracks[0].printed.as_deref(), Some("Printed opening"));
     let tracks: Vec<_> = bare
         .tracks
         .iter()
@@ -519,6 +597,17 @@ async fn editions(mirror: &Mirrored) {
     let found = mirror.album_files_match(&bare, &files).await;
     assert_eq!(found, album(7, &positions, true));
     assert_eq!(mirror.album_files_match(&bare, &files[..2]).await, Ok(None));
+    let mut files = files;
+    files[0].isrc = Some(code(999));
+    assert_eq!(
+        mirror.album_files_match(&bare, &files).await,
+        album(7, &positions, true)
+    );
+    files[0].isrc = Some(code(2));
+    assert_eq!(
+        mirror.album_files_match(&bare, &files).await,
+        album(7, &positions, true)
+    );
 }
 
 /// A mirror that cannot answer is an error to retry, never a missing match.
@@ -574,7 +663,8 @@ async fn requests_fulfil_alike_in_both_layouts_and_after_the_marker_is_dropped()
          DROP TABLE mb_pruned.mb_cutover_active",
     )
     .await;
-    fails(packed).await;
+    evidence(&packed).await;
+    editions(&packed).await;
     let rows = mirror().await;
     requests_keep_their_edition().await;
     a_song_is_found_under_a_barcode_of_another_release().await;

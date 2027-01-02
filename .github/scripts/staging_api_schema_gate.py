@@ -24,7 +24,8 @@ DEFAULT_HINT = "configuration, target or schema not verified"
 
 class CategorizedFailure(Exception):
     def __init__(self, category):
-        assert category in CATEGORIES
+        if category not in CATEGORIES:
+            raise ValueError(f"unknown category: {category!r}")
         super().__init__(category)
         self.category = category
 
@@ -41,7 +42,7 @@ def _stage(category, fn, *args):
 MAX_ROWS_OUTPUT = 1_000_000
 
 
-def load_expected(manifest_path=None):
+def load_expected(manifest_path: pathlib.Path | None = None) -> list[tuple[str, str, tuple[tuple[str, str], ...]]]:
     if manifest_path is None:
         manifest_path = pathlib.Path(__file__).resolve().parents[2] / "migrations" / "manifest.toml"
     try:
@@ -167,7 +168,7 @@ def connection_env(env, payload=...):
     if sslmode != "verify-full":
         raise GateError("staging schema check requires verified TLS")
     if payload is ...:
-        url.port
+        _ = url.port
         return None
     if not isinstance(payload, dict):
         raise GateError("invalid staging binding response")

@@ -14,18 +14,21 @@ export type ProtectedPlay = {
 	readonly playId: string;
 	readonly view: Component<ProtectedViewProps>;
 	readonly playback: EnginePlayback;
-	follow(run: (next: EnginePlayback) => void): () => void;
+	/** Whether a start is under way. If it fails, the playback gets 'released'. */
+	readonly startPending: boolean;
+	follow(run: (next: EnginePlayback | null) => void): () => void;
 	replace(next: EnginePlayback): void;
 	close(): void;
 };
 
-export function createProtectedPlay(playId: string, view: ProtectedPlay['view'], first: EnginePlayback, onClose: () => void): ProtectedPlay {
+export function createProtectedPlay(playId: string, view: ProtectedPlay['view'], first: EnginePlayback, onClose: () => void, isStarting: () => boolean = () => false): ProtectedPlay {
 	let playback = first;
 	let closed = false;
-	const followers = new Set<(next: EnginePlayback) => void>();
+	const followers = new Set<(next: EnginePlayback | null) => void>();
 	return {
 		playId, view,
 		get playback() { return playback; },
+		get startPending() { return isStarting(); },
 		follow(run) {
 			followers.add(run);
 			return () => { followers.delete(run); };
@@ -40,6 +43,7 @@ export function createProtectedPlay(playId: string, view: ProtectedPlay['view'],
 		close() {
 			if (closed) return;
 			closed = true;
+			for (const run of followers) run(null);
 			followers.clear();
 			playback.close();
 			onClose();

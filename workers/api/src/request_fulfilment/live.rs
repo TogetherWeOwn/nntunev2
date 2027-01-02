@@ -2,7 +2,7 @@ use nntune_music_source::{FetchKind, FetchRequest, MusicSource, MusicSourceError
 
 use super::deps::MatchDeps;
 use super::matching::match_target;
-use super::transitions::{fail, transition, POLL_SECS};
+use super::transitions::{fail, nobody_waits, transition, POLL_SECS};
 use super::{
     Chosen, FetchScope, FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target,
     TargetKind,
@@ -49,7 +49,10 @@ fn job(request_id: &str, mbid: &str, state: State, now: i64) -> FulfilmentJob {
         updated_at: now,
         version: 0,
         last_error: None,
+        releasing: None,
+        settle: None,
         requeues: 0,
+        source_start: None,
     }
 }
 
@@ -71,22 +74,34 @@ pub async fn match_live<D: MatchDeps>(
     })
 }
 
+// Play now fetches the whole confirmed release and publishes it through the
+// same complete-release gate as any request. The source runs album jobs
+// only at normal priority.
 fn fetching(chosen: Chosen, source_job_id: Option<String>) -> State {
     State::Fetching {
-        scope: FetchScope::Track,
+        scope: FetchScope::Album,
         chosen,
         slot_reserved: true,
         source_job_id,
     }
 }
 
+fn waiting(chosen: Chosen) -> State {
+    State::Fetching {
+        scope: FetchScope::Album,
+        chosen,
+        slot_reserved: false,
+        source_job_id: None,
+    }
+}
+
 fn request(client_ref: &str, chosen: &Chosen, callback: Option<String>) -> Option<FetchRequest> {
     Some(FetchRequest {
-        kind: FetchKind::Track,
-        source_id: SourceId::parse(&chosen.candidate.source_id).ok()?,
+        kind: FetchKind::Album,
+        source_id: SourceId::parse(chosen.candidate.album_source_id.as_deref()?).ok()?,
         client_ref: SourceId::parse(client_ref).ok()?,
         callback_url: callback,
-        live: true,
+        live: false,
     })
 }
 
@@ -97,6 +112,7 @@ pub(super) fn fresh(request_id: &str, mbid: &str, chosen: Chosen, now: i64) -> F
     fresh
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     source: &S,
     store: &F,
@@ -105,18 +121,19 @@ pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     mbid: &str,
     chosen: Chosen,
     now: i64,
+    limit: u32,
 ) -> Result<LiveStart, StoreError> {
-    let created = store
-        .insert(&fresh(request_id, mbid, chosen.clone(), now))
-        .await?;
+    let waits = job(request_id, mbid, waiting(chosen.clone()), now);
+    let created = store.insert(&waits).await?;
     let held = store.job_for_request(request_id).await?.ok_or(StoreError)?;
     if !held.target.mbid.eq_ignore_ascii_case(mbid) || held.target.kind != TargetKind::Recording {
         return Err(StoreError);
     }
-    if !created || held.request_id != request_id {
+    // A tick can claim the immediately due job before this reload. Only claim version zero.
+    if !created || held.request_id != request_id || held.version != waits.version {
         return join(store, held).await;
     }
-    begin(source, store, callback, held, chosen, now).await
+    begin(source, store, callback, waits, chosen, now, limit).await
 }
 
 async fn join<F: FulfilmentStore>(
@@ -144,6 +161,7 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
     job: FulfilmentJob,
     chosen: Chosen,
     now: i64,
+    limit: u32,
 ) -> Result<LiveStart, StoreError> {
     let version = job.version;
     let Some(live) = request(&job.request_id, &chosen, callback) else {
@@ -152,7 +170,38 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
             .await?;
         return Ok(LiveStart::SourceDown);
     };
-    let (next, outcome) = match source.start_fetch(&live).await {
+    let start = match source.open_start(limit).await {
+        Ok(start) => start,
+        // Every slot is taken. The request waits first in the queue, as one that joins a waiting job.
+        Err(
+            MusicSourceError::NoSlot("waiting_for_slot")
+            | MusicSourceError::ConcurrencyCapReached { .. },
+        ) => return Ok(LiveStart::Started),
+        // No start can open and no job was asked for. The caller takes back the request it made,
+        // and the cron goes on only for whoever still waits for a shared one.
+        Err(_) => {
+            store.save(&nobody_waits(job, now), version).await?;
+            return Ok(LiveStart::SourceDown);
+        }
+    };
+    let job = FulfilmentJob {
+        source_start: start.clone(),
+        version,
+        ..fresh(&job.request_id, &job.target.mbid, chosen.clone(), now)
+    };
+    if !store.save(&job, version).await? {
+        // The tick or the owner took the request meanwhile.
+        if let Some(start) = &start {
+            source.close_start(start).await;
+        }
+        return Ok(LiveStart::Started);
+    }
+    let version = version + 1;
+    let answer = source.start_as(&live, start.as_ref()).await;
+    if let (Err(_), Some(start)) = (&answer, &start) {
+        source.close_start(start).await;
+    }
+    let (next, outcome) = match answer {
         Ok(found) => {
             let state = fetching(chosen, Some(found.job_id.to_string()));
             (
@@ -163,6 +212,16 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
         Err(MusicSourceError::NotFound) => {
             (fail(job, "source_not_found", now), LiveStart::NotAvailable)
         }
+        // The source closed the start before its job request came, so the request still waits.
+        Err(MusicSourceError::NoSlot("source_start_closed")) => (
+            FulfilmentJob {
+                version,
+                ..self::job(&job.request_id, &job.target.mbid, waiting(chosen), now)
+            },
+            LiveStart::Started,
+        ),
+        // The record did not take the job request, so it was never sent.
+        Err(MusicSourceError::NoSlot(_)) => (nobody_waits(job, now), LiveStart::SourceDown),
         Err(_) => (fail(job, "source_start_failed", now), LiveStart::SourceDown),
     };
     match store.save(&next, version).await? {

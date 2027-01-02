@@ -55,11 +55,16 @@ async function mount(api: Record<string, Call>) {
 				};
 		}
 	}
+	const owner = {
+		session: fence,
+		isCurrent: fence.isCurrent,
+		get api() { return new ApiClient({ baseUrl: '', session: {} }); },
+		boundApi: (binding?: string, baseUrl = '') => new ApiClient({ baseUrl, session: { binding } })
+	};
 	const bindings = {
-		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED, TRACK_REQUEST_STATUS_LABELS,
+		ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED, TRACK_REQUEST_STATUS_LABELS,
 		LIBRARY_AUTH_TRANSITION_KEY,
-		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
-		subscribeLocalAuthTransition: () => () => {},
+		listener: { onSwitch: () => () => {}, acquire: async () => owner },
 		onMount: (work: () => void) => { mounted = work; },
 		document: { activeElement: null },
 		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value })
@@ -237,6 +242,43 @@ describe('admin track-request page', () => {
 			{ enabled: true, monthly_quota: 5, expected_revision: 2 },
 			{ enabled: true, monthly_quota: 8, expected_revision: 3 }
 		]);
+	});
+
+	it('reads the queue after an album is published during another change, once that change is answered', async () => {
+		let save: (saved: object) => void = () => {};
+		const { page, calls, source } = await mount({
+			readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS(),
+			writeAdminPlanFeature: () => new Promise((resolve) => { save = resolve; })
+		});
+		const form = planForm(page, source, () => page.read().plans[0]);
+		form.check(true);
+		form.type('5');
+		void form.submit();
+		await flush();
+		(page.attr(attribute(source, '<AlbumUpload', 'onpublished')) as () => void)();
+		await flush();
+		expect(calls.at(-1)).toBe('writeAdminPlanFeature');
+		save({ enabled: true, monthly_quota: 5 });
+		await flush();
+		expect(calls.slice(4)).toEqual(['readAdminTrackRequests', 'readAdminPlanFeatures']);
+	});
+
+	it('does not read the queue for an album published during another change once the page is hidden', async () => {
+		let save: (saved: object) => void = () => {};
+		const { page, calls, source } = await mount({
+			readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS(),
+			writeAdminPlanFeature: () => new Promise((resolve) => { save = resolve; })
+		});
+		const form = planForm(page, source, () => page.read().plans[0]);
+		form.type('5');
+		void form.submit();
+		await flush();
+		(page.attr(attribute(source, '<AlbumUpload', 'onpublished')) as () => void)();
+		(page.attr(windowHandler(source, 'onpagehide')) as () => void)();
+		save({ enabled: false, monthly_quota: 5 });
+		await flush();
+		expect(calls.at(-1)).toBe('writeAdminPlanFeature');
+		expect(page.read()).toMatchObject({ ...cleared, request: undefined });
 	});
 
 	it('saves the unlimited allowance as -1 from the Unlimited checkbox and shows it as unlimited', async () => {

@@ -1,12 +1,15 @@
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChartTrack } from '../catalogue/client.js';
 import BrowseTiles from './BrowseTiles.svelte';
 import type { ChartView } from './chart-view.svelte.js';
 import ChartState from './ChartState.svelte';
 import { chartPeriod, songRows } from './charts.js';
 import { BROWSE_TILES, GENRES_ENABLED, visibleTiles } from './tiles.js';
+
+const chartPage = vi.hoisted(() => ({ url: new URL('https://nntune.com/browse/charts/songs?period=day') }));
+vi.mock('$app/state', () => ({ page: chartPage }));
 
 const ready = createRawSnippet(() => ({ render: () => '<p>loaded rows</p>' }));
 const state = (view: ChartView<number>, inline = false) => render(ChartState, { props: { view, retry: () => {}, ready, inline } as never }).body;
@@ -55,7 +58,21 @@ describe('chart states', () => {
 	});
 
 	it('asks a signed-out visitor to sign in', () => {
-		expect(state({ kind: 'signin' })).toContain('href="/login"');
+		const html = state({ kind: 'signin' });
+		expect(html).toContain('href="/login?next=%2Fbrowse%2Fcharts%2Fsongs%3Fperiod%3Dday"');
+		expect(html).toContain('we will bring you back');
+	});
+
+	it('offers plain sign-in when the encoded chart URL cannot be kept', () => {
+		const search = chartPage.url.search;
+		try {
+			chartPage.url.searchParams.set('campaign', '音'.repeat(250));
+			const html = state({ kind: 'signin' });
+			expect(html).toContain('href="/login"');
+			expect(html).not.toContain('bring you back');
+		} finally {
+			chartPage.url.search = search;
+		}
 	});
 });
 

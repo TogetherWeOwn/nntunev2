@@ -208,13 +208,13 @@ def chunks(path, chunk_rows):
         yield chunk
 
 
-def load(path, chunk_rows, pause):
+def load(path: Path, chunk_rows: int, pause: float):
     started = time.monotonic()
     rows = count = 0
     for chunk in chunks(path, chunk_rows):
         script = STAGE_SQL.encode() + b"".join(chunk) + for_layout("recording_credit", PACKED_SQL, ROWS_SQL)
         done = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-                              input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                              input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
         if done.returncode:
             fail(f"psql failed in chunk {count + 1} (nothing of it was applied): "
                  + done.stderr.decode(errors="replace").strip()[-400:])

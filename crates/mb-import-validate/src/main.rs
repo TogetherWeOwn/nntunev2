@@ -106,6 +106,7 @@ fn run_validate(args: &[String]) {
     let mut poison_n: u64 = 0;
     for (idx, chunk) in parts.iter().enumerate() {
         let line_no = offset + idx as u64 + 1;
+        let chunk = chunk.strip_suffix(b"\r").unwrap_or(chunk);
         match String::from_utf8(chunk.to_vec()) {
             Err(_) => {
                 let lossy = String::from_utf8_lossy(chunk);
@@ -123,7 +124,7 @@ fn run_validate(args: &[String]) {
                 poison_n += 1;
             }
             Ok(line) => {
-                let line = line.strip_suffix('\r').unwrap_or(&line);
+                let line = line.as_str();
                 match mb_import_validate::validate_line(table, line_no, line) {
                     Ok(normalized) => {
                         writeln!(valid, "{normalized}").unwrap_or_else(|e| {

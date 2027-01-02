@@ -100,6 +100,10 @@ macro_rules! opaque_id {
 opaque_id!(JobId);
 opaque_id!(FileId);
 opaque_id!(SourceId);
+opaque_id!(
+    /// One start the source opened. It makes at most one job.
+    StartId
+);
 
 macro_rules! string_conversions {
     ($($name:ident),*) => {$(
@@ -122,7 +126,7 @@ macro_rules! string_conversions {
     )*};
 }
 
-string_conversions!(Isrc, Upc, JobId, FileId, SourceId);
+string_conversions!(Isrc, Upc, JobId, FileId, SourceId, StartId);
 
 #[cfg(test)]
 mod tests {
