@@ -1054,6 +1054,25 @@ pub(crate) async fn lock_playback_account(
     .map_err(|_| StoreError)
 }
 
+#[cfg(not(feature = "browser-playback-worker"))]
+pub(crate) async fn remove_device_session_on(
+    db: &mut impl PgConnect,
+    user_id: &str,
+    account_session: Option<&str>,
+) -> Result<(), StoreError> {
+    let tx = db.read_committed().await?;
+    // Device updates take FOR SHARE before moving rows. Lock the account
+    // first so cleanup sees any completed move in its own statement snapshot.
+    lock_playback_account(&tx, user_id).await?;
+    tx.execute_typed(
+        crate::member_devices::REMOVE_SESSION_SQL,
+        &[(&user_id, Type::TEXT), (&account_session, Type::TEXT)],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(crate) async fn playback_privacy_mark(
     db: &impl PgQuery,
     user: &str,
@@ -5971,14 +5990,8 @@ impl Store for PgStore {
     ) -> Result<(), StoreError> {
         Self::bounded(
             async {
-                let db = self.connect().await?;
-                db.execute_typed(
-                    crate::member_devices::REMOVE_SESSION_SQL,
-                    &[(&user_id, Type::TEXT), (&account_session, Type::TEXT)],
-                )
-                .await
-                .map_err(|_| StoreError)?;
-                Ok(())
+                let mut db = self.connect().await?;
+                remove_device_session_on(&mut db, user_id, account_session).await
             },
             TOTAL_TIMEOUT_MS,
         )

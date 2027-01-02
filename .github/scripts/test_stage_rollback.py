@@ -145,7 +145,9 @@ class StageRollbackTest(unittest.TestCase):
                 bad = f"{old['file']} {'0' * 64}"
                 self.refused("hold_hidden_plans", "ledger_unknown",
                              app_ledger=self.file("wrong.txt", lines(app + [bad])))
-            for history in (app, app[:-1]):
+            # Keep the canonical receipt even when this migration is the app tip.
+            incomplete = app[:-2] + app[-1:] if app[-1] == canonical else app[:-1]
+            for history in (app, incomplete):
                 for rows in ([alias, *history], [*history, alias]):
                     with self.subTest(alias=old["file"], size=len(history), first=rows[0] == alias):
                         ledger = self.file("both.txt", lines(rows))
