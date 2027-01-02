@@ -1,3 +1,7 @@
+<script module lang="ts">
+	const CONFIRMED_TRACKS = Symbol('nntune.playlist.confirmed');
+</script>
+
 <script lang="ts">
 	import '../design/signed-in.css';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
@@ -38,6 +42,7 @@
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	const TRACK_CACHE = Symbol('nntune.playlist.tracks');
+	const confirmedOf = (scope: ListenerOwner) => scope.store(CONFIRMED_TRACKS, () => new Map<string, CatalogueTrack>());
 	const cacheOf = (scope: ListenerOwner) => scope.store(TRACK_CACHE, () => new Map<string, Owned<CatalogueTrack> | null>());
 
 	let { id }: { id: string } = $props();
@@ -131,7 +136,17 @@
 	const playable = $derived(shown.filter(preferences.allows).filter((track) => track.available));
 	const suggested = $derived(recommended.filter(preferences.allows).filter(({ mbid }) => !trackIds.includes(mbid)));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
-	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
+	// A previous confirmation can identify Pause while reopening, but never authorizes Play.
+	const pendingCurrent = $derived.by(() => {
+		if (status.kind !== 'loading' || !playingId || !loadedOwner?.isCurrent()) return false;
+		const confirmed = confirmedOf(loadedOwner);
+		return positions.some((entry) => {
+			if (!entry.track_mbid || !entry.release_mbid || !entry.place || !readIds.has(entry.id)) return false;
+			const track = confirmed.get(songKey(saved(entry)));
+			return track?.available && preferences.allows(track) && playId(track) === playingId;
+		});
+	});
+	const playing = $derived((inPlaylist || pendingCurrent) && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const reorderable = $derived(own && sort === 'custom' && !query.trim() && entries.length === listed.length && rows.length > 1);
 	const covers = $derived([...new Set(entries.flatMap(({ track }) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
@@ -233,6 +248,15 @@
 		if (signal.aborted || !api.ensureCurrent()) return;
 		resolved = new Map(cache);
 		editions = new Map(editionCache);
+		const confirmed = confirmedOf(api);
+		for (const entry of positions) {
+			if (!entry.track_mbid || !entry.release_mbid || !entry.place) continue;
+			const edition = editions.get(entry.release_mbid);
+			const track = edition && editionTrack(edition, entry.track_mbid, entry.place);
+			const key = songKey(saved(entry));
+			if (track?.available && track.release_mbid === entry.release_mbid) confirmed.set(key, track);
+			else confirmed.delete(key);
+		}
 	}
 
 	async function resolve(wanted: readonly (string | SavedSong)[], unread: readonly string[]) {
