@@ -208,7 +208,7 @@ jobs:
             fi
             if (( ${#problems[@]} )); then
               detail=$(IFS=,; echo "${problems[*]}")
-              echo "::error::Live web Worker version $live has $detail. Deploy with PROTECTED_PLAYER_PRODUCTION=off, then turn the player back on and deploy again."
+              echo "::error::Live web Worker version $live has $detail. Deploy with PROTECTED_PLAYER_PRODUCTION set to off, then turn the player back on and deploy again."
               exit 1
             fi
             echo "snapshot=$tag-${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"

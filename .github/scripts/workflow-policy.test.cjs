@@ -622,7 +622,7 @@ JSON
         assert.equal(stopped.stdout.includes(`missing ${field}`), !annotations[field], stopped.stdout);
       }
       assert.match(stopped.stdout, new RegExp(live));
-      assert.match(stopped.stdout, /Deploy with PROTECTED_PLAYER_PRODUCTION=off, then turn the player back on and deploy again/);
+      assert.match(stopped.stdout, /Deploy with PROTECTED_PLAYER_PRODUCTION set to off, then turn the player back on and deploy again/);
       assert.equal(readFileSync(output, "utf8"), `version=${live}\n`);
       assert.deepEqual(traffic(), [{ version_id: live, percentage: 100 }]);
     }
