@@ -1117,11 +1117,28 @@ python3 release_barcode_load.py load barcodes.tsv
 `extract` streams the `release` table out of the archive (or an extracted
 directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
 upserts it through `psql` in 20000-row chunks, one transaction each, skipping
-releases absent from `mb_release`, so rerunning is safe. Credentials come from
+releases the mirror lacks, so rerunning is safe. Credentials come from
 the `PG*` environment, as for the other loaders; run it as the table owner. A
 barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
 rerun both steps with a newer dump. Rollback is to stop running the loader and
 ship a forward migration dropping the table.
+
+The compact layout has its own copy, `mb_pruned.mb_release_barcode`.
+`compact-delta.sql` takes a `SHARE` lock to block concurrent writes while it
+copies the public table. On PostgreSQL 18 the builder needs `SELECT` and one
+of `MAINTAIN`, `UPDATE`, `DELETE` or `TRUNCATE` on that table. Otherwise
+`compact-build` refuses with `compact_barcode_rights_missing`.
+
+Run `load` with access to both layouts to keep both copies current. Before
+cutover or after undo, the public owner can still reload public alone when
+it lacks access to the packed copy. In that case rerun the load with access
+to both copies before activating the compact layout. While compact is live,
+a failure to write its copy rolls back the whole chunk, including public.
+
+A packed release cannot be the target of a foreign key, so triggers
+refuse a barcode without its release and remove it with its release. Releases
+that replay adds have no barcode until the next `load`; after an undo, run
+`load` again for those that arrived while the compact layout was live.
 
 ## Release disambiguations (0114)
 

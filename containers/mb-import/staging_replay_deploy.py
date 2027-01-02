@@ -1308,6 +1308,11 @@ def compact(mode: str, ref: str, proof: str | None, read: Callable[[str], bytes]
                     ('public.mb_recording_display_title', '{{SELECT,INSERT,UPDATE,DELETE}}')
                 ) needed(name, privileges) CROSS JOIN LATERAL unnest(privileges) privilege;""") == "t",
                     "compact_recording_rights_missing")
+            # SHARE blocks the loader's ROW EXCLUSIVE lock. Any one of these four rights permits SHARE.
+            require(sql(migrator, """SELECT has_table_privilege(barcodes, 'SELECT')
+                    AND has_table_privilege(barcodes, 'UPDATE, DELETE, TRUNCATE, MAINTAIN')
+                FROM to_regclass('public.mb_release_barcode') AS barcodes;""") == "t",
+                    "compact_barcode_rights_missing")
             digest = compact_digest(migrator, digest, candidate, building=True)
             sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;",
                 begin=unstopped("stopped_during_compact_step"))
