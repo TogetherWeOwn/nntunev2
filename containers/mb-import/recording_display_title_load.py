@@ -200,13 +200,13 @@ def rows_of(path):
 
 def run_psql(script, what):
     done = subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-                          input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
     if done.returncode:
         fail(f"psql failed in {what} (nothing of it was applied): "
              + done.stderr.decode(errors="replace").strip()[-400:])
 
 
-def load(path, prune, chunk_rows, pause):
+def load(path: Path, prune: bool, chunk_rows: int, pause: float):
     started = time.monotonic()
     rows = list(rows_of(path))
     if prune and not rows:

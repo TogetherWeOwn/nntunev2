@@ -1,5 +1,6 @@
 import { expect, type Page, type Route } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../../e2e/helpers/private-music-journey.js';
+import { hideNoSongs } from '../helpers/hidden-list.js';
 import { fixtureCookie, hasFixtureSession, serveFlac } from '../helpers/private-music-fixture.js';
 
 const listener = 'synthetic-listener';
@@ -16,26 +17,35 @@ export async function mockInvitedLibraryPlayback(page: Page, origin: string, fix
 	audio: Buffer | ((route: Route) => Promise<void>);
 	grantUnavailable?: (trackId: string) => boolean;
 	isRevoked?: () => boolean;
+	otherListener?: { account: string; binding: string };
 }) {
 	const context = page.context();
-	const isListener = (cookie: string | null) => hasFixtureSession(cookie, listener);
+	const bindingFor = (cookie: string | null) => {
+		if (hasFixtureSession(cookie, listener)) return binding;
+		const other = fixture.otherListener;
+		if (other && hasFixtureSession(cookie, other.account)) return other.binding;
+	};
 	const playIdFor = fixture.playIdFor ?? (() => defaultPlayId);
-	let playback: { trackId: string; sessionId: string } | undefined;
+	let playback: { trackId: string; sessionId: string; binding: string } | undefined;
 	const mediaPath = (trackId: string) => `/v1/plays/media/${trackId}/${playback?.sessionId}/${playIdFor(trackId)}`;
 	await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+	await hideNoSongs(page);
 	await page.route(`${origin}/v1/me/likes/session`, async (route) => {
-		if (!isListener(await route.request().headerValue('cookie'))) return route.fulfill({ status: 401 });
+		const binding = bindingFor(await route.request().headerValue('cookie'));
+		if (!binding) return route.fulfill({ status: 401 });
 		if (fixture.isRevoked?.()) return route.fulfill({ status: 403 });
 		return route.fulfill({ json: { session_binding: binding } });
 	});
 	await page.route(`${origin}${PRIVATE_MUSIC.library.api}`, async (route) => {
-		if (!isListener(await route.request().headerValue('cookie'))) return route.fulfill({ status: 401 });
+		const binding = bindingFor(await route.request().headerValue('cookie'));
+		if (!binding) return route.fulfill({ status: 401 });
 		if (fixture.isRevoked?.()) return route.fulfill({ status: 403 });
 		return route.fulfill({ headers: { 'x-nntune-session-binding': binding }, json: fixture.libraryItems() });
 	});
 	await page.route(`${origin}${PRIVATE_MUSIC.player.plays}`, async (route) => {
 		const call = route.request();
-		if (!isListener(await call.headerValue('cookie')) || fixture.isRevoked?.()) return route.fulfill({ status: 403 });
+		const binding = bindingFor(await call.headerValue('cookie'));
+		if (!binding || fixture.isRevoked?.()) return route.fulfill({ status: 403 });
 		const input = call.postDataJSON();
 		const trackId = typeof input?.track_id === 'string' ? fixture.playableTrackId(input.track_id) : undefined;
 		if (call.method() !== 'POST' || !trackId || input.track_id !== trackId ||
@@ -45,16 +55,19 @@ export async function mockInvitedLibraryPlayback(page: Page, origin: string, fix
 		expect(input.session_id).toMatch(/^[0-9a-f-]{36}$/);
 		const playId = playIdFor(trackId);
 		if (input.play_id !== undefined &&
-			(!playback || input.play_id !== playId || trackId !== playback.trackId || input.session_id !== playback.sessionId)) {
+			(!playback || input.play_id !== playId || trackId !== playback.trackId || input.session_id !== playback.sessionId || binding !== playback.binding)) {
 			return route.fulfill({ status: 409 });
 		}
 		if (fixture.grantUnavailable?.(trackId)) return route.fulfill({ status: 503 });
-		playback = { trackId, sessionId: input.session_id };
+		// No other device plays here. The question starts nothing.
+		if (input.check) return route.fulfill({ json: { turnstile: null, playing: false } });
+		playback = { trackId, sessionId: input.session_id, binding };
 		return route.fulfill({ json: { trackId, playbackSessionId: playback.sessionId, sessionBinding: binding, playId, durationMs: fixture.durationMsFor?.(trackId) ?? 14_000 } });
 	});
 	await page.route(`${origin}/v1/plays/media/**`, async (route) => {
 		const call = route.request();
-		if (!isListener(await call.headerValue('cookie')) || fixture.isRevoked?.()) {
+		const binding = bindingFor(await call.headerValue('cookie'));
+		if (!binding || binding !== playback?.binding || fixture.isRevoked?.()) {
 			return route.fulfill({ status: 404 });
 		}
 		const trackId = playback?.trackId;

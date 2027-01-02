@@ -3,6 +3,7 @@ import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient, ApiError } from '../api/client.js';
 import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
+import { saved } from '../library/saved.svelte.js';
 import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 import { isMbid, readArtist, type ArtistDetail, type CatalogueAlbum } from './client.js';
 
@@ -16,12 +17,23 @@ export type ArtistView =
 export const releaseFilters = [
 	{ id: 'all', label: 'All', match: (_: CatalogueAlbum) => true },
 	{ id: 'albums', label: 'Albums', match: (album: CatalogueAlbum) => album.type === 'Album' },
-	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' }
+	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' },
+	{ id: 'compilations', label: 'Compilations', match: (album: CatalogueAlbum) => album.type === 'Compilation' }
 ];
 
-export const cardId = (album: CatalogueAlbum) => album.release_mbid ?? album.mbid;
+export const cardId = (album: CatalogueAlbum) => album.original && !album.hasSeparateEdition ? album.mbid : album.release_mbid ?? album.mbid;
 
-export const saveId = (album: CatalogueAlbum) => (album.original ? album.mbid : cardId(album));
+// The original represents the group's library entry even when its link or a prior save names a pressing.
+// One saved as that pressing keeps that entry.
+export const saveId = (album: CatalogueAlbum) => {
+	const pressing = album.release_mbid ?? album.mbid;
+	return album.original && (saved.has('album', album.mbid) || !saved.has('album', pressing)) ? album.mbid : pressing;
+};
+export const saveIds = (album: CatalogueAlbum) => {
+	const id = saveId(album);
+	const alias = album.original ? (id === album.mbid ? album.release_mbid : album.mbid) : null;
+	return { id, ...(alias && alias !== id && { alias }) };
+};
 
 export function cardLines(albums: readonly CatalogueAlbum[]) {
 	const key = (album: CatalogueAlbum) => `${album.title}\n${album.year}`;

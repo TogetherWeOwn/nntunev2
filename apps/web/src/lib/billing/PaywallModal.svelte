@@ -1,3 +1,25 @@
+<script module lang="ts">
+	export function followFullscreen(node: HTMLElement) {
+		const doc = node.ownerDocument;
+		const home = node.parentElement;
+		const move = () => (doc.fullscreenElement ?? home)?.append(node);
+		// The node has already left the page when the cleanup runs, so focus is tracked while it is open.
+		let focusInside = false;
+		const track = (event: FocusEvent) => { focusInside = node.contains(event.target as Node); };
+		if (doc.fullscreenElement) move();
+		doc.addEventListener('fullscreenchange', move);
+		doc.addEventListener('focusin', track);
+		return () => {
+			doc.removeEventListener('fullscreenchange', move);
+			doc.removeEventListener('focusin', track);
+			node.remove();
+			const main = focusInside && doc.activeElement === doc.body ? doc.querySelector<HTMLElement>('main') : null;
+			if (main && !main.hasAttribute('tabindex')) main.tabIndex = -1;
+			main?.focus({ preventScroll: true });
+		};
+	}
+</script>
+
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import {
@@ -17,7 +39,6 @@
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let fallback: HTMLElement | undefined = $state();
-	const view = import('./PaywallDialog.svelte');
 
 	// svelte-ignore state_referenced_locally
 	let remaining = $state<number | null>(model.retryAfterSeconds);
@@ -152,22 +173,56 @@
 	}
 </script>
 
-{#await view then { default: PaywallDialog }}
-	<PaywallDialog bind:dialog {model} {countdownText} {remaining} {announcement}
-		onclose={closed} oncancel={(event) => { event.preventDefault(); close(); }}
-		onclick={backdrop} onkeydown={wrapTab} {upgrade} {retry} {close} />
-{:catch}
-	<section class="nt-wrap" bind:this={fallback}>
-		<p role="alert">{model.headline}. {model.detail}</p>
+{#snippet notice()}
+	<section class="nt-wrap" class:notice={model.nonModal} role={model.nonModal ? 'status' : undefined} bind:this={fallback}
+		{@attach model.nonModal ? followFullscreen : undefined}>
+		<p role={model.nonModal ? undefined : 'alert'}>{model.headline}. {model.detail}</p>
+		{#if model.nonModal && countdownText}
+			<p role="timer" data-testid="paywall-countdown">{countdownText}</p>
+		{/if}
 		{#if model.ctaHref}
 			<a class="nt-button" href={model.ctaHref} onclick={(event) => { upgrade(event); closed(); }}>
 				{model.ctaLabel ?? 'Upgrade your plan'}
 			</a>
 		{/if}
-		{#if model.kind === 'retryable'}
+		{#if !model.nonModal && model.kind === 'retryable'}
 			<button class="nt-button nt-button--ghost" type="button" disabled={remaining !== null && remaining > 0}
 				onclick={() => { retry(); closed(); }}>Retry</button>
 		{/if}
 		<button class="nt-button nt-button--ghost" type="button" onclick={closed}>Not now</button>
 	</section>
-{/await}
+{/snippet}
+
+{#if model.nonModal}
+	{@render notice()}
+{:else}
+	{#await import('./PaywallDialog.svelte') then { default: PaywallDialog }}
+		<PaywallDialog bind:dialog {model} {countdownText} {remaining} {announcement}
+			onclose={closed} oncancel={(event) => { event.preventDefault(); close(); }}
+			onclick={backdrop} onkeydown={wrapTab} {upgrade} {retry} {close} />
+	{:catch}
+		{@render notice()}
+	{/await}
+{/if}
+
+<style>
+	.notice {
+		position: fixed;
+		inset-block-start: var(--nt-topbar-h);
+		inset-inline-start: var(--nt-space-3);
+		z-index: var(--nt-z-toast);
+		inline-size: min(26rem, calc(100% - 2 * var(--nt-space-3)));
+		max-block-size: 45dvh;
+		overflow: auto;
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--nt-space-2);
+		padding: var(--nt-space-3);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+		background: var(--nt-bg-raised);
+		box-shadow: var(--nt-shadow-overlay);
+	}
+
+	.notice p { inline-size: 100%; margin: 0; }
+</style>

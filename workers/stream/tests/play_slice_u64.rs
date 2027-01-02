@@ -548,7 +548,7 @@ struct CachedRig {
 impl CachedRig {
     fn seeded(track: &str, plain: Vec<u8>) -> Self {
         let mut cache = ContentCache::new();
-        cache.put_track(track, plain);
+        cache.put_track_at(track, plain, NOW_UNIX);
         Self {
             pool: Pool::new(1),
             cache,

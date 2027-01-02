@@ -114,6 +114,16 @@ impl Slot {
     }
 }
 
+/// Whether `key` has the form of `Slot::key`: a date and a part of the day.
+pub fn is_slot_key(key: &str) -> bool {
+    key.split_at_checked(10).is_some_and(|(date, part)| {
+        date.bytes().enumerate().all(|(at, b)| match at {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        }) && matches!(part, "-morning" | "-afternoon" | "-evening" | "-night")
+    })
+}
+
 fn jitter(text: &str) -> f64 {
     let hash = text.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
@@ -234,6 +244,7 @@ mod tests {
                     "{offset} {now}"
                 );
                 assert_eq!(Slot::at(slot.start, offset), slot);
+                assert!(is_slot_key(&slot.key()));
                 assert_ne!(Slot::at(slot.start - 1, offset), slot);
             }
         }
