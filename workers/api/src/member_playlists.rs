@@ -338,6 +338,9 @@ const RENAME_FOLDER: &str = "UPDATE public.member_playlist_folders SET name = $3
     WHERE user_id = $1 AND id = $2 RETURNING jsonb_build_object('id', id, 'name', name)::text";
 const DELETE_FOLDER: &str =
     "DELETE FROM public.member_playlist_folders WHERE user_id = $1 AND id = $2";
+const DELETED_IMPORTS: &str =
+    "SELECT ARRAY(SELECT import_key FROM public.member_playlist_deletions \
+    WHERE user_id = $1 AND import_key = ANY($2::text[]))";
 const IMPORT_PLAYLIST: &str = "WITH made AS (INSERT INTO public.member_playlists \
       (id, user_id, name, import_key, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5) \
       ON CONFLICT (user_id, import_key) DO NOTHING RETURNING id) \
@@ -920,8 +923,19 @@ async fn write(
             Outcome::Done(Value::Null)
         }
         Command::Import(items) => {
+            let keys: Vec<_> = items.iter().map(|item| item.local_id.as_str()).collect();
+            let deleted: Vec<String> = tx
+                .query_typed_one(DELETED_IMPORTS, &[text(&user), (&keys, Type::TEXT_ARRAY)])
+                .await
+                .map_err(|_| StoreError)?
+                .try_get(0)
+                .map_err(|_| StoreError)?;
             let mut mapping = Vec::with_capacity(items.len());
             for item in items {
+                if deleted.contains(&item.local_id) {
+                    mapping.push(json!({"local_id": item.local_id, "deleted": true}));
+                    continue;
+                }
                 let (id, made) = claim_import(tx, user, &item.name, &item.local_id, now).await?;
                 if made {
                     let rows = item.tracks.into_iter().map(ImportEntry::Legacy);

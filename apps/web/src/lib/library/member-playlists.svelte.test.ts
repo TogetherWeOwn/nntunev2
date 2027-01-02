@@ -3117,6 +3117,18 @@ it.each([undefined, 1])('keeps repeats when an older import returns track_count 
 	warning.mockRestore();
 });
 
+it('retires a deleted rollback copy alongside a newly confirmed playlist', async () => {
+	prove();
+	legacy.list = [{ id: 'old', title: 'Deleted', trackIds: [MBID(1)] }, { id: 'local-1', title: 'Old mix', trackIds: [] }];
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
+		.mockResolvedValueOnce(Response.json({ playlists: [{ local_id: 'old', deleted: true }, { local_id: 'local-1', id: 'p', track_count: 0 }] }))
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [row('p', 'Old mix')] }));
+	const { memberPlaylists } = await import('./member-playlists.svelte.js');
+	await memberPlaylists.load();
+	await vi.waitFor(() => expect(legacy.dropped).toEqual([['old', 'local-1']]));
+	await vi.waitFor(() => expect(memberPlaylists.playlists.map(({ name }) => name)).toEqual(['Old mix']));
+});
+
 it('drops the device-local playlists after the account confirms them', async () => {
 	prove();
 	legacy.list = [{ id: 'local-1', title: 'Old mix', trackIds: [] }];

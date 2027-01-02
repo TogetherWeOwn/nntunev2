@@ -273,7 +273,7 @@ export class PlaylistClient extends ApiClient {
 		const rows = result?.playlists;
 		if (!Array.isArray(rows) || rows.length !== playlists.length || !playlists.every(({ local_id, track_mbids }, i) => {
 			const row = record(rows[i]);
-			return row?.local_id === local_id.trim() && row.track_count === track_mbids.length;
+			return row?.local_id === local_id.trim() && (row.deleted === true || row.track_count === track_mbids.length);
 		})) {
 			console.warn('Playlist import did not confirm every track. Keeping device copies.');
 			throw invalidPlaylists(200);

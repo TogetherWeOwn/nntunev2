@@ -151,6 +151,41 @@ fn only_a_512_square_jpeg_is_a_cover() {
 }
 
 #[tokio::test]
+async fn rollback_delete_survives_browser_import_retries() {
+    let mut db = connect().await;
+    let alice = format!("alice-{}", rand::random::<u64>());
+    let bob = format!("bob-{}", rand::random::<u64>());
+    seed_owner(&db, &alice).await;
+    seed_owner(&db, &bob).await;
+    let item = |key: &str| ImportRow {
+        local_id: key.into(),
+        name: "Mix".into(),
+        tracks: vec![mbid(1)],
+    };
+    // The rollback API leaves no track count, so the browser retains its copy.
+    let old = done(&mut db, &alice, Command::Import(vec![item("old")])).await;
+    let id = old["playlists"][0]["id"].as_str().unwrap();
+    db.execute(DELETE, &[&alice, &id]).await.unwrap();
+    let retry = || Command::Import(vec![item("old"), item("fresh")]);
+    let result = done(&mut db, &alice, retry()).await;
+    assert_eq!(
+        result["playlists"][0],
+        json!({"local_id":"old","deleted":true})
+    );
+    assert_eq!(result["playlists"][1]["track_count"], 1);
+    assert_eq!(done(&mut db, &alice, retry()).await, result);
+    assert_eq!(
+        done(&mut db, &alice, Command::List).await["playlists"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let other = done(&mut db, &bob, Command::Import(vec![item("old")])).await;
+    assert_eq!(other["playlists"][0]["track_count"], 1);
+}
+
+#[tokio::test]
 async fn playlists_keep_their_order_and_stay_with_their_owner() {
     let mut db = connect().await;
     let ids: String = db

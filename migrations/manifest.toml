@@ -708,3 +708,8 @@ file = "0129_member_device_sessions.sql"
 target = "app"
 sha256 = "1841ad5f8e5b5066ccc9e0727b74175d9b288c842d3c7923d54e077e36dbaa89"
 renamed_from = [{ file = "0126_member_device_sessions.sql", sha256 = "1841ad5f8e5b5066ccc9e0727b74175d9b288c842d3c7923d54e077e36dbaa89" }]
+
+[[migration]]
+file = "0130_member_playlist_deletions.sql"
+target = "app"
+sha256 = "f2a8aa58fa2a91d0f8fd66a7cc5c1a19790cd3f475bc042f3e5e6028fcffc840"
