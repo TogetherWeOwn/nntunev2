@@ -15,7 +15,9 @@ const SNIPPET_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricsQuery {
-    pub words: Vec<String>,
+    /// What was typed, with ASCII punctuation as spaces. PostgreSQL finds the words in it, as it
+    /// does in the lyrics: `is_alphanumeric` also ends a word at marks such as "्" in "प्यार".
+    pub text: String,
     pub limit: usize,
     pub playable: bool,
 }
@@ -79,33 +81,35 @@ pub fn parse_lyrics_query(raw: &str) -> Option<LyricsQuery> {
     }
     let q =
         q.filter(|q| (2..=100).contains(&q.chars().count()) && !q.contains(char::is_control))?;
-    let words: Vec<String> = q
+    let words = q
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect();
+        .count();
     let limit = limit.unwrap_or(5);
-    ((1..=MAX_LIMIT).contains(&limit) && words.len() >= MIN_WORDS).then_some(LyricsQuery {
-        words,
+    ((1..=MAX_LIMIT).contains(&limit) && words >= MIN_WORDS).then(|| LyricsQuery {
+        text: q.replace(|c: char| c.is_ascii_punctuation(), " "),
         limit,
         playable,
     })
 }
 
+// Either spelling can match the index. Use the matching spelling for the snippet and
+// rank, since ts_rank loses word proximity when its top-level operator is OR.
 const MATCH_SQL: &str = "\
-WITH q AS (SELECT to_tsquery('simple', $1) AS every, to_tsquery('simple', $2) AS some)
+WITH forms AS (SELECT plainto_tsquery('simple', $1) AS typed, plainto_tsquery('simple', $2) AS spaced)
 SELECT i.track_id::text AS track_id, coalesce(line.text, '') AS snippet
-FROM (SELECT c.track_id, c.body, ts_rank(to_tsvector('simple', c.body), q.every) AS rank
-      FROM (SELECT i.track_id, i.lrclib_id, i.body
-            FROM public.track_lyrics_index i, q
-            WHERE to_tsvector('simple', i.body) @@ q.every
+FROM (SELECT c.track_id, c.body, matched.every, ts_rank(c.doc, matched.every) AS rank
+      FROM (SELECT i.track_id, i.body, to_tsvector('simple', i.body) AS doc
+            FROM public.track_lyrics_index i, forms
+            WHERE to_tsvector('simple', i.body) @@ (typed || spaced)
               AND coalesce((SELECT value = '1' FROM public.app_settings WHERE key = 'lyrics_enabled'), true)
               AND NOT EXISTS (SELECT 1 FROM public.track_lyrics_takedowns t WHERE t.track_id IN (i.track_id, i.entry_id))
               AND NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns t WHERE t.lrclib_id = i.lrclib_id)
               AND ($3::text[] IS NULL OR i.track_id = ANY($3::text[]::uuid[]))
-            LIMIT 200) c, q
+            LIMIT 200) c, forms,
+           LATERAL (SELECT CASE WHEN c.doc @@ typed THEN typed ELSE spaced END AS every) matched
       ORDER BY rank DESC, c.track_id LIMIT $4) i
-CROSS JOIN q
+CROSS JOIN LATERAL (SELECT i.every, replace(i.every::text, ' & ', ' | ')::tsquery AS some) q
 LEFT JOIN LATERAL (
     SELECT btrim(l.text) AS text
     FROM regexp_split_to_table(i.body, E'\\r?\\n') WITH ORDINALITY AS l(text, n)
@@ -121,14 +125,15 @@ pub(crate) async fn matches(
     only: Option<&EveryPlayable>,
 ) -> Result<Vec<(String, String)>, StoreError> {
     let only = only.map(EveryPlayable::recordings);
-    let (every, some) = (query.words.join(" & "), query.words.join(" | "));
+    // Pasted formatting and Persian half-spaces can stand where the lyrics have a space.
+    let spaced = query.text.replace(|c: char| !c.is_alphanumeric(), " ");
     let limit = i64::try_from(query.limit).map_err(|_| StoreError)?;
     let rows = db
         .query_typed(
             MATCH_SQL,
             &[
-                (&every, Type::TEXT),
-                (&some, Type::TEXT),
+                (&query.text, Type::TEXT),
+                (&spaced, Type::TEXT),
                 (&only, Type::TEXT_ARRAY),
                 (&limit, Type::INT8),
             ],
@@ -171,11 +176,11 @@ mod tests {
     #[test]
     fn the_query_needs_three_words_and_known_parameters() {
         let ok = parse_lyrics_query("q=Hello%2C+is+it++me%3F&limit=10&playable=1").unwrap();
-        assert_eq!(ok.words, ["hello", "is", "it", "me"]);
+        assert_eq!(ok.text, "Hello  is it  me ");
         assert_eq!((ok.limit, ok.playable), (10, true));
         assert_eq!(
-            parse_lyrics_query("q=don%27t+stop+me").unwrap().words,
-            ["don", "t", "stop", "me"]
+            parse_lyrics_query("q=don%27t+stop+me").unwrap().text,
+            "don t stop me"
         );
         assert_eq!(parse_lyrics_query("q=one+two+three").unwrap().limit, 5);
         let long = format!("q={}", "x+".repeat(51));
@@ -213,6 +218,7 @@ mod tests {
             track_id: None,
             explicit: None,
             position: None,
+            other_prints: Vec::new(),
         };
         let found = vec![
             ("b".to_owned(), "line b".to_owned()),

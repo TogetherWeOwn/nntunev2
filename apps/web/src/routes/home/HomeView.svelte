@@ -4,14 +4,13 @@
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
+	import { listener } from '#lib/listener/index.svelte.js';
 	import { artistImagePath } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import MixShelf from '#lib/catalogue/MixShelf.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { artAt, libraryArt } from '#lib/library/art.js';
-	import { loadCollections, type Collection } from '#lib/library/collections.js';
+	import { albumHref, loadCollections, type Collection } from '#lib/library/collections.js';
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { saved } from '#lib/library/saved.svelte.js';
@@ -20,7 +19,7 @@
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import DaylistCard from './DaylistCard.svelte';
 	import QuickAccess from './QuickAccess.svelte';
-	import { albumHref, shelfHref, trackHref } from './links.js';
+	import { shelfHref, trackHref } from './links.js';
 	import { greeting, quickTiles, type Tile } from './quick-access.js';
 
 	let items = $state<LibraryItem[]>([]);
@@ -87,17 +86,19 @@
 		}
 	});
 
-	onMount(() => {
-		void memberPlaylists.load();
-		return mountLibraryRefresher(refresher);
+	$effect(() => {
+		void listener.revision;
+		untrack(() => void memberPlaylists.load());
 	});
+
+	onMount(() => mountLibraryRefresher(refresher));
 
 	async function loadShelves(current: () => boolean): Promise<void> {
 		pending?.abort();
 		const { signal } = (pending = new AbortController());
 		const owner = await account.capture();
 		if (!owner || signal.aborted || !current()) return;
-		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner }, signal });
+		const client = listener.fromSession(owner).api;
 		const active = () => !signal.aborted && owner.isCurrent() && current();
 
 		// The initial Home refresh can establish Library scope after the
@@ -115,9 +116,9 @@
 		});
 
 		const [plays, albums, artists] = await Promise.all([
-			loadRecentPlays(client).catch(() => []),
-			loadCollections(client, 'albums').catch(() => []),
-			loadCollections(client, 'artists').catch(() => []),
+			loadRecentPlays(client, signal).catch(() => []),
+			loadCollections(client, 'albums', signal).catch(() => []),
+			loadCollections(client, 'artists', signal).catch(() => []),
 			saved.settled()
 		]);
 		if (!active()) return;

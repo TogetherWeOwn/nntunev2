@@ -50,6 +50,7 @@ pub async fn enqueue_request<D: FulfilmentDeps>(
         releasing: None,
         settle: None,
         requeues: 0,
+        source_start: None,
     };
     Ok(if deps.store().insert(&job).await? {
         EnqueueOutcome::Queued

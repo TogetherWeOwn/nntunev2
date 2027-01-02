@@ -179,6 +179,19 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         [SONG_A, SONG_B]
     );
 
+    // A playable prefix must never stand in for the whole release.
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute(&format!(
+        "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
+         SELECT '{RELEASE}', '{SONG_A}', 3, n FROM generate_series(1, 500) n"
+    ))
+    .await
+    .unwrap();
+    let (_, prefix) = release_on(&tx, RELEASE).await.unwrap().unwrap();
+    assert_eq!(prefix.len(), 500);
+    assert!(ReleaseTrackHit::positions(RELEASE, &prefix).is_empty());
+    tx.rollback().await.unwrap();
+
     let song_a = target(TargetKind::Recording, SONG_A);
     client
         .batch_execute(
@@ -198,7 +211,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         month,
         NOW,
         "req-a",
-        async || Ok(false),
+        None,
     )
     .await
     .unwrap();
@@ -222,7 +235,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         month,
         NOW,
         "req-x",
-        async || Ok(false),
+        None,
     )
     .await;
     assert_eq!(refused.unwrap(), CreateOutcome::NotFindable);
@@ -243,7 +256,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-x",
-            async || Ok(false),
+            None,
         );
         joined.await.unwrap()
     };
@@ -309,7 +322,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         month,
         NOW,
         "req-y",
-        async || Ok(false),
+        None,
     )
     .await
     .unwrap();
@@ -327,7 +340,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-b",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -342,7 +355,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-r",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -360,7 +373,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-r",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -381,7 +394,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-r",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -400,7 +413,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-z",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -415,7 +428,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-d",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -556,7 +569,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-b2",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -614,7 +627,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-o",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -641,7 +654,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-again",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -653,20 +666,22 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             .unwrap(),
         1
     );
-    assert_eq!(sweep_fulfilled_on(&client, NOW + 5, None).await.unwrap(), 1);
+    assert_eq!(sweep_fulfilled_on(&client, NOW + 5, None).await.unwrap(), 0);
     let queue = admin_requests_on(&client).await.unwrap();
     let status = |id: &str| {
         queue
             .iter()
+            .map(|row| &row.request)
             .find(|row| row.id == id)
             .map(|row| (row.status.clone(), row.resolved_at, row.revision))
             .unwrap()
     };
     assert_eq!(status("req-a"), ("fulfilled".into(), Some(NOW + 5), 1));
-    assert_eq!(status("req-r"), ("fulfilled".into(), Some(NOW + 5), 1));
+    // One shared song never settles the whole release or bypasses its completion notice.
+    assert_eq!(status("req-r"), ("open".into(), None, 0));
     assert_eq!(status("req-b2"), ("open".into(), None, 0));
     assert_eq!(status("req-b").2, 3);
-    assert_eq!(queue[0].id, "req-b2", "open rows sort first");
+    assert_eq!(queue[0].request.id, "req-b2", "open rows sort first");
 
     assert_eq!(
         admin_set_plan_feature_on(
@@ -757,7 +772,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             (NOW + 1, month.1),
             NOW,
             "req-off",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -784,7 +799,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-w",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -807,7 +822,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-w2",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -832,7 +847,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-u",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -854,7 +869,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             month,
             NOW,
             "req-svc",
-            async || Ok(false)
+            None
         )
         .await
         .unwrap(),
@@ -896,9 +911,12 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         admin_plan_features_on(&mut client, ADMIN).await.unwrap(),
         None
     );
-    assert!(!member_sweep_on(&mut client, DELETING, NOW + 6)
-        .await
-        .unwrap());
+    assert_eq!(
+        member_sweep_on(&mut client, DELETING, NOW + 6)
+            .await
+            .unwrap(),
+        0
+    );
     let b2: String = client
         .query_one("SELECT status FROM track_requests WHERE id = 'req-b2'", &[])
         .await
@@ -927,9 +945,9 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap()
         .into_iter()
-        .find(|row| row.id == "req-a")
+        .find(|row| row.request.id == "req-a")
         .unwrap();
-    assert_eq!(a.supporters, 1);
+    assert_eq!(a.request.supporters, 1);
 
     client
         .batch_execute(&format!(
@@ -941,7 +959,8 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap()
         .unwrap();
-    let b2 = queue.iter().find(|row| row.id == "req-b2").unwrap();
+    let rows = queue.iter().map(|row| &row.request);
+    let b2 = rows.into_iter().find(|row| row.id == "req-b2").unwrap();
     assert_eq!(
         (b2.status.as_str(), b2.resolved_at),
         ("fulfilled", Some(NOW + 7))
@@ -989,7 +1008,7 @@ fn spawn_create(
             month_window(NOW),
             NOW,
             new_id,
-            async || Ok(false),
+            None,
         )
         .await
         .unwrap()
@@ -1145,7 +1164,7 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
         month_window(NOW),
         NOW,
         "race-v5",
-        async || Ok(false),
+        None,
     )
     .await
     .unwrap();
@@ -1167,6 +1186,82 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
     assert_eq!(old, 0);
 
     rate_slot_claim_and_deletion_marker_serialize().await;
+    search_shows_every_committed_change_in_order().await;
+}
+
+/// The daily refresh ran before these changes, so a search that reads a copy of
+/// the labels must add them. Two imports can each change half of a result before
+/// either commits. The 24 longer titles fill the page if the short one is lost.
+async fn search_shows_every_committed_change_in_order() {
+    let id = |n: u32| format!("7a1c0e1e-0000-4000-8000-0000000032{n:02x}");
+    let (short, first, second) = (id(0), id(0xa1), id(0xa2));
+    let mut client = race_connect().await;
+    let longer: String = (1..=24)
+        .map(|n| format!("('{}', '{second}', 'Quillwort Hits', 2000),", id(n)))
+        .collect();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{first}', 'Before'), ('{second}', 'Other');
+             INSERT INTO mb_release (mbid, artist_mbid, title, year) VALUES {longer} \
+               ('{short}', '{first}', 'Quillwort', 2000);
+             SELECT mb_refresh_search();"
+        ))
+        .await
+        .unwrap();
+    let row =
+        |n: u32, title: &str, artist: &str| (id(n), title.to_string(), Some(artist.to_string()));
+    let page = |title: &str, artist: &str, ties: std::ops::RangeInclusive<u32>| {
+        std::iter::once(row(0, title, artist))
+            .chain(ties.map(|n| row(n, "Quillwort Hits", "Other")))
+            .take(20)
+            .collect::<Vec<_>>()
+    };
+    let (one, two) = (race_connect().await, race_connect().await);
+    for (artist, title, rename_first) in
+        [("After", "Quillworts", true), ("Again", "Quillwort", false)]
+    {
+        let rename =
+            format!("BEGIN; UPDATE mb_artist SET name = '{artist}' WHERE mbid = '{first}'");
+        let retitle =
+            format!("BEGIN; UPDATE mb_release SET title = '{title}' WHERE mbid = '{short}'");
+        one.batch_execute(&rename).await.unwrap();
+        two.batch_execute(&retitle).await.unwrap();
+        let (earlier, later) = if rename_first {
+            (&one, &two)
+        } else {
+            (&two, &one)
+        };
+        earlier.batch_execute("COMMIT").await.unwrap();
+        later.batch_execute("COMMIT").await.unwrap();
+        let hits = found(&mut client, "quillwort").await;
+        assert_eq!(hits, page(title, artist, 1..=24));
+        assert_eq!(found(&mut client, artist).await, hits[..1]);
+    }
+    assert!(found(&mut client, "before").await.is_empty());
+
+    client
+        .batch_execute(&format!(
+            "UPDATE mb_release SET artist_mbid = '{second}' WHERE mbid = '{short}';
+             DELETE FROM mb_release WHERE mbid = '{}';
+             DELETE FROM mb_artist WHERE mbid = '{first}';
+             INSERT INTO mb_release (mbid, title) VALUES ('{}', '100% Quillwort_');",
+            id(1),
+            id(0x30)
+        ))
+        .await
+        .unwrap();
+    let moved = page("Quillwort", "Other", 2..=24);
+    assert_eq!(found(&mut client, "quillwort").await, moved);
+    assert!(found(&mut client, "again").await.is_empty());
+    let unnamed = (id(0x30), "100% Quillwort_".to_string(), None);
+    assert_eq!(found(&mut client, "0% quillwort_").await, [unnamed]);
+}
+
+async fn found(client: &mut Client, query: &str) -> Vec<(String, String, Option<String>)> {
+    let hits = search_releases_on(client, query).await.unwrap();
+    hits.into_iter()
+        .map(|hit| (hit.mbid, hit.title, hit.artist_name))
+        .collect()
 }
 
 async fn await_lock_waiters(observer: &Client, n: i64) {
@@ -1326,17 +1421,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         (Y, "rq-y", spent),
     ] {
         let wanted = target(TargetKind::Recording, mbid);
-        let made = create_on(
-            &mut client,
-            Q,
-            &wanted,
-            pro.clone(),
-            STALE,
-            NOW,
-            id,
-            async || Ok(false),
-        )
-        .await;
+        let made = create_on(&mut client, Q, &wanted, pro.clone(), STALE, NOW, id, None).await;
         assert_eq!(made.unwrap(), outcome);
     }
     let created = "rq-x";
@@ -1356,7 +1441,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         STALE,
         NOW,
         "rq-w",
-        async || Ok(false),
+        None,
     )
     .await;
     assert_eq!(retry.unwrap(), CreateOutcome::Created("rq-w".into()));
@@ -1378,7 +1463,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         STALE,
         NOW,
         "rq-x2",
-        async || Ok(false),
+        None,
     )
     .await;
     assert_eq!(open.unwrap(), CreateOutcome::Created("rq-x2".into()));
@@ -1403,11 +1488,9 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         async move {
             let wanted = target(TargetKind::Recording, mbid);
             let mut db = connect_to("nntune_request_quota_ci").await;
-            create_on(&mut db, user, &wanted, cap, month, NOW, id, async || {
-                Ok(false)
-            })
-            .await
-            .unwrap()
+            create_on(&mut db, user, &wanted, cap, month, NOW, id, None)
+                .await
+                .unwrap()
         }
     };
     assert_eq!(ask("rq-plain", Y, "rq-p").await, CreateOutcome::NotEligible);
@@ -1461,7 +1544,7 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
         .await
         .unwrap()
         .into_iter()
-        .map(|row| row.id)
+        .map(|row| row.request.id)
         .collect();
     assert_eq!(order, ["ord-two", "ord-old", "ord-mid", "ord-new"]);
 
@@ -1511,12 +1594,18 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
     client.batch_execute(&format!(
         "INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{OTHER_RELEASE}', '{SONG_A}', 2, 1)"
     )).await.unwrap();
-    assert!(
-        resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(OTHER_RELEASE))
-            .await
-            .unwrap()
-            .is_none(),
-        "a repeated recording needs a disc and track before it can enter the queue"
+    // Without a position, a recording the release lists twice is asked for anywhere on it.
+    let anywhere = resolve_target_on(&client, TargetKind::Recording, SONG_A, Some(OTHER_RELEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            anywhere.release_mbid.as_deref(),
+            anywhere.place,
+            anywhere.unique_place
+        ),
+        (Some(OTHER_RELEASE), None, None)
     );
     let single = resolve_selection_on(
         &client,
@@ -1553,18 +1642,9 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
             .batch_execute("UPDATE plan_features SET enabled = TRUE WHERE plan_id = 'plus'")
             .await
             .unwrap();
-        create_on(
-            &mut client,
-            user,
-            target,
-            allowance,
-            month,
-            NOW,
-            id,
-            async || Ok(false),
-        )
-        .await
-        .unwrap();
+        create_on(&mut client, user, target, allowance, month, NOW, id, None)
+            .await
+            .unwrap();
     }
     let saved = target_states_on(&client, ADMIN, &[(TargetKind::Recording, SONG_A.into())])
         .await
@@ -1573,21 +1653,24 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
     assert_eq!(saved[0].requested_place, second);
     let mut other_position = single.clone();
     other_position.place = first;
-    assert_eq!(
-        create_on(
-            &mut client,
-            ADMIN,
-            &other_position,
-            Allowance::Unlimited,
-            month,
-            NOW,
-            "unused",
-            async || Ok(false)
-        )
-        .await
-        .unwrap(),
-        CreateOutcome::SharedRequest
-    );
+    // Neither another position nor the release without one is the placed choice.
+    for target in [&other_position, &anywhere] {
+        assert_eq!(
+            create_on(
+                &mut client,
+                ADMIN,
+                target,
+                Allowance::Unlimited,
+                month,
+                NOW,
+                "unused",
+                None
+            )
+            .await
+            .unwrap(),
+            CreateOutcome::SharedRequest
+        );
+    }
     let rows = client
         .query(
             "SELECT user_id, release_mbid, medium_no, track_no FROM track_request_supporters \
@@ -1641,7 +1724,7 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
                 month,
                 NOW,
                 "unused",
-                async || Ok(false)
+                None
             )
             .await
             .unwrap(),
@@ -1653,6 +1736,123 @@ async fn the_queue_puts_more_requesters_first_then_the_oldest_and_keeps_each_cho
         .unwrap();
     assert_eq!(saved[0].requested_release.as_deref(), Some(RELEASE));
     assert_eq!(saved[0].requested_place, None);
+
+    // The owner's queue lists each choice still waited for once, the most wanted first. A member
+    // who never chose an edition reads as that, and one leaving wants nothing.
+    const GONE_RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000003";
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at) VALUES \
+               ('tr-same', 'tr-same@example.test', 1), ('tr-gone', 'tr-gone@example.test', 1), \
+               ('tr-legacy', 'tr-legacy@example.test', 1);
+             INSERT INTO track_request_supporters \
+               (request_id, user_id, requested_at, release_mbid, medium_no, track_no) VALUES \
+               ('ord-song', 'tr-same', {NOW} + 1, '{OTHER_RELEASE}', 2, 1), \
+               ('ord-song', 'tr-gone', {NOW} + 2, '{GONE_RELEASE}', 1, 4), \
+               ('ord-song', 'tr-legacy', {NOW} + 3, NULL, NULL, NULL), \
+               ('ord-song', '{DELETING}', 1, '{RELEASE}', 1, 2);"
+        ))
+        .await
+        .unwrap();
+    let song = async || {
+        let queue = admin_requests_on(&client).await.unwrap();
+        let row = queue.into_iter().find(|row| row.request.id == "ord-song");
+        let row = row.unwrap();
+        let wanted: Vec<_> = row
+            .wanted
+            .into_iter()
+            .map(|c| (c.release_mbid, c.place, c.published))
+            .collect();
+        (row.reopened, wanted)
+    };
+    let want = |release: Option<&str>, place| (release.map(str::to_string), place, false);
+    let everyone = [
+        want(Some(OTHER_RELEASE), second),
+        want(Some(RELEASE), first),
+        want(Some(RELEASE), None),
+        want(
+            Some(GONE_RELEASE),
+            Some(Place {
+                medium_no: 1,
+                track_no: 4,
+            }),
+        ),
+        want(None, None),
+    ];
+    assert_eq!(song().await, (false, everyone.to_vec()));
+
+    // Only a start nobody confirmed asks for an upload, and only for the edition it was sent for.
+    let failed = async |key: &str, target: &str, reason: &str| {
+        let sql = format!(
+            "INSERT INTO fulfilment_jobs (request_id, holds_slot, job) VALUES ('{key}', FALSE, \
+               jsonb_build_object('request_id', '{key}', 'target', jsonb_build_object('kind', 'release', \
+                 'mbid', '{target}'), 'origin', 'human', 'priority', 100, 'attempts', 0, 'due_at', 1, \
+                 'created_at', 1, 'updated_at', 1, 'version', 0, 'last_error', NULL, \
+                 'state', jsonb_build_object('state', 'failed', 'reason', '{reason}'))); \
+             INSERT INTO fulfilment_job_requests VALUES ('{key}', '{key}')"
+        );
+        client.batch_execute(&sql).await.unwrap();
+    };
+    let unconfirmed = async || {
+        let queue = admin_requests_on(&client).await.unwrap();
+        (queue.into_iter())
+            .flat_map(|row| {
+                let own = row.start_unconfirmed.then(|| row.request.id.clone());
+                let choices = row.wanted.into_iter().filter(|c| c.start_unconfirmed);
+                own.into_iter()
+                    .chain(choices.map(|c| c.release_mbid.unwrap()))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (sent, other) = ("source_start_unconfirmed", "source_job_failed");
+    failed(&format!("ord-song.{RELEASE}"), RELEASE, other).await;
+    failed("ord-old", "7a1c0e1e-0000-4000-8000-0000000000d2", other).await;
+    assert!(unconfirmed().await.is_empty());
+    failed(&format!("ord-song.{OTHER_RELEASE}"), OTHER_RELEASE, sent).await;
+    failed("ord-new", "7a1c0e1e-0000-4000-8000-0000000000d1", sent).await;
+    assert_eq!(unconfirmed().await, [OTHER_RELEASE, "ord-new"]);
+    client
+        .batch_execute(&format!(
+            "INSERT INTO track_request_notices (request_id, user_id, created_at) VALUES \
+               ('ord-song', '{ADMIN}', 1), ('ord-song', '{MEMBER}', 1);"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        song().await,
+        (false, [2, 0, 3, 4].map(|i| everyone[i].clone()).to_vec()),
+        "a choice two members made waits until both have it, and then counts one of them"
+    );
+    let resolve = async |sql: &str| {
+        let sql = format!("UPDATE track_requests SET {sql} WHERE id = 'ord-song'");
+        client.batch_execute(&sql).await.unwrap();
+    };
+    resolve(&format!("resolved_by = '{ADMIN}'")).await;
+    assert_eq!(song().await, (true, everyone.to_vec()), "reopened by hand");
+    assert_eq!(
+        unconfirmed().await,
+        ["ord-new"],
+        "an upload closes no reopened request"
+    );
+    let nobody = "DELETE FROM track_request_supporters WHERE request_id = 'ord-new'";
+    client.batch_execute(nobody).await.unwrap();
+    assert!(unconfirmed().await.is_empty(), "nobody waits for it");
+    resolve(&format!("status = 'fulfilled', resolved_at = {NOW}")).await;
+    assert_eq!(
+        song().await,
+        (false, vec![]),
+        "a closed request wants nothing"
+    );
+
+    let releases = [OTHER_RELEASE, GONE_RELEASE, "not-an-id"].map(str::to_string);
+    let names = edition_names_on(&client, &releases).await.unwrap();
+    let single = EditionName {
+        title: "Fixture Single".into(),
+        disambiguation: None,
+        year: Some(2002),
+    };
+    assert_eq!(names, HashMap::from([(OTHER_RELEASE.to_string(), single)]));
 }
 
 /// Follow a merged ID by one hop only while `filled_sequence` matches the
@@ -1818,4 +2018,230 @@ async fn a_login_refused_the_redirects_skips_them() {
     .unwrap();
     assert_eq!(read(Entity::Recording, OLD).await, survivor);
     tx.rollback().await.unwrap();
+}
+
+const CONTRACT_DB: &str = "nntune_track_requests_contract_ci";
+
+async fn seed_contract_db(
+    client: &Client,
+    seed: &crate::track_requests::store_contract::RequestStoreSeed,
+) {
+    client
+        .batch_execute(
+            "DELETE FROM fulfilment_job_requests; \
+             DELETE FROM fulfilment_jobs; \
+             DELETE FROM track_request_notices; \
+             DELETE FROM track_request_supporters; \
+             DELETE FROM track_requests; \
+             DELETE FROM library WHERE idempotency_key LIKE 'contract-%'; \
+             DELETE FROM plan_features; \
+             DELETE FROM plans WHERE id LIKE 'tier-%';",
+        )
+        .await
+        .unwrap();
+    let mut sql = String::new();
+    for plan in &seed.plans {
+        sql.push_str(&format!(
+            "INSERT INTO plans (id, price_cents, stream_hours_month, max_concurrent_streams) \
+             VALUES ('{}', {}, {}, {}) \
+             ON CONFLICT (id) DO UPDATE SET \
+               price_cents = EXCLUDED.price_cents, \
+               stream_hours_month = EXCLUDED.stream_hours_month, \
+               max_concurrent_streams = EXCLUDED.max_concurrent_streams;\n",
+            plan.id, plan.price_cents, plan.stream_hours_month, plan.max_concurrent_streams
+        ));
+    }
+    for row in &seed.plan_features {
+        let quota = row
+            .monthly_quota
+            .map_or_else(|| "NULL".to_string(), |q| q.to_string());
+        sql.push_str(&format!(
+            "INSERT INTO plan_features (plan_id, feature, enabled, monthly_quota, updated_at, \
+             updated_by, revision) VALUES ('{}', 'track_requests', {}, {}, {}, NULL, {});\n",
+            row.plan_id, row.enabled, quota, row.updated_at, row.revision
+        ));
+    }
+    for user in &seed.users {
+        let deleting = if user.deleting { "now()" } else { "NULL" };
+        sql.push_str(&format!(
+            "INSERT INTO users (id, email, created_at, role, deleting_at) \
+             VALUES ('{}', '{}@example.test', 1, '{}', {deleting}) \
+             ON CONFLICT (id) DO UPDATE SET \
+               email = EXCLUDED.email, \
+               role = EXCLUDED.role, \
+               deleting_at = EXCLUDED.deleting_at;\n",
+            user.id, user.id, user.role
+        ));
+    }
+    for req in &seed.requests {
+        let artist = req
+            .artist_name
+            .as_deref()
+            .map_or_else(|| "NULL".to_string(), |a| format!("'{a}'"));
+        let resolved = req
+            .resolved_at
+            .map_or_else(|| "NULL".to_string(), |t| t.to_string());
+        sql.push_str(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, artist_name, \
+             status, created_at, resolved_at, revision) VALUES \
+             ('{}', '{}', '{}', '{}', {artist}, '{}', {}, {resolved}, {});\n",
+            req.id,
+            req.kind.as_str(),
+            req.mbid,
+            req.title,
+            req.status,
+            req.created_at,
+            req.revision
+        ));
+    }
+    for sup in &seed.supporters {
+        sql.push_str(&format!(
+            "INSERT INTO track_request_supporters (request_id, user_id, requested_at) \
+             VALUES ('{}', '{}', {});\n",
+            sup.request_id, sup.user_id, sup.requested_at
+        ));
+    }
+    for job in &seed.job_states {
+        let req = seed
+            .requests
+            .iter()
+            .find(|r| r.id == job.request_id)
+            .expect("job_state must reference a seeded request");
+        let payload = serde_json::json!({
+            "request_id": job.request_id,
+            "target": {"kind": req.kind.as_str(), "mbid": req.mbid},
+            "origin": "human",
+            "priority": 100,
+            "state": {"state": job.state},
+            "attempts": 0,
+            "due_at": req.created_at,
+            "created_at": req.created_at,
+            "updated_at": req.created_at,
+            "version": 0,
+            "last_error": null,
+        });
+        sql.push_str(&format!(
+            "INSERT INTO fulfilment_jobs (request_id, job, holds_slot) \
+             VALUES ('{}', '{}', FALSE);\n\
+             INSERT INTO fulfilment_job_requests (request_id, job_id) \
+             VALUES ('{}', '{}');\n",
+            job.request_id, payload, job.request_id, job.request_id
+        ));
+    }
+    for (idx, (kind, mbid)) in seed.shared_audio.iter().enumerate() {
+        let (rel, recs) = match kind {
+            TargetKind::Release => (format!("'{mbid}'"), "'{}'::text[]".to_string()),
+            TargetKind::Recording => ("NULL".to_string(), format!("ARRAY['{mbid}']")),
+        };
+        sql.push_str(&format!(
+            "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+             VALUES ('contract-shared-{idx}', 'contract-shared-{idx}', NULL, {rel}, {recs});\n"
+        ));
+    }
+    for (idx, (user, kind, mbid)) in seed.own_audio.iter().enumerate() {
+        let (rel, recs) = match kind {
+            TargetKind::Release => (format!("'{mbid}'"), "'{}'::text[]".to_string()),
+            TargetKind::Recording => ("NULL".to_string(), format!("ARRAY['{mbid}']")),
+        };
+        sql.push_str(&format!(
+            "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+             VALUES ('contract-own-{idx}', 'contract-own-{idx}', '{user}', {rel}, {recs});\n"
+        ));
+    }
+    if !sql.is_empty() {
+        client.batch_execute(&sql).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn fake_and_postgres_request_stores_obey_the_shared_contract() {
+    use crate::track_requests::store_contract::{diff_observations, observe, scenarios};
+
+    let admin = connect_to("postgres").await;
+    admin
+        .batch_execute(&format!(
+            "DROP DATABASE IF EXISTS {CONTRACT_DB} WITH (FORCE)"
+        ))
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!(
+            "CREATE DATABASE {CONTRACT_DB} TEMPLATE nntune_track_requests_ci"
+        ))
+        .await
+        .unwrap();
+
+    let mut all_diffs = Vec::new();
+    let result = async {
+        let client = connect_to(CONTRACT_DB).await;
+        let pg_store = crate::worker_entry::unpooled_playback_store_for_postgres_test(|| async {
+            Ok(connect_to(CONTRACT_DB).await)
+        });
+        let mut verify_queue = Vec::new();
+        for scenario in scenarios() {
+            seed_contract_db(&client, &scenario.seed).await;
+            let fake_store = crate::handlers::tests::fake_request_store(&scenario.seed);
+            let pg_obs = observe(&pg_store, &scenario.query).await;
+            let fake_obs = observe(&fake_store, &scenario.query).await;
+            all_diffs.extend(diff_observations(
+                scenario.name,
+                "fake",
+                &fake_obs,
+                "postgres",
+                &pg_obs,
+            ));
+            verify_queue.push((scenario.verify, pg_obs, fake_obs));
+        }
+        assert!(
+            all_diffs.is_empty(),
+            "FakeStore and Postgres diverged:\n{}",
+            all_diffs.join("\n")
+        );
+        for (verify, pg_obs, fake_obs) in verify_queue {
+            verify(&pg_obs);
+            verify(&fake_obs);
+        }
+        let member_scenario = scenarios()
+            .into_iter()
+            .find(|s| s.name == "member_bounds_ties_and_isolation")
+            .unwrap();
+        seed_contract_db(&client, &member_scenario.seed).await;
+        client
+            .batch_execute("UPDATE users SET role = 'admin' WHERE id = 'member-a'")
+            .await
+            .unwrap();
+        let owner_progress = crate::request_fulfilment::owner_progress(&client, "member-a")
+            .await
+            .unwrap();
+        let mut progress_keys: Vec<&str> = owner_progress.keys().map(String::as_str).collect();
+        progress_keys.sort();
+        assert_eq!(
+            progress_keys,
+            ["req--0", "req--1", "req-0a", "req-9z", "req-A1"]
+        );
+        drop(client);
+    };
+
+    let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(result)).await;
+    let _ = admin
+        .batch_execute(&format!(
+            "DROP DATABASE IF EXISTS {CONTRACT_DB} WITH (FORCE)"
+        ))
+        .await;
+    match outcome {
+        Ok(()) => assert!(
+            all_diffs.is_empty(),
+            "FakeStore and Postgres diverged:\n{}",
+            all_diffs.join("\n")
+        ),
+        Err(payload) => {
+            if !all_diffs.is_empty() {
+                eprintln!(
+                    "FakeStore vs Postgres divergences:\n{}",
+                    all_diffs.join("\n")
+                );
+            }
+            std::panic::resume_unwind(payload);
+        }
+    }
 }

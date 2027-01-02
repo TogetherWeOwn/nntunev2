@@ -108,8 +108,10 @@ describe('sleep timer cancel and re-arm', () => {
 		timer.trackEnded();
 		expect(timer.tracksElapsed).toBe(2);
 
+		state.now += 12_000;
 		timer.start(duration(30_000));
 		expect(timer.mode).toEqual(duration(30_000));
+		expect(timer.progress).toEqual({ kind: 'duration', remainingMs: 30_000 });
 		expect(timer.tracksElapsed).toBe(0);
 
 		state.now += 30_000;

@@ -130,14 +130,17 @@ def check_lookups(db):
         raise RefreshError("projection_lookup_missing")
 
 
-def project(db, scope, timestamp):
+Projection = dict[str, dict[tuple[bytes, ...], bytes]]
+
+
+def project(db, scope, timestamp) -> Projection:
     check_lookups(db)
     db.execute("DELETE FROM scope")
     db.executemany("INSERT INTO scope VALUES (?,?)", scope)
-    result = {}
+    result: Projection = {}
     size = 0
     for table, query in projection_sql().items():
-        keyed = {}
+        keyed: dict[tuple[bytes, ...], bytes] = {}
         for key, line, length in curated(db, table, query, timestamp):
             if key in keyed:
                 raise RefreshError("duplicate_curated_key")

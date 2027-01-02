@@ -1,16 +1,16 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
+import { listener, probeSignedOut, type ListenerOwner } from '../listener/index.svelte.js';
 import { untrack } from 'svelte';
-import { ApiClient, ApiError } from '../api/client.js';
-import { observeAccountSession, signInSettled, type AccountSession } from '../auth-fence.js';
+import { type ApiClient, ApiError } from '../api/client.js';
+import type { AccountSession } from '../auth-fence.js';
 import { otherSignIn, saved, type SavedItem } from '../library/saved.svelte.js';
-import { getMixes, type Mixes } from './mixes-client.js';
+import { getMixes, type OwnedMixes } from './mixes-client.js';
 
 export type MixSelection = { owner: AccountSession; following: string[] };
 export type MixLibrary = MixSelection & { items: SavedItem[] };
 
 type MixesState =
 	| { kind: 'idle' | 'loading' | 'signin' }
-	| { kind: 'ready'; data: Mixes; library: MixSelection; following: string[]; readAt: number }
+	| { kind: 'ready'; data: OwnedMixes; library: MixSelection; following: string[]; readAt: number }
 	| { kind: 'error'; reference?: string };
 
 const FRESH_MS = 60_000;
@@ -71,42 +71,31 @@ export async function openMixLibrary(owner: AccountSession, client: ApiClient, s
 function createMixesStore() {
 	let state = $state.raw<MixesState>({ kind: 'idle' });
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(clear);
+	listener.onSwitch((reason) => { if (reason !== 'expired') clear(); });
 
 	function clear() {
 		abort?.abort();
 		state = { kind: 'idle' };
 	}
 
-	async function withoutOwner(signal: AbortSignal): Promise<MixesState> {
-		try {
-			await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }).getMemberSettings(signal);
-			return { kind: 'error' };
-		} catch (cause) {
-			if (!(cause instanceof ApiError)) return { kind: 'error' };
-			return cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause.requestId };
-		}
-	}
-
 	async function load(retry = false, selection?: MixSelection) {
-		account.prepare();
 		abort?.abort();
 		const previous = state;
 		state = { kind: 'loading' };
 		const { signal } = (abort = new AbortController());
+		let active: ListenerOwner | undefined;
 		try {
-			await signInSettled(signal);
-			const owner = await account.capture();
+			active = await listener.acquire(signal);
 			if (signal.aborted) return;
-			if (!owner) {
-				const result = await withoutOwner(signal);
+			if (!active) {
+				const result = await probeSignedOut(signal);
 				if (!signal.aborted) state = result;
 				return;
 			}
-			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+			const { session: owner, api: client } = active;
 			// A direct mix URL has no Home snapshot. Never reuse a previous listener's follows.
 			const library = selection?.owner === owner ? selection : await openMixLibrary(owner, client, signal);
-			if (signal.aborted || !owner.isCurrent()) return;
+			if (signal.aborted || !active.ensureCurrent()) return;
 			// A return from an artist page can change the mix even within its freshness window.
 			const { following } = library;
 			if (!retry && previous.kind === 'ready' && previous.library.owner === owner &&
@@ -114,11 +103,11 @@ function createMixesStore() {
 				state = { ...previous, library };
 				return;
 			}
-			const data = await getMixes(client, following, signal);
-			if (signal.aborted || !owner.isCurrent()) return;
+			const data = await getMixes(active, following, signal);
+			if (signal.aborted || !active.ensureCurrent()) return;
 			state = { kind: 'ready', data, library, following, readAt: Date.now() };
 		} catch (cause) {
-			if (signal.aborted) return;
+			if (signal.aborted || (active && !active.ensureCurrent())) return;
 			state = cause instanceof ApiError && cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		}
 	}
@@ -130,12 +119,6 @@ function createMixesStore() {
 		/** The listener's follows changed after this mix was asked for. */
 		get outdated() {
 			return state.kind === 'ready' && !same(state.following, state.library.following);
-		},
-		/** Another tab can change the account while these mixes stay open. Their songs then play for nobody, and the new listener's mixes load. */
-		act(run: (session: AccountSession) => unknown): void {
-			if (state.kind !== 'ready') return;
-			const { owner } = state.library;
-			void (owner.isCurrent() ? run(owner) : load());
 		},
 		clear,
 		load

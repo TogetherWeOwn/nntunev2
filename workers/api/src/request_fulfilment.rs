@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod dedupe_tests;
 mod deps;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
@@ -11,6 +13,11 @@ mod handoff;
 #[cfg(test)]
 mod handoff_tests;
 pub mod import;
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+mod import_failure;
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) mod import_store;
 #[cfg(test)]
@@ -28,12 +35,16 @@ pub(crate) mod manual_album;
 mod manual_album_tests;
 mod matching;
 #[cfg(test)]
+mod matching_connection_tests;
+#[cfg(test)]
 mod matching_tests;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub mod memory;
 #[cfg(test)]
 mod memory_tests;
 mod mirror;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod mirror_compact_postgres_tests;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod mirror_postgres_tests;
 #[cfg(test)]
@@ -96,6 +107,9 @@ pub(crate) mod service_admission;
 mod settle;
 #[cfg(test)]
 mod settle_tests;
+pub mod source_record;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod source_record_postgres_tests;
 pub(crate) mod stored_import;
 #[cfg(test)]
 mod stored_import_tests;
@@ -124,7 +138,9 @@ pub use live::{match_live, start_live, Admission, LiveMatch, LiveStart, LIVE_PRI
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
-pub(crate) use postgres::{owner_progress, retry_owner_request, OwnerProgress};
+pub(crate) use postgres::{
+    follow_up_jobs, owner_progress, published, retry_owner_request, OwnerProgress,
+};
 pub use pull::{
     download_request, held_to, verify_stream, VerifiedFile, DIGEST_RESERVED, MAX_FILE_BYTES,
 };
@@ -144,7 +160,7 @@ pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};
 const OWNERLESS_CATALOGUE_SQL: &str = "SELECT 1 FROM public.storage_library_namespaces
     WHERE (environment_id, id) = ($1::text::uuid, $2::text::uuid) AND owner_id IS NULL";
 
-use nntune_music_source::SourceTrack;
+use nntune_music_source::{SourceTrack, StartId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,6 +415,9 @@ pub struct FulfilmentJob {
     pub settle: Option<Settle>,
     #[serde(default)]
     pub requeues: u32,
+    /// The start this job sent last. The record of starts says whether its slot is free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_start: Option<StartId>,
 }
 
 /// How far the automatic check has walked a held job's releases, so that no
@@ -453,28 +472,30 @@ fn human_priority() -> i16 {
     Origin::Human.priority()
 }
 
+impl TargetKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Release => "release",
+        }
+    }
+}
+
 pub fn auto_popular_request_id(target: &Target) -> String {
-    let kind = match target.kind {
-        TargetKind::Recording => "recording",
-        TargetKind::Release => "release",
-    };
+    let kind = target.kind.as_str();
     format!("auto-popular.{kind}.{}", target.mbid.to_ascii_lowercase())
 }
 
 const FOLLOW_UP: &str = "follow-up.";
 
-#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
 const TRANSIENT: [&str; 2] = ["source_unavailable", "source_throttled"];
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
-fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
-    let mbid = recording_mbid.to_ascii_lowercase();
+fn follow_up(kind: TargetKind, mbid: &str, now: i64) -> FulfilmentJob {
+    let mbid = mbid.to_ascii_lowercase();
     FulfilmentJob {
-        request_id: format!("{FOLLOW_UP}recording.{mbid}"),
-        target: Target {
-            kind: TargetKind::Recording,
-            mbid,
-        },
+        request_id: format!("{FOLLOW_UP}{}.{mbid}", kind.as_str()),
+        target: Target { kind, mbid },
         origin: Origin::AutoPopular,
         priority: Origin::AutoPopular.priority(),
         state: State::Queued,
@@ -487,7 +508,12 @@ fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
         releasing: None,
         settle: None,
         requeues: 0,
+        source_start: None,
     }
+}
+
+fn is_edition_repair(job: &FulfilmentJob) -> bool {
+    job.target.kind == TargetKind::Release && is_follow_up(job)
 }
 
 fn is_follow_up(job: &FulfilmentJob) -> bool {
@@ -503,11 +529,15 @@ pub trait FulfilmentStore {
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
+    /// Whether an open request still waits on this job, or it never had a request of its own.
+    async fn still_wanted(&self, request_id: &str) -> Result<bool, StoreError>;
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;
     /// Jobs for any of these targets that are not playable yet.
     async fn unfinished_for(&self, targets: &[Target]) -> Result<Vec<FulfilmentJob>, StoreError>;
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError>;
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
+    /// The start of every job that sent one, in any state.
+    async fn source_starts(&self) -> Result<Vec<StartId>, StoreError>;
     async fn jobs_pulling(&self) -> Result<u32, StoreError>;
     async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError>;
     async fn find_by_source_job(

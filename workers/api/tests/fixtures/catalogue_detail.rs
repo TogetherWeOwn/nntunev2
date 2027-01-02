@@ -39,6 +39,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         track_id: None,
         explicit: None,
         position: None,
+        other_prints: Vec::new(),
     };
     let artist_page = Page::Artist(ArtistPage {
         albums: vec![ArtistAlbum {
@@ -47,6 +48,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
             track_count: 3,
             reissue: false,
             original: true,
+            issued: None,
         }],
         candidates: (1..=12).map(hit).collect(),
         pool: Vec::new(),
@@ -164,6 +166,9 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
             subtitle: String::new(),
             art_url: Some(group_art),
             album_mbid: None,
+            release_mbid: None,
+            position: None,
+            other_prints: Vec::new(),
             available: None,
             explicit: None,
             artists: Vec::new(),
@@ -183,7 +188,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     // Nothing playable: the earliest edition.
     agree(&h, 500);
     let copy = |recording: u32, release: u32, track: &str| {
-        (mbid(recording), crate::catalogue::Audio { release: Some(mbid(release)), track_id: Some(track.into()), position: None })
+        (mbid(recording), crate::catalogue::Audio { release: Some(mbid(release)), track_id: Some(track.into()), position: Some((1, i16::try_from(recording - 1000).unwrap())) })
     };
     // Song 1 is on the reprint and the remaster, song 2 on the remaster and an
     // edition past the cut (700), song 3 on a compilation outside the album.

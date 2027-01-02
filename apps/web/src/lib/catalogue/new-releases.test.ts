@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Reader } from './client.js';
+import type { ListenerOwner } from '../listener/ownership.js';
 import { readReleaseShelf } from './new-releases.js';
 
 const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -12,8 +12,8 @@ function shelf(pages: Record<string, unknown>, artists: string[], playableOnly: 
 		const page = pages[query.get('cursor') ?? (query.has('artists') ? 'followed' : 'first')];
 		if (!page) throw new Error('down');
 		return page;
-	} } as unknown as Reader;
-	return readReleaseShelf(client, artists, playableOnly, new AbortController().signal).then((found) => found.map((release) => release.mbid));
+	} } ;
+	return readReleaseShelf({ api: client } as unknown as ListenerOwner, artists, playableOnly, new AbortController().signal).then((found) => found.map((release) => release.mbid));
 }
 
 describe('Home new releases', () => {

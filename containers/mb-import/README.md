@@ -166,6 +166,23 @@ history before renewing the start time. If the route can silently switch,
 the primary can be restored in place, or that proof is unavailable,
 keep admission closed. Never generate a new pin from the suspect target.
 
+### The API's coordinator login
+
+The API is the coordinator's publisher half. Its `MB_PLACEMENT_DB` login gets its
+rights on the mirror primary from
+[placement_coordinator_grants.sql](placement_coordinator_grants.sql) and loses them
+through [placement_coordinator_revert.sql](placement_coordinator_revert.sql). Keep
+it apart from the replay login. It can count claims, bind and retire them, hold the
+gate for a reference write and read the columns a publication rereads. It cannot
+install or open the gate, delete a row or change the catalogue. The file pins the
+primary the way `MB_PLACEMENT_AUTHORITY` pins `mirror`, so a standby, a copy or
+another start gets no grant. The pins are checked only when the file runs, and they
+do not say where the API's binding leads. After a restart or restore the gate's own
+rules decide whether it may open.
+`bash containers/mb-import/tests/test_placement_coordinator.sh` checks all of this
+on a disposable primary and standby. The [runbook](../../docs/ops.md#placement-coordinator-binding)
+has the order of steps and the check of the binding's own route.
+
 ### SQL coordinator fixtures
 
 Without the direct authority file the coordinator must supply both
@@ -288,7 +305,7 @@ or reopen. A different operation must wait for recovery.
 
 | Job | Trigger | Script | SLO |
 |---|---|---|---|
-| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; after completion a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. See [import admission](#import-admission) and [writer recovery](#writer-recovery-and-cutover). |
+| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; after completion a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. A dump whose `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc` or `recording_artist` rows are older than a stored row of that table, or whose loadable rows of one such table carry more than one timestamp, is refused before any write. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. See [import admission](#import-admission) and [writer recovery](#writer-recovery-and-cutover). |
 | Replication | retired (no schedule) | `replicate.sh` refuses every invocation | Hourly Live Data Feed packets carry the NC licence variant and never enter the CC0-only mirror; product reads come from the twice-weekly CC0 core dumps via the initial-import job above. The retired script exits 2 **before** reading secrets, touching the network, or writing any state, preserving the old pending-apply refusal signal for callers that branch on it. The per-packet SLO contract in ADR 0007 (each applied packet within 2 h of publication, evidence in `mb_replication_packet.lag_secs`) stands for whenever packet application returns under a CC0-compatible feed. (Sources: `replicate.sh:1-7` (retirement, exit 2, no state); `docs/adr/0007-mb-mirror.md:24-26` (SLO); `migrations/0017_mb_replication_packet_ledger.sql`; `migrations/0001_mb_mirror.sql:57-65` (state columns).) |
 
 ## Initial dump ETL
@@ -423,10 +440,19 @@ tables, the release, release group, recording, work and label alias tables, or
 run it on the host with:
 
 ```sh
-lbzip2 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
+lbzip2 -n 1 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
 DUMP_TS=<ISO-8601 timestamp> MB_ETL_KEEP_DIR=<keep-dir> \
   MB_ETL_CONSUME_INPUTS=1 MB_ETL_GZIP_OUTPUT=1 ./etl.sh "$DUMP_DIR"
 ```
+
+`-n 1` unpacks with one worker, so the extract step needs little memory. Without it,
+`lbzip2` starts one worker per core at about 25 MB each. The extracted tables are the
+same either way, but one worker is slower. In
+[experiment 4](../../tests/experiment-4/README.md#decompression-depends-on-the-number-of-cores),
+on a made-up 968 MB dump, the step peaked at 23 to 28 MB in 12 to 19 seconds with one
+worker, and at 115 MB in 9 seconds with four. The 90% lower peak reported there is for
+a whole default import of that dump with `-n 1`. A real full dump and keep mode were
+not measured. If memory is not short, raise `-n` or leave it out.
 
 New sidecars (columns before the timestamp; dates are `YYYY-MM-DD` padded to a
 full day followed by a precision of `4`, `7` or `10`; a year before 1 AD is no
@@ -513,7 +539,7 @@ Optional `DUMP_SEQ` must contain only ASCII decimal digits and fit PostgreSQL
 before a bounded range check, so arbitrarily long digit strings cannot wrap
 Bash arithmetic. Invalid input is refused before writes. Unset or empty leaves
 replication state alone; zero, equal and older sequences never seed backwards.
-A valid forward sequence seeds only after every table finishes (`import.sh:567-581`).
+A valid forward sequence seeds only after every table finishes (`import.sh:616-630`).
 
 The ETL's positional mapping follows the official
 [MusicBrainz `CreateTables.sql`](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateTables.sql)
@@ -550,7 +576,7 @@ field order; use an extract from the matching schema revision. Derivations:
   validator's normalized IDs while the DLQ keeps the exact original dump
   bytes. (Sources: `etl.py` `main`
   (canonical recording, membership rows); `migrations/0016_mb_track.sql`;
-  `import.sh:454-466` (FK specs);
+  `import.sh:488-500` (FK specs);
   `crates/mb-import-validate/src/lib.rs` (`Position` check).)
 - Legacy URL and music-video slices keep only allowlisted link types, resolved from their
   pinned GIDs (`ALLOWLISTED_LINKS` in `etl.py`: artist `youtube` / `youtube music` / `free streaming` /
@@ -607,8 +633,8 @@ check every parent) — as `fk_missing_artist` / `fk_missing_release_group` /
 `fk_missing_release` / `fk_missing_recording` / `fk_missing_url` instead of
 aborting the chunk. (Sources: `crates/mb-import-validate/src/lib.rs:60-76`
 (reason codes), `:229-239` (`bad_escape` rule);
-`crates/mb-import-validate/src/main.rs:115` (`invalid_encoding` on
-non-UTF-8 bytes); `import.sh:453-528`
+`crates/mb-import-validate/src/main.rs:116` (`invalid_encoding` on
+non-UTF-8 bytes); `import.sh:487-562`
 (FK orphan split); `migrations/0014_mb_import_resume_dlq.sql`;
 `migrations/0001_mb_mirror.sql:57-65`.)
 
@@ -730,13 +756,25 @@ forward-only guard skips its updates and the prune deletes any
 older-timestamp rows it inserts), so recovery is a corrected dump stamped
 with a newer `DUMP_TS`, or a database restore. A position whose
 replacement row landed in the DLQ (poison or FK orphan) also loses its
-old row, leaving a visible gap rather than a stale recording. No
-data-destroying migrations in this path; 0014/0016 swap constraints in
-place (cursor PK, DLQ unique, `table_name` checks), and 0030 adds its six
-tables the same way (extending the cursor/DLQ `table_name` checks in
-place). (Sources: `import.sh:196-201`
-(prune, DLQ gap), `:536-557` (single transaction, forward-only
-guard, final-chunk prune); `test-import.sh:540-547` (older dump leaves rows alone);
+old row, leaving a visible gap rather than a stale recording.
+`mb_artist_url`, `mb_recording_url`, `mb_recording_music_video`,
+`mb_recording_isrc` and `mb_recording_artist` prune in the same final
+transaction, but only rows older than the dump's own timestamp, and only for
+artists or recordings the dump file lists on a row that did not land in the
+DLQ. Any other stored link or credit stays.
+For each file, loadable rows must share one UTC timestamp in the ETL's
+`YYYY-MM-DDTHH:MM:SS[.ffffff]Z` format after COPY decoding. A malformed
+row goes to the DLQ and does not set the timestamp.
+Each chunk locks its table in `SHARE ROW EXCLUSIVE` mode before checking for
+newer rows. If replay or refresh commits a newer row while the import waits,
+the chunk stops without advancing its cursor. Use a newer dump to resume.
+See `import.sh:90-125,157-166`. No data-destroying
+migrations in this path; 0014/0016 swap constraints in place (cursor PK, DLQ
+unique, `table_name` checks), and 0030 adds its six tables the same way
+(extending the cursor/DLQ `table_name` checks in
+place). (Sources: `import.sh:230-235`
+(prune, DLQ gap), `:585-605` (single transaction, forward-only
+guard, final-chunk prune); `test-import.sh:552-555` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)
@@ -876,7 +914,7 @@ database ([track titles](#track-titles-0105)).
 MBID to current), and an index on `mb_recording_isrc.isrc`. With
 `MB_IMPORT_CREDITS=1`, `import.sh` loads them; each credit chunk, under one
 lock, refuses credits older than any stored, and the last prunes older rows of
-recordings it wrote. Redirects are never pruned, and live replay never admits
+recordings the dump lists. Redirects are never pruned, and live replay never admits
 them. Activation waits for their replay and the cursor-pin transition (a failed
 flagged import still changes `CURSOR_SHA`). Rollback is a forward migration.
 
@@ -1007,6 +1045,30 @@ Run `load` as the table owner (the migrator role, not the replay role) with `nnt
 To refresh, rerun both steps with a newer dump. Rollback is to stop running the
 loader and ship a forward migration dropping the table.
 
+The dormant compact layout reads this table and the next through the views
+`mb_pruned.mb_recording_credit` and `mb_pruned.mb_recording_display_title`. Each
+shows the row table under an overlay that `load` writes, so a recording that only
+the compact layout holds gets its rows too. While that layout is live, `load`
+writes the row tables too until replay applies the first packet there, so an undo
+before that loses nothing. From then on it leaves them alone. After an undo they
+take the overlay when replay brings them to its checkpoint, so keep `mb_pruned`
+until then. An undo does not wait for a running `load`. Replay does, so what the
+load was writing reaches the row tables too. Compact API reads use the overlays.
+`compact-retire` refuses with `compact_retire_requires_dependent_migrations`
+while the row layout remains. Keep it for undo until the search views, remaining
+row readers and foreign keys have been migrated.
+`mb_search_track` stops changing at the switch, so while the compact layout is
+live add what was replayed since to the keep list:
+
+```
+psql -Atc 'SELECT mbid FROM mb_search_track UNION SELECT mbid FROM mb_pruned.delta_recording WHERE NOT deleted ORDER BY mbid' > keep.txt
+```
+
+These writes lock the checkpoint rows, and the views and the hand-back run as the
+login that built them, so `compact-build` refuses with `compact_recording_rights_missing`,
+before it changes anything, unless `migrator` has `TRIGGER` and `UPDATE` on
+`mb_cc0_refresh_state` and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on both tables.
+
 ## Display titles (0088)
 
 0088 adds `mb_recording_display_title`: the alias that replaces a recording
@@ -1035,6 +1097,7 @@ TSV; it refuses an empty TSV. Credentials come from the `PG*` environment, as
 for 0086. To refresh, rerun both steps with a newer dump and `load --prune`, so a
 recording MusicBrainz has since retitled does not keep its old alias. Rollback
 is to stop running the loader and ship a forward migration dropping the table.
+The compact layout shows it as in [0086](#credited-artists-0086).
 
 ## Release barcodes (0091)
 
@@ -1053,16 +1116,58 @@ python3 release_barcode_load.py load barcodes.tsv
 
 `extract` streams the `release` table out of the archive (or an extracted
 directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
-upserts it through `psql` in 20000-row chunks, one transaction each, skipping
-releases absent from `mb_release`, so rerunning is safe. Credentials come from
-the `PG*` environment, as for the other loaders; run it as the table owner. A
-barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
-rerun both steps with a newer dump. Rollback is to stop running the loader and
-ship a forward migration dropping the table.
+upserts it through `psql` in 500-row chunks, one transaction each, skipping
+releases the mirror lacks, so rerunning is safe. Credentials come from
+the `PG*` environment, as for the other loaders. Run it with write access to the
+barcode table. A barcode MusicBrainz later removes from a surviving release
+requires the reload from empty described below. For routine refreshes, rerun
+both steps with a newer dump. Rollback is to stop running the loader and ship a
+forward migration dropping the table.
 
-## Release disambiguations (0112)
+The dormant compact layout shows the same barcodes in `mb_pruned.mb_release_barcode`.
+It keeps no copy, because one would not fit the size cap. The row table stays the
+base, and `mb_pruned.delta_release_barcode` holds only what that table cannot: the
+barcodes of releases that replay added while the layout was live, and a mark for
+each release it removed. `load` always writes the rows, and the overlay as well where
+there is one, so the overlay grows with replay and not with the size of a load. A
+packed release cannot be the target of a foreign key, so triggers refuse a barcode
+without its release and remove it with its release. Releases that replay adds or
+brings back have no barcode until the next `load`. After an undo, the rows take back
+the barcodes they lack when replay brings them to the compact layout's checkpoint,
+so keep `mb_pruned` and the builder login's barcode privileges until row replay
+reaches that checkpoint. The hand-back trigger runs as the builder and needs
+`SELECT` and `INSERT` on `public.mb_release_barcode`. A `load` run before the
+rows catch up misses newer releases, so run it again afterwards.
 
-0112 adds the nullable `mb_release.disambiguation`: what MusicBrainz calls a
+Before cutover or after undo, a login without packed write access can reload the
+public table alone. While compact is live, a failure to write the overlay rolls
+back the whole chunk. A loader that can write both layouts needs `UPDATE` on the
+checkpoints it locks.
+
+To clear a barcode that disappeared from a surviving release, extract a fresh
+TSV from the newer dump. After an undo, wait for row replay to finish catching up
+before clearing anything. Pause replay and other barcode loads. In one transaction,
+run `DELETE FROM public.mb_release_barcode;` and, if the compact overlay exists,
+`DELETE FROM mb_pruned.delta_release_barcode WHERE barcode IS NOT NULL;`.
+Keep the overlay's NULL entries, which mask removed releases. Commit, then run
+`python3 release_barcode_load.py load barcodes.tsv` with write access to both
+layouts if the overlay exists. Verify the removed barcode is absent in each
+available layout before resuming replay and routine loads.
+
+The login that builds the compact layout owns that view and hands the barcodes
+back. Beside the rights in [0086](#credited-artists-0086), it needs `SELECT`,
+`INSERT` and `UPDATE` on `mb_release_barcode`. The build takes a
+`SHARE` lock on that table. Without them `compact-build` refuses
+with `compact_barcode_rights_missing`, before it changes anything.
+The row barcodes must outlive the other row tables, so `compact-retire` does not
+drop them. Their foreign key to `mb_release` refuses it until that key is dropped.
+The `compact_bytes` reported by `compact-status` includes the retained
+`public.mb_release_barcode` table and its indexes in the activation and retirement
+storage cap.
+
+## Release disambiguations (0114)
+
+0114 adds the nullable `mb_release.disambiguation`: what MusicBrainz calls a
 release to tell it from the album's other editions, such as "clean". The album
 page and the request search show it beside the title, so a listener can tell
 two editions with the same title, year and songs apart. The mirror's import and
@@ -1082,13 +1187,13 @@ rerun with a newer dump also removes stale names. It refuses an empty file.
 Album pages are cached under the mirror checkpoint, so a loaded name shows there
 after the next replay moves it, or within the hour a cached page lives.
 Credentials come from the `PG*` environment; run it as the table owner.
-Readers use `to_jsonb(r) ->> 'disambiguation'`, so they work before 0112 and
+Readers use `to_jsonb(r) ->> 'disambiguation'`, so they work before 0114 and
 after a rollback. Rollback is `UPDATE public.mb_release SET disambiguation =
 NULL`, or a forward migration dropping the column.
 
-## Release group title prefix (0113)
+## Release group title prefix (0115)
 
-0113 adds `mb_release_group_title_prefix_idx` on the first 200 characters of
+0115 adds `mb_release_group_title_prefix_idx` on the first 200 characters of
 each release group's title, lowercased. `mb_search_album` (0077) keeps only
 groups with two or more releases, so an album of one release had no search
 result. Album search and typeahead now also read the first 300 groups whose
@@ -1099,9 +1204,9 @@ reads. It needs no grant, job change or refresh. Rollback: deploy the API from
 before this change first, then a forward migration drops the index. An API
 that expects the index without it scans every release group on each search.
 
-## Artist and title indexes (0114)
+## Artist and title indexes (0116)
 
-0114 adds `mb_artist_name_prefix_idx` on the first 200 characters of each
+0116 adds `mb_artist_name_prefix_idx` on the first 200 characters of each
 artist's name, lowercased, with the artist's id, and
 `mb_release_group_artist_title_idx` on each release group's artist and the
 first 200 characters of its title, lowercased. Album search reads them to find
@@ -1114,12 +1219,12 @@ Rollback: deploy the API from before this change first, then a forward
 migration drops the indexes. An API that expects them without them scans
 mb_artist and mb_release_group on each search of several words.
 
-## Album pair view (0115)
+## Album pair view (0117)
 
-0115 creates `mb_search_album_pair`: each album of one release whose exact
+0117 creates `mb_search_album_pair`: each album of one release whose exact
 title more than 20 release groups share and whose artist's exact name more than
 20 artists share, keyed by both, lowercased to 200 characters. Those are the
-albums 0114's two bounded reads can both miss, so album search reads this view
+albums 0116's two bounded reads can both miss, so album search reads this view
 for them with one index range. Unlike 0077's views it is created `WITH DATA`,
 because search reads it from the first deploy; on a synthetic mirror of 3.6M
 release groups and 2M artists it held 287k rows (32 MB) and built in 4 to 8 s,
@@ -1388,6 +1493,36 @@ Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
 `host` and separate `migrator` and `replay` objects with `user` and `password`.
 A title release also needs its `volume_identity`, a digest that names the PlanetScale volume
 ([mirror releases](../../docs/ops.md#musicbrainz-mirror-releases)); without it only title releases refuse.
+`compact-activate` also needs `api_reader`, the role that `SELECT current_user` returns on the API's own mirror
+connection, which can differ from its connection username. Take it from that connection: activation cannot tell
+another working reader from the API's. Before changing anything, it refuses when no name is set
+(`compact_api_reader_missing`), when that role is not a login that reads all ten source tables and can change nothing
+(`compact_api_reader_not_scoped`), or when the `migrator` login may not `SET ROLE` to it
+(`compact_api_reader_needs_set_role`). The transaction that grants packed access and sets the cutover marker first runs
+the API's packed reads as that role, including title confirmation. Readers can select the packed checkpoint
+while the build artifact stays private. The proof also compares a credited artist and a display title with the row tables. If one
+fails, activation reports `psql_failed` and commits neither.
+
+Before writing a new packed copy, `compact-build` checks the current database size against the 50 GiB limit,
+allowing the packed relation budget once for the copy and once for temporary files (`insufficient_disk_headroom`).
+Finish the ordinary link backfill before building. Activation requires the replay job’s full link set
+(`compact_link_backfill_required`). Backfilling links or publishing or clearing edition titles after a build can
+change the copied rows at the same sequence. A title recheck can also change confirmation without advancing replay.
+Both layouts must match the build’s sequence, schema sequence, snapshot digest, title confirmation and revision.
+On `compact_build_artifact_mismatch`, confirm the copy is inactive,
+drop the inactive `mb_pruned` schema and build again. After `titles-clear`, a fresh build verifies the row mirror
+has no titles before upgrading the format 2 store for untitled replay. If that check fails, finish the clear first.
+
+When both layouts still match the source checkpoint, `titles-clear` withdraws titles from the row table, packed
+pages and replay overlay in one transaction. This invalidates the active build. Keep replay paused, use
+`compact-undo` to return to the row layout, then rebuild before activating again.
+
+`compact-activate` compares every row of `mb_pruned.delta_release_barcode` with the row table. A barcode that is hidden,
+different or without a row refuses the switch with `compact_barcode_entry_missing` before the host changes, and the
+transaction that sets the marker asks again. The overlay is empty after a first `compact-build`, and after an earlier
+switch it may be large. A comparison that does not finish in 20 seconds refuses with `psql_failed`. A barcode load mends a
+hidden or different barcode. For one without a row, or an overlay too large to compare, drop `mb_pruned` and run
+`compact-build` again. After an undo, wait until the rows have caught up, or what only the packed copy holds is lost.
 
 For `nntunev2-mb-deploy`, use a root-owned authorized key with
 `restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
@@ -1474,7 +1609,7 @@ with no default, so applying 0105 neither rewrites nor scans `mb_track`, and
 applying it again changes nothing.
 
 Apply all pending mirror migrations through the protected mirror modes before
-installing this job. 0119 adds `revision` and `titles_sequence` to the checkpoint.
+installing this job. 0121 adds `revision` and `titles_sequence` to the checkpoint.
 The latter starts NULL even for a store that already says `published`. For
 such a pair, stop replay and [check the pair](#live-data-feed-replay),
 including checkpoint equality and projected links. Skip the export and run `plan`. Follow the
@@ -1546,9 +1681,9 @@ Restore a pair as [replay](#live-data-feed-replay) describes when you have one;
 it also names the pair's titles again or backs them out. Otherwise re-import
 into a new database, and keep the old mirror and its store as they are until
 the new one replays. Never import over a mirror that replay
-has kept: `import.sh` moves rows only forward, so it exits 0 but keeps every row
-replay made newer and the old checkpoint, and a store prepared from the export
-then stops with `checkpoint_diverged`.
+has kept: `import.sh` refuses a dump older than a stored link, and a newer dump
+exits 0 but keeps every row replay made newer and the old checkpoint, and a
+store prepared from the export then stops with `checkpoint_diverged`.
 
 Only the mirror steps build a new mirror, and only in a database that reads as
 new: no role made an object in it, or its objects are exactly those earlier
@@ -1655,7 +1790,7 @@ the store holds a packet the mirror lacks (`checkpoints_differ`), because the
 previous code would publish it, titles included. A retry keeps the first backup
 and finishes the step. Verify the mirror holds no titles and
 `titles_sequence` is NULL before reverting the replay job alone. Keep the
-current release command, grants, receipts, schema and pins through 0119.
+current release command, grants, receipts, schema and pins through 0121.
 The previous writer cannot maintain confirmation. Leave titles off while
 it runs.
 

@@ -6,7 +6,7 @@ How NNTune v2 ships. The whole flow lives in `.github/workflows/release.yml`; th
 
 | Channel | Trigger | What it produces |
 | --- | --- | --- |
-| nightly | Scheduled (`17 9 * * *`) or manual `nightly` | A prerelease tagged `vYYYY.MMDD.N-nightly.RUN` (N is that day's next free counter, RUN the workflow run number), only when `main` is at least 20 hours and one commit past the last nightly |
+| nightly | Scheduled (`17 9 * * *`) or manual `nightly` | A prerelease tagged `vYYYY.MMDD.N-nightly.RUN` (N is that day's next free counter, RUN the workflow run number), on the commit production serves (`/api/build`), only when that is at least 20 hours and one commit past the last nightly |
 | stable | Push a `vYYYY.MMDD.N` tag, or manual `stable` | The latest nightly's exact commit, promoted as `vYYYY.MMDD.N` for that nightly's day. If that day already has a stable tag, N goes up by one. Stable never ships a commit nightly has not run |
 | preview | Manual only | An untagged draft release for any branch, never published |
 

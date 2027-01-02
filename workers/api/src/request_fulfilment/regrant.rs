@@ -10,7 +10,8 @@ pub fn regrant_error(error: &E) -> HandoffError {
         E::Unauthorized => refuse("source_unauthorized"),
         E::NotFound => refuse("source_file_gone"),
         E::BadRequest | E::InvalidInput(_) | E::InvalidConfig(_) => refuse("regrant_refused"),
-        E::BadResponse(_) => retry("link_unusable"),
+        E::LinkExpired => retry("link_expired"),
+        E::BadResponse(_) => refuse("link_unusable"),
         _ => retry("source_unavailable"),
     }
 }

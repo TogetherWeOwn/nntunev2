@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
+	import { listener } from '#lib/listener/index.svelte.js';
 	import type { MixSelection } from '#lib/catalogue/mixes.svelte.js';
 	import NewReleaseCard from '#lib/catalogue/NewReleaseCard.svelte';
 	import { readReleaseShelf, type CatalogueRelease } from '#lib/catalogue/new-releases.js';
@@ -13,11 +12,12 @@
 	async function load({ owner, following }: MixSelection, signal: AbortSignal) {
 		const playableOnly = await catalogueVisibility.playableOnly();
 		if (signal.aborted || !owner.isCurrent()) return;
-		const found = await readReleaseShelf(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), following, playableOnly, signal);
+		const found = await readReleaseShelf(listener.fromSession(owner), following, playableOnly, signal);
 		if (!signal.aborted && owner.isCurrent()) releases = found;
 	}
 
 	$effect(() => {
+		void catalogueVisibility.version;
 		const abort = new AbortController();
 		releases = [];
 		void load(selection, abort.signal).catch(() => {});

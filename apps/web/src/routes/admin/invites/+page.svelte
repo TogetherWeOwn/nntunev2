@@ -1,13 +1,10 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ADMIN_INVITE_LIMIT, ApiClient, ApiError, INVITE_STATUSES, isInviteIssuerId, type AdminInvite, type AdminInviteFilter } from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { ADMIN_INVITE_LIMIT, ApiError, INVITE_STATUSES, isInviteIssuerId, type AdminInvite, type AdminInviteFilter, type ApiClient } from '#lib/api/client.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
-	const account = observeAccountSession(clear);
 	const dateFormat = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'medium' });
 	const label = (status: AdminInvite['status']) => status[0].toUpperCase() + status.slice(1);
 	const unavailable = 'Invite ledger is unavailable. Reload this page to check access and get a fresh list.';
@@ -26,7 +23,7 @@
 	function clear(message = unavailable) {
 		if (owner && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
-		request = owner = undefined;
+		request = owner = activeOwner = undefined;
 		rows = [];
 		applied = null;
 		mode = 'all';
@@ -35,28 +32,32 @@
 		error = message;
 	}
 
+	let activeOwner: Fence | undefined;
+
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
 		load(null);
-		return () => { account.dispose(); unsubscribe(); clear(); };
+		return () => { offSwitch(); clear(); };
 	});
 
 	async function run<T>(send: (client: ApiClient, signal: AbortSignal) => Promise<T>, apply: (result: T, fence: Fence) => void,
 		fail: (cause: unknown) => void) {
 		const previous = owner;
-		account.prepare();
 		request?.abort();
 		const attempt = new AbortController();
 		request = attempt;
 		try {
-			const fence = previous ?? await account.capture();
-			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } }), attempt.signal)
+			const fence = previous ?? await listener.acquire(attempt.signal);
+			if (fence && !attempt.signal.aborted) activeOwner = fence;
+			const sent = fence && await fence.session.run(() => attempt.signal.aborted ? undefined : {
+				result: send(fence.api, attempt.signal)
 					.then((value) => () => apply(value, fence), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
 			if (attempt.signal.aborted) return;
-			const applied = publish && await fence?.run(() => {
+			const applied = publish && await fence?.session.run(() => {
 				if (!attempt.signal.aborted) publish();
 				return true;
 			});
