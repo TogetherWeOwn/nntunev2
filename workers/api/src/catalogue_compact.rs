@@ -33,9 +33,8 @@ macro_rules! performers {
               WHERE r.artist_mbid IS NULL OR r.artist_mbid = '89ad4ac3-39f7-470e-963a-56509c546377') u
         CROSS JOIN LATERAL (
             SELECT s.artist_mbid FROM (
-                SELECT tr.artist_mbid, tr.year, coalesce(tr.release_group_mbid, tr.mbid) AS grp
-                FROM mb_pruned.mb_tracks_for_recording(u.recording_mbid) ot
-                CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[ot.release_mbid]) tr
+                SELECT tr.artist_mbid, tr.year, coalesce(tr.release_group_mbid, tr.release_mbid) AS grp
+                FROM mb_pruned.mb_credits_for_recording(u.recording_mbid) tr
                 WHERE tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377'
             ) s
             GROUP BY s.artist_mbid HAVING count(DISTINCT s.grp) > 1

@@ -409,13 +409,28 @@ class ReplayTest(unittest.TestCase):
             (change("link_attribute", "d", video, {}), ""),
             (change("release", "u", {"id": "30"}, {"name": "Renamed release"}), ""),
             (change("track", "u", {"id": "73"}, {"name": "A recording (radio edit)"}), ""),
+            (change("artist_credit_name", "i", {}, {"artist_credit": "301", "position": "0", "artist": "20"}), ""),
+            (change("release", "u", {"id": "31"}, {"artist_credit": "301"}), ""),
+            (change("release", "u", {"id": "31"}, {"artist_credit": "300"}), ""),
+            (change("track", "d", {"id": "72", "medium": "61", "recording": "50"}, {}), ""),
         )
-        packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n}" * 64, (edit,))
+        packets = [packet(BASELINE + n, self.base[1] + timedelta(hours=n), f"{n:x}" * 64, (edit,))
                    for n, (edit, _) in enumerate(steps, 1)]
+        second: list[list[str]] = []
         for step, (_, expected_url) in zip(packets, steps):
             self.assertTrue(replay.stage_packet(self.db, step, self.work, True))
             self.assertEqual(replay.publish(self.db, self.work, True)[0], step.sequence)
             self.assertEqual(sql("SELECT mb_pruned.mb_url_lookup('cccccccc-cccc-4ccc-8ccc-cccccccccccc')"), expected_url)
+            credits, looked_up = (sql(
+                f"SELECT rec.mbid, c.* FROM mb_pruned.mb_recording rec CROSS JOIN LATERAL ({source}) c ORDER BY 1, 2, 3, 4"
+            ) for source in (
+                "SELECT * FROM mb_pruned.mb_credits_for_recording(rec.mbid)",
+                "SELECT t.release_mbid, t.medium_no, t.track_no, r.artist_mbid, r.year, r.release_group_mbid "
+                "FROM mb_pruned.mb_tracks_for_recording(rec.mbid) t "
+                "CROSS JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[t.release_mbid]) r"))
+            self.assertEqual(credits, looked_up)
+            second.append([line.split("|")[4][:8] for line in credits.splitlines() if "|bbbbbbbb-" in line])
+        self.assertEqual(second, [["11111111"]] * 8 + [["22222222"], ["11111111"], []])
         self.assertEqual(sql("SELECT title, disambiguation FROM mb_pruned.mb_release_lookup("
                              "ARRAY['55555555-5555-4555-8555-555555555555']::uuid[])"), "Renamed release|clean")
         self.assertEqual(sql("SELECT medium_no, track_no FROM mb_pruned.mb_tracks_for_release("
