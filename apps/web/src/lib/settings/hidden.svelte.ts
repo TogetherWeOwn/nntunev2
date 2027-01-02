@@ -153,6 +153,7 @@ function createHidden() {
 	return api;
 }
 
+export const HIDDEN_WAIT_MS = 2_000;
 export const hidden = createHidden();
 
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

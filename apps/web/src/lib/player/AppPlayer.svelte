@@ -20,7 +20,7 @@
 	import { createPlayerController } from './controller.svelte.js';
 	import { createDeviceConnect } from './connect.svelte.js';
 	import { createQueue } from './queue.js';
-	import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
+	import { hidden, HIDDEN_WAIT_MS, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 	import { autoplaySeeds } from './autoplay.js';
 </script>
 <script lang="ts">
@@ -51,7 +51,9 @@
 		return true;
 	}
 
-	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
+	const controller = createPlayerController(createQueue([]), {
+		flush: tick, waitForHidden: () => hidden.loaded ? undefined : hidden.known(HIDDEN_WAIT_MS)
+	}, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
 	let miniPlayerOpen = $state(false);
 	const tools: PlayerTools = {
 		get miniPlayerOpen() { return miniPlayerOpen; },

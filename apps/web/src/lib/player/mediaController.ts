@@ -38,6 +38,7 @@ export type MediaSelection = {
 	prepare?: (trackId: string, isCurrent: () => boolean, publish: (source: BrowserPlaybackSource) => void,
 		options?: { resume?: boolean; retry?: boolean; autoAdvance?: boolean; retireSuperseded?: (retire: () => void) => void; onMissing?: (reason: MissingGrantReason) => void; onOffline?: () => void }) => Promise<boolean>;
 	canResumeOffline?: () => boolean;
+	waitForHidden?: () => Promise<boolean> | undefined;
 	retireSuperseded?: () => boolean;
 	flush: () => Promise<void>;
 	browseCopy: { invalidate: () => void };
@@ -471,6 +472,22 @@ export function createMediaController(
 	}
 
 	function nextFromQueue(origin: 'button' | 'system' = 'button'): void {
+		const base = queue.snapshot;
+		if (!selection || base.currentIndex < 0 || base.currentIndex >= base.tracks.length - 1) return;
+		const waiting = selection.waitForHidden?.();
+		if (waiting) {
+			const latest = claimPlay(false);
+			void waiting.then((known) => {
+				if (!latest() || queue.snapshot !== base) return;
+				if (known) advanceFromQueue(origin);
+				else selection.announce('We couldn’t check your hidden songs. Try Next again.', true);
+			});
+			return;
+		}
+		advanceFromQueue(origin);
+	}
+
+	function advanceFromQueue(origin: 'button' | 'system'): void {
 		if (!selection) return;
 		transition.settle();
 		const base = queue.snapshot;
