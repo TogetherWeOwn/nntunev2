@@ -38,7 +38,7 @@ pub(crate) mod billing_deadline_test;
 pub(crate) mod billing_webhook_ack_test;
 
 use crate::native_rest::{playlist_route, PlaylistRoute};
-use crate::postgres::{PgClient, PgConnect, PgQuery};
+use crate::postgres::{MirrorQuery, PgClient, PgConnect, PgQuery};
 use crate::session::SessionRecord;
 use crate::vault::{
     AuditEvent, ValidatedTarget, DIAL_TIMEOUT_MS, MAX_DIAL_ADDRESSES, TOTAL_TIMEOUT_MS,
@@ -55,10 +55,10 @@ mod suggest_cache {
     pub(super) const BUDGET_MS: u64 = 2_000;
     pub(super) const TTL_SECONDS: u32 = 3_600;
 
-    pub(super) fn key(q: &str, wide: bool) -> String {
+    pub(super) fn path(q: &str, wide: bool) -> String {
         let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
-        let wide = if wide { "&wide=1" } else { "" };
-        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}{wide}")
+        let wide = if wide { "-wide" } else { "" };
+        format!("suggest{wide}/{q}")
     }
 }
 
@@ -1641,16 +1641,6 @@ impl DriverErrorCode for tokio_postgres::Error {
     }
 }
 
-fn mirror_page_key(env: Option<&Env>, slug: &str, mbid: &str) -> Option<String> {
-    catalogue_cache::key(
-        env,
-        &format!(
-            "{slug}/{}",
-            catalogue_cache::segment(&mbid.to_ascii_lowercase())
-        ),
-    )
-}
-
 impl PgStore {
     fn browser_settings(&self) -> Option<private_browser_worker::Settings> {
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
@@ -1664,6 +1654,36 @@ impl PgStore {
             let env = self.env.as_ref()?;
             private_browser_worker::Settings::load(env)
         })
+    }
+
+    /// The mirror checkpoint that cache keys name, read at most once a minute per isolate.
+    /// Only the Workers runtime caches, so elsewhere nothing is read.
+    async fn mirror_checkpoint(&self) -> Option<String> {
+        if cfg!(not(target_arch = "wasm32")) {
+            return None;
+        }
+        let now = worker::Date::now().as_millis();
+        if let Some(seen) = catalogue_cache::checkpoint_seen(now) {
+            return seen;
+        }
+        // An unreachable mirror is not remembered: the read this key is for fails as well.
+        let read = async {
+            let mirror = self.connect_mirror().await?;
+            Ok(catalogue_cache::read_checkpoint(&mirror).await)
+        };
+        let checkpoint = Self::bounded(read, TOTAL_TIMEOUT_MS).await.ok()?;
+        catalogue_cache::remember_checkpoint(now, checkpoint.clone());
+        checkpoint
+    }
+
+    async fn cache_key(&self, path: &str) -> Option<String> {
+        let checkpoint = self.mirror_checkpoint().await;
+        catalogue_cache::key(self.env.as_ref(), checkpoint.as_deref(), path)
+    }
+
+    async fn page_key(&self, slug: &str, mbid: &str) -> Option<String> {
+        let mbid = catalogue_cache::segment(&mbid.to_ascii_lowercase());
+        self.cache_key(&format!("{slug}/{mbid}")).await
     }
 
     fn art_origin(&self) -> Option<String> {
@@ -2253,9 +2273,11 @@ impl PgStore {
         let medium = cursor.map(|c| c.medium_no);
         let track = cursor.map(|c| c.track_no);
         let mirror = self.connect_mirror().await?;
+        let titles = crate::catalogue::track_titles(&mirror).await;
         let rows = mirror
-            .query_typed(
-                crate::catalogue::tracks_page_statement(),
+            .query_mirror(
+                crate::catalogue::tracks_page_statement(titles),
+                crate::catalogue_compact::tracks_page(titles),
                 &[
                     (&pair_releases, Type::TEXT_ARRAY),
                     (&pair_recordings, Type::TEXT_ARRAY),
@@ -2289,10 +2311,11 @@ impl PgStore {
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
         if let Some(mirror) = &self.test_mirror {
             mirror.attempts.set(mirror.attempts.get() + 1);
-            if let Some(connect) = &mirror.connect {
-                return connect().await.map(PgClient::new);
-            }
-            return mirror.client.borrow_mut().take().ok_or(StoreError)?;
+            let client = match &mirror.connect {
+                Some(connect) => PgClient::new(connect().await?),
+                None => mirror.client.borrow_mut().take().ok_or(StoreError)??,
+            };
+            return client.with_mirror_layout().await.map_err(|_| StoreError);
         }
         let env = self.env.as_ref().ok_or(StoreError)?;
         let reached = std::cell::Cell::new("api.db.connect_failed.mirror_binding");
@@ -2328,7 +2351,8 @@ impl PgStore {
                 wasm_bindgen_futures::spawn_local(async move {
                     let _ = Self::connection_diagnostic(connection, &trace_id, &build_sha).await;
                 });
-                Ok(client)
+                reached.set("api.db.connect_failed.mirror_layout");
+                client.with_mirror_layout().await.map_err(|_| StoreError)
             },
             TOTAL_TIMEOUT_MS,
             StoreError,
@@ -2354,8 +2378,9 @@ impl PgStore {
         }
         let mirror = self.connect_mirror().await?;
         let rows = mirror
-            .query_typed(
+            .query_mirror(
                 crate::meter_sink::track_meter_meta_mirror_statement(),
+                crate::catalogue_compact::RECORDING_DURATION,
                 &[(&mbid, Type::TEXT)],
             )
             .await
@@ -7730,8 +7755,9 @@ impl Store for PgStore {
                 release_mbids.dedup();
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::library_enrichment_statement(),
+                        crate::catalogue_compact::LIBRARY_ENRICHMENT,
                         &[
                             (&release_mbids, Type::TEXT_ARRAY),
                             (&recording_mbids, Type::TEXT_ARRAY),
@@ -7820,8 +7846,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_artists");
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::artists_list_statement(),
+                        crate::catalogue_compact::ARTISTS,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7869,8 +7896,9 @@ impl Store for PgStore {
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_releases");
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::releases_list_with_group_statement(),
+                        crate::catalogue_compact::RELEASES_WITH_GROUP,
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
@@ -7916,9 +7944,11 @@ impl Store for PgStore {
                 let mirror = self.connect_mirror().await?;
                 let statement_failed =
                     || self.statement_failed("api.db.statement_failed.catalogue_tracks");
+                let titles = crate::catalogue::track_titles(&mirror).await;
                 let rows = mirror
-                    .query_typed(
-                        crate::catalogue::tracks_list_statement(),
+                    .query_mirror(
+                        crate::catalogue::tracks_list_statement(titles),
+                        crate::catalogue_compact::tracks(titles),
                         &[
                             (&pair_releases, Type::TEXT_ARRAY),
                             (&pair_recordings, Type::TEXT_ARRAY),
@@ -8026,7 +8056,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("search/{}", query.cache_key());
-                let key = catalogue_cache::key(self.env.as_ref(), &path).filter(|_| only.is_none());
+                let key = self.cache_key(&path).await.filter(|_| only.is_none());
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
@@ -8147,8 +8177,10 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
         Self::bounded(
             async {
-                let key = suggest_cache::key(&query.q, query.playable);
-                let cache = Some(key.as_str());
+                let key = self
+                    .cache_key(&suggest_cache::path(&query.q, query.playable))
+                    .await;
+                let cache = key.as_deref();
                 if let Some(hit) = catalogue_cache::get(cache).await {
                     return Ok(hit);
                 }
@@ -8179,7 +8211,9 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("new-releases/{}", query.cache_key());
-                let key = catalogue_cache::key(self.env.as_ref(), &path)
+                let key = self
+                    .cache_key(&path)
+                    .await
                     .filter(|_| query.artists.is_empty());
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
@@ -8230,9 +8264,9 @@ impl Store for PgStore {
             crate::catalogue_detail::Kind::Artist => "artist-page-v2",
             crate::catalogue_detail::Kind::ReleaseGroup => "release-group-page",
         };
-        let key = mirror_page_key(self.env.as_ref(), slug, mbid).filter(|_| only.is_none());
         Self::bounded(
             async {
+                let key = self.page_key(slug, mbid).await.filter(|_| only.is_none());
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8268,9 +8302,9 @@ impl Store for PgStore {
             | crate::catalogue_detail::ArtistList::SongBlock(_) => COVER_READ_MS,
             _ => TOTAL_TIMEOUT_MS,
         };
-        let key = mirror_page_key(self.env.as_ref(), list.slug(), mbid);
         let found = Self::bounded(
             async {
+                let key = self.page_key(list.slug(), mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8323,9 +8357,9 @@ impl Store for PgStore {
         &self,
         mbid: &str,
     ) -> Result<Option<crate::catalogue_artist_extras::About>, StoreError> {
-        let key = mirror_page_key(self.env.as_ref(), "artist-about", mbid);
         Self::bounded(
             async {
+                let key = self.page_key("artist-about-v2", mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8351,9 +8385,9 @@ impl Store for PgStore {
         &self,
         mbid: &str,
     ) -> Result<Option<crate::catalogue_artist_extras::PickCandidates>, StoreError> {
-        let key = mirror_page_key(self.env.as_ref(), "artist-pick", mbid);
         Self::bounded(
             async {
+                let key = self.page_key("artist-pick", mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8390,7 +8424,7 @@ impl Store for PgStore {
         use crate::catalogue_charts as charts;
         Self::bounded(
             async {
-                let key = catalogue_cache::key(self.env.as_ref(), &chart.cache_path());
+                let key = self.cache_key(&chart.cache_path()).await;
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
@@ -8415,9 +8449,9 @@ impl Store for PgStore {
         section: crate::catalogue_artist_extras::Section,
     ) -> Result<Option<crate::catalogue_artist_extras::SectionPage>, StoreError> {
         let slug = format!("artist-section-{section:?}");
-        let key = mirror_page_key(self.env.as_ref(), &slug, mbid);
         Self::bounded(
             async {
+                let key = self.page_key(&slug, mbid).await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8460,12 +8494,18 @@ impl Store for PgStore {
         &self,
         extra: &crate::catalogue_extras::Extra,
     ) -> Result<Option<serde_json::Value>, StoreError> {
-        let key = catalogue_cache::key(
-            self.env.as_ref(),
-            &format!("extra/{}", catalogue_cache::segment(&format!("{extra:?}"))),
-        );
         Self::bounded(
             async {
+                let prefix = match extra {
+                    crate::catalogue_extras::Extra::ArtistAbout(_) => "extra-v2",
+                    _ => "extra",
+                };
+                let key = self
+                    .cache_key(&format!(
+                        "{prefix}/{}",
+                        catalogue_cache::segment(&format!("{extra:?}"))
+                    ))
+                    .await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let mut mirror = self.connect_mirror().await?;
@@ -8497,7 +8537,7 @@ impl Store for PgStore {
         use crate::catalogue_charts as charts;
         Self::bounded(
             async {
-                let key = catalogue_cache::key(self.env.as_ref(), &chart.cache_path());
+                let key = self.cache_key(&chart.cache_path()).await;
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
@@ -8520,15 +8560,14 @@ impl Store for PgStore {
         &self,
         wanted: &[String],
     ) -> Result<crate::catalogue_detail::Titles, StoreError> {
-        let key = catalogue_cache::key(
-            self.env.as_ref(),
-            &format!(
-                "titles/{}",
-                catalogue_cache::segment(&wanted.join(",").to_ascii_lowercase())
-            ),
-        );
         let found = Self::bounded(
             async {
+                let key = self
+                    .cache_key(&format!(
+                        "titles/{}",
+                        catalogue_cache::segment(&wanted.join(",").to_ascii_lowercase())
+                    ))
+                    .await;
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
                     self.require_mirror()?;
                     let db = self.connect_mirror().await?;
@@ -8598,9 +8637,10 @@ impl Store for PgStore {
             async {
                 self.require_mirror()?;
                 let db = self.connect_mirror().await?;
+                let titles = crate::catalogue::track_titles(&db).await;
                 let rows = db
                     .query_typed(
-                        crate::catalogue::recordings_occurrence_statement(),
+                        crate::catalogue::recordings_occurrence_statement(titles),
                         &[(&mbids, Type::TEXT_ARRAY)],
                     )
                     .await
@@ -8798,6 +8838,7 @@ impl Store for PgStore {
                             &mirror,
                             crate::track_requests::TargetKind::Recording,
                             &row.recording_mbid,
+                            None,
                         )
                         .await?
                         .and_then(|target| target.artist_name);
@@ -8858,8 +8899,9 @@ impl Store for PgStore {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
-                    .query_typed(
+                    .query_mirror(
                         crate::catalogue::release_read_statement(),
+                        crate::catalogue_compact::RELEASE,
                         &[(&mbid, Type::TEXT)],
                     )
                     .await
@@ -8887,9 +8929,11 @@ impl Store for PgStore {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let limit = i64::from(crate::catalogue::CATALOGUE_RELEASE_TRACKS_MAX);
+                let titles = crate::catalogue::track_titles(&mirror).await;
                 let rows = mirror
-                    .query_typed(
-                        crate::catalogue::release_tracks_statement(),
+                    .query_mirror(
+                        crate::catalogue::release_tracks_statement(titles),
+                        crate::catalogue_compact::release_tracks(titles),
                         &[(&mbid, Type::TEXT), (&limit, Type::INT8)],
                     )
                     .await
@@ -8928,21 +8972,35 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("recording/{}", recording_mbid.to_ascii_lowercase());
-                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                let key = self.cache_key(&path).await;
                 if let Some(row) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(Some(row));
                 }
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
-                let rows = mirror
-                    .query_typed(
-                        crate::catalogue::recording_occurrence_statement(),
-                        &[(&recording_mbid, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_tracks")
-                    })?;
+                let titles = crate::catalogue::track_titles(&mirror).await;
+                let occurrence = |mbid: String| {
+                    let mirror = &mirror;
+                    async move {
+                        mirror
+                            .query_typed(
+                                crate::catalogue::recording_occurrence_statement(titles),
+                                &[(&mbid, Type::TEXT)],
+                            )
+                            .await
+                            .map_err(|_| {
+                                self.statement_failed("api.db.statement_failed.catalogue_tracks")
+                            })
+                    }
+                };
+                let mut rows = occurrence(recording_mbid.to_string()).await?;
+                if rows.is_empty() {
+                    let entity = crate::catalogue::Entity::Recording;
+                    let current = crate::catalogue::current(&mirror, entity, recording_mbid);
+                    if let Some(merged) = current.await.map_err(|_| StoreError)? {
+                        rows = occurrence(merged).await?;
+                    }
+                }
                 let row = rows.first().map(catalogue_track_from_row).transpose()?;
                 if let Some(row) = &row {
                     let ttl = catalogue_cache::LOOKUP_TTL_SECS;
@@ -8982,7 +9040,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let path = format!("credit/{recording_mbid}");
-                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                let key = self.cache_key(&path).await;
                 if let Some(credit) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(Some(credit));
                 }
@@ -9799,9 +9857,12 @@ impl Store for PgStore {
         month: (u64, u64),
         now: u64,
         new_id: &str,
+        playing: Option<&crate::track_requests::Playing<'_>>,
     ) -> Result<crate::track_requests::CreateOutcome, StoreError> {
         Self::bounded(
             async {
+                let settings = self.browser_settings();
+                let scope = settings.as_ref().map(|settings| settings.scope());
                 let mut client = self.connect().await?;
                 crate::track_requests::create_on(
                     &mut client,
@@ -9811,6 +9872,7 @@ impl Store for PgStore {
                     month,
                     now,
                     new_id,
+                    playing.zip(scope),
                 )
                 .await
             },
@@ -10083,12 +10145,21 @@ impl Store for PgStore {
         &self,
         kind: crate::track_requests::TargetKind,
         mbid: &str,
+        release_mbid: Option<&str>,
+        place: Option<crate::member_playlists::Place>,
     ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
         Self::bounded(
             async {
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
-                crate::track_requests::resolve_target_on(&mirror, kind, mbid).await
+                crate::track_requests::resolve_selection_on(
+                    &mirror,
+                    kind,
+                    mbid,
+                    release_mbid,
+                    place,
+                )
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -11701,6 +11772,7 @@ pub(crate) fn route_path(
         ) => (),
         (Method::Get, "/v1/radio") | (Method::Post, "/v1/me/playlists") => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
+        (Method::Get, path) if crate::native_rest::track_page_id(path).is_some() => (),
         (Method::Get, path)
             if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
@@ -11944,6 +12016,9 @@ pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
 mod catalogue_art;
 #[path = "catalogue_cache.rs"]
 mod catalogue_cache;
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[path = "catalogue_compact_postgres_tests.rs"]
+mod catalogue_compact_postgres_tests;
 // The browser playback Worker forwards this path to the general API to keep its Wasm
 // under the Workers size limit.
 #[cfg(not(feature = "browser-playback-worker"))]
@@ -12181,7 +12256,6 @@ pub async fn dispatch(
     } else {
         body_cap
     };
-    let collected = collect_worker_body(&mut req, body_cap).await;
     let mut headers_map = read_dispatch_headers(req.headers());
     if let Some(asn) = req.cf().and_then(|cf| cf.asn()) {
         headers_map.insert(crate::ripping::ASN_HEADER.to_owned(), asn.to_string());
@@ -12202,7 +12276,7 @@ pub async fn dispatch(
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         webhook_script: None,
     };
-    let ctx = handlers::Ctx {
+    let mut ctx = handlers::Ctx {
         cfg: &config,
         store: &PgStore {
             app_client: Default::default(),
@@ -12232,10 +12306,40 @@ pub async fn dispatch(
         now: worker::Date::now().as_millis() / 1000,
         source_ip: client_source_ip(&headers_map),
     };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    use crate::request_fulfilment::manual_album::worker as manual_album;
+    // An album track may be 64 MiB, so only the owner's is ever read.
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let album_owner = if manual_album::route(&request.method, &path).is_some() {
+        match boxed(handlers::album_owner(&ctx, &request, &env)).await {
+            Ok(owner) => Some(owner),
+            Err(refusal) => {
+                let cors = cors_headers(refusal.status, request.origin.as_deref(), &config.origin);
+                return finish_early(
+                    render(&refusal, &cors, &trace_id),
+                    "/v1/admin/albums/{release}/{action}",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let body_cap = if album_owner.is_some() {
+        manual_album::TRACK_BODY_CAP
+    } else {
+        body_cap
+    };
+    let collected = collect_worker_body(&mut req, body_cap).await;
+    // A slow body takes time to arrive, so every later check uses the clock after it.
+    ctx.now = worker::Date::now().as_millis() / 1000;
     #[cfg(not(feature = "browser-playback-worker"))]
     if req.method() == Method::Get && path.starts_with(crate::catalogue_share::PREFIX) {
-        let query = req.url().ok().is_some_and(|url| url.query().is_some());
-        let response = boxed(catalogue_share_public::serve(ctx.store, &path, query)).await;
+        let url = req.url()?;
+        let target = url
+            .query()
+            .map_or_else(|| path.clone(), |q| format!("{path}?{q}"));
+        let response = boxed(catalogue_share_public::serve(ctx.store, &target)).await;
         return finish_early(render(&response, &[], &trace_id), "/v1/share/{kind}/{mbid}");
     }
     if let Some(target) = catalogue_art::Target::path(&request.path) {
@@ -12347,6 +12451,10 @@ pub async fn dispatch(
         collected,
         request,
         async |collected_request| {
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if let Some(owner) = album_owner.as_deref() {
+                return boxed(handlers::manual_album(owner, collected_request, &env)).await;
+            }
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
             if let Some(plan) = music_fixture.as_ref() {
                 return boxed(handlers::publish_music_fixture(
@@ -12560,7 +12668,7 @@ mod tests {
         }
     }
 
-    const DB_FAILURE_EVENTS: [&str; 22] = [
+    const DB_FAILURE_EVENTS: [&str; 23] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -12570,6 +12678,7 @@ mod tests {
         "api.db.connect_failed.mirror_socket",
         "api.db.connect_failed.mirror_dial",
         "api.db.connect_failed.mirror_handshake",
+        "api.db.connect_failed.mirror_layout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
         "api.db.statement_failed.reap_unverified_users",

@@ -39,6 +39,41 @@ impl Gap {
     }
 }
 
+/// The listed tracks that the page of `release` can't play at their own disc and track, or
+/// `None` without such a page. A recording can fill several positions, and each needs its
+/// own copy.
+pub(super) fn off_page<'a>(
+    listed: &'a [Track],
+    page: Option<&Page>,
+    release: &str,
+    playable: &Playable,
+) -> Option<Vec<&'a Track>> {
+    let Some(Page::Album(page)) = page else {
+        return None;
+    };
+    let gaps: HashSet<_> = (page.unplayable(release, playable)?.iter())
+        .map(|t| (t.medium_no, t.track_no, t.mbid.as_str()))
+        .collect();
+    let gone = |t: &&Track| gaps.contains(&(t.disc, t.number, t.mbid.as_str()));
+    Some(listed.iter().filter(gone).collect())
+}
+
+fn song_plays(
+    playable: &Playable,
+    recording: &str,
+    release: Option<&str>,
+    position: Option<(i16, i16)>,
+) -> bool {
+    match release {
+        None => playable.contains(recording),
+        Some(release) => playable.copies(recording).iter().any(|copy| {
+            copy.release.as_deref() == Some(release)
+                && position.is_none_or(|at| copy.position == Some(at))
+                && copy.track_id.is_some()
+        }),
+    }
+}
+
 fn loggable(value: &str) -> bool {
     fields_from_json(json!({ "value": value })).is_ok()
 }
@@ -96,6 +131,9 @@ pub(super) struct Request {
     pub kind: String,
     pub mbid: String,
     pub title: String,
+    /// The release a supporter chose for a recording, and their place on it.
+    pub release: Option<String>,
+    pub position: Option<(i16, i16)>,
 }
 
 pub(super) struct Release {
@@ -225,25 +263,16 @@ async fn settle(
     let mut editions = Vec::new();
     for (r, Release { tracks, page }) in batch {
         let missing: Vec<&Track> = if r.kind == "release" {
-            let gaps = match page {
-                Some(Page::Album(page)) => page.unplayable(&r.mbid, &playable),
-                _ => None,
-            };
+            let gaps = off_page(tracks, page.as_ref(), &r.mbid, &playable);
             let has_page = gaps.is_some();
-            let missing: Vec<&Track> = match gaps {
-                Some(gaps) => {
-                    let gaps: HashSet<&str> = gaps.iter().map(|t| t.mbid.as_str()).collect();
-                    let gone = |t: &&Track| gaps.contains(t.mbid.as_str());
-                    tracks.iter().filter(gone).collect()
-                }
-                None => tracks.iter().collect(),
-            };
+            let missing = gaps.unwrap_or_else(|| tracks.iter().collect());
             if has_page && missing.iter().any(|t| playable.contains(&t.mbid)) {
                 editions.push(r.mbid.as_str());
             }
             missing
         } else {
-            let gone = |t: &&Track| !playable.contains(&t.mbid);
+            let release = r.release.as_deref();
+            let gone = |t: &&Track| !song_plays(&playable, &t.mbid, release, r.position);
             tracks.iter().filter(gone).collect()
         };
         if !missing.is_empty() || tracks.is_empty() {
@@ -278,7 +307,7 @@ async fn settle(
             };
             (track, gap)
         });
-        let (level, event, fields) = Short {
+        let (level, event, mut fields) = Short {
             request: &r.id,
             kind: &r.kind,
             mbid: &r.mbid,
@@ -287,6 +316,9 @@ async fn settle(
             missing: missing.collect(),
         }
         .event();
+        if let Some(release) = &r.release {
+            fields["release_mbid"] = json!(release);
+        }
         totals.errors += usize::from(level == Level::Error);
         deps.emit(level, event, fields);
     }
@@ -300,7 +332,7 @@ pub(crate) use run::{on_the_hour, run};
 mod run {
     use std::time::Duration;
 
-    use futures_util::future::{select, try_join3, Either};
+    use futures_util::future::{join, select, try_join, Either};
     use futures_util::lock::Mutex;
     use serde_json::{json, Value};
     use tokio_postgres::types::Type;
@@ -310,7 +342,7 @@ mod run {
     use super::super::runtime::fulfilment_store;
     use super::super::{PgFulfilmentStore, TargetKind};
     use super::{Deps, Reasons, Release, Request, Totals, Track};
-    use crate::catalogue::{release_tracks_statement, Playable};
+    use crate::catalogue::{release_tracks_statement, track_titles, Playable};
     use crate::catalogue_detail::{self, Kind};
     use crate::ingest_session_stage_policy::worker::secret;
     use crate::logging::{Level, LogRecord, Worker};
@@ -321,12 +353,17 @@ mod run {
     const RECHECK_TIMEOUT_SECS: u64 = 15;
     const MIRROR_STATEMENT_MS: u64 = 5_000;
 
-    const READY_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title \
-         FROM track_requests r WHERE r.status = 'fulfilled' OR EXISTS (\
-           SELECT FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
-           WHERE m.request_id = r.id AND j.state = 'playable') \
-         ORDER BY (SELECT count(*) FROM track_request_supporters s WHERE s.request_id = r.id) DESC, \
-           r.created_at, r.id";
+    // A shared recording may have several ready releases and others still
+    // pending. Audit each delivered choice, including partial settlements.
+    const READY_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, s.release_mbid,
+           (to_jsonb(s)->>'medium_no')::smallint, (to_jsonb(s)->>'track_no')::smallint
+         FROM track_requests r JOIN track_request_supporters s ON s.request_id = r.id
+         LEFT JOIN track_request_notices n ON n.request_id = r.id AND n.user_id = s.user_id
+         WHERE r.status = 'fulfilled' OR (r.status = 'open' AND r.resolved_by IS NULL
+           AND (n.user_id IS NOT NULL OR (s.release_mbid IS NULL AND EXISTS (
+             SELECT FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id
+             WHERE m.request_id = r.id AND j.state = 'playable'))))
+         GROUP BY r.id, s.release_mbid, 6, 7 ORDER BY count(*) DESC, r.created_at, r.id";
 
     pub(crate) fn on_the_hour(scheduled_millis: f64) -> bool {
         (scheduled_millis / 60_000.0).floor() % 60.0 == 0.0
@@ -433,9 +470,11 @@ mod run {
             let tx = mirror.read_only_snapshot().await.map_err(|_| "mirror")?;
             // Every song counts, as on the member's list.
             let params = [(&mbid as _, Type::TEXT), (&i64::MAX as _, Type::INT8)];
-            let ((), rows, page) = try_join3(
-                tx.set_local_statement_timeout(MIRROR_STATEMENT_MS),
-                tx.query_typed(release_tracks_statement(), &params),
+            let limited = tx.set_local_statement_timeout(MIRROR_STATEMENT_MS);
+            let (limited, titles) = join(limited, track_titles(&tx)).await;
+            limited.map_err(|_| "mirror")?;
+            let (rows, page) = try_join(
+                tx.query_typed(release_tracks_statement(titles), &params),
                 catalogue_detail::read(&tx, Kind::ReleaseGroup, mbid, None),
             )
             .await
@@ -488,6 +527,8 @@ mod run {
                 kind: row.get(1),
                 mbid: row.get(2),
                 title: row.get(3),
+                release: row.get(4),
+                position: row.get::<_, Option<i16>>(5).zip(row.get(6)),
             })
             .collect();
         totals.ready = Some(requests.len());
@@ -521,6 +562,21 @@ mod tests {
             mbid: mbid.into(),
             title: title.into(),
         }
+    }
+
+    #[test]
+    fn a_ready_song_must_play_on_its_selected_release() {
+        let copy = crate::catalogue::Audio {
+            release: Some("hours".into()),
+            track_id: Some("creek-1".into()),
+            position: Some((1, 1)),
+        };
+        let playable = [("creek".to_owned(), copy)].into_iter().collect();
+        let plays = |release, at| song_plays(&playable, "creek", release, at);
+        assert!(plays(None, None));
+        assert!(plays(Some("hours"), Some((1, 1))));
+        assert!(!plays(Some("hours"), Some((1, 2))));
+        assert!(!plays(Some("boats"), None));
     }
 
     #[test]

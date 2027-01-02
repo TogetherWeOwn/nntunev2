@@ -165,6 +165,122 @@ for (const mode of ['unversioned', 'versioned', 'corrupt', 'existing-page', 'cor
   });
 }
 
+// Each refused mode and the refusal it must reach; a mock assertion failing instead fails the test.
+const r2Refusals = {
+  corrupt: 'Body(Content(Frame(DigestMismatch)))',
+  overwritten: 'InvalidResponse',
+  'replaced-before-read': 'Body(Response)',
+  'ignored-if-match': 'Body(Response)',
+  'corrupt-existing-page': 'Body(Content(Frame(Page(HashMismatch))))',
+  versioned: 'Unconfirmed(None)',
+  'other-prefix': 'Unconfirmed(None)',
+};
+for (const mode of ['valid', 'existing-page', ...Object.keys(r2Refusals)]) {
+  test(`R2 preview writes once under pr7/ and reads only the pinned tag: ${mode}`, async (t) => {
+    const targetBucket = 'nntunev2-preview-private';
+    const prefix = 'pr7/';
+    const namespace = 'http://s3.amazonaws.com/doc/2006-03-01/';
+    const tags = { media: '"media"', page: '"page"' };
+    let mediaPath;
+    let pagePath;
+    let ciphertext;
+    let page;
+    let completions = 0;
+    let mediaHeads = 0;
+    let conditionalReads = 0;
+    let recoveryHeads = 0;
+    let mockFailure;
+    t.mock.method(globalThis, 'fetch', (request) => storage(request).catch((error) => {
+      mockFailure ??= error;
+      throw error;
+    }));
+    const storage = async (request) => {
+      const { pathname, search } = new URL(request.url);
+      assert.ok(pathname.startsWith(`/${targetBucket}/${prefix}`), pathname);
+      const key = pathname.slice(`/${targetBucket}/${prefix}`.length);
+      assert.match(key.split('/').at(-1), /^[0-9a-f]{64}$/);
+      const signed = (method, query, headers, path) =>
+        verifySignedRequest(request, method, query, headers, `${prefix}${path}`, targetBucket);
+      if (search === '?uploads=') {
+        mediaPath = key;
+        assert.ok(key.startsWith(`${mediaKey}/`));
+        await signed('POST', 'uploads=', { 'x-amz-checksum-algorithm': 'SHA256',
+          [completionMarker]: initiationHeaders[completionMarker] }, mediaPath);
+        return new Response(initiationReceipt(targetBucket, `${prefix}${mediaPath}`));
+      }
+      if (request.method === 'PUT' && search.startsWith('?partNumber=')) {
+        ciphertext = await signed('PUT', search.slice(1), undefined, mediaPath);
+        return new Response(null, { headers: { etag: '"part"' } });
+      }
+      if (request.method === 'POST') {
+        completions += 1;
+        const body = await signed('POST', initiatedQuery, { 'content-type': 'application/xml',
+          'if-none-match': '*', 'x-amz-checksum-type': 'COMPOSITE' }, mediaPath);
+        assert.ok(body.toString().includes('<ChecksumSHA256>'));
+        const sum = `${checksum(Buffer.from(checksum(ciphertext), 'base64'))}-1`;
+        const echoed = mode === 'other-prefix' ? `pr8/${mediaPath}` : `${prefix}${mediaPath}`;
+        return new Response(`<CompleteMultipartUploadResult xmlns="${namespace}"><Bucket>${targetBucket}</Bucket>`
+          + `<Key>${echoed}</Key><ETag>&quot;media&quot;</ETag><ChecksumSHA256>${sum}</ChecksumSHA256>`
+          + '</CompleteMultipartUploadResult>',
+          { headers: mode === 'versioned' ? { 'x-amz-version-id': 'fabricated' } : {} });
+      }
+      if (request.method === 'PUT') {
+        pagePath = key;
+        const bytes = Buffer.from(await request.clone().arrayBuffer());
+        assert.equal(key, `${sidecarKey}/${sha256(bytes)}`);
+        page = await signed('PUT', '', { 'if-none-match': '*', 'x-amz-checksum-sha256': checksum(bytes) }, pagePath);
+        if (mode.endsWith('existing-page')) return new Response(null, { status: 412 });
+        return new Response(null, { headers: { etag: tags.page } });
+      }
+      const isMedia = key === mediaPath;
+      const bytes = isMedia ? ciphertext : page;
+      const headers = { etag: isMedia ? tags.media : tags.page, 'content-length': String(bytes.length) };
+      const ifMatch = request.headers.get('if-match');
+      if (isMedia && request.method === 'HEAD' && ifMatch === null) {
+        // Recovery after an unreadable receipt: the durable marker is missing, so nothing is pinned.
+        await signed('HEAD', '', { 'x-amz-checksum-mode': 'ENABLED' }, mediaPath);
+        recoveryHeads += 1;
+        return new Response(null, { headers });
+      }
+      if (!isMedia && request.method === 'HEAD' && ifMatch === null) {
+        // The only unconditional read: binding the page an earlier write already stored.
+        assert.ok(mode.endsWith('existing-page'));
+        await signed('HEAD', '', { 'x-amz-checksum-mode': 'ENABLED' }, pagePath);
+        return new Response(null, { headers });
+      }
+      await signed(request.method, '', { 'if-match': isMedia ? '"media"' : '"page"' }, isMedia ? mediaPath : pagePath);
+      conditionalReads += 1;
+      if (isMedia && request.method === 'HEAD') {
+        mediaHeads += 1;
+        if (mode === 'overwritten') tags.media = '"overwritten"';
+      }
+      if (isMedia && request.method === 'GET' && mode === 'replaced-before-read') tags.media = '"replaced"';
+      if (mode === 'ignored-if-match' && isMedia && request.method === 'GET') {
+        return new Response(bytes, { headers: { ...headers, etag: '"replaced"' } });
+      }
+      if (ifMatch !== (isMedia ? tags.media : tags.page)) return new Response(null, { status: 412 });
+      if (request.method === 'HEAD') return new Response(null, { headers });
+      if ((mode === 'corrupt' && isMedia) || (mode === 'corrupt-existing-page' && !isMedia)) {
+        const changed = Buffer.from(bytes);
+        changed[changed.length - 1] ^= 1;
+        return new Response(changed, { headers });
+      }
+      return new Response(bytes, { headers });
+    };
+    if (mode === 'valid' || mode === 'existing-page') {
+      assert.match(await complete('readback-r2'), /^r2-preview:[0-9a-f]{64}:"media"$/);
+      assert.ok(page, 'must publish the page before verifying the complete inventory');
+    } else {
+      await assert.rejects(complete('readback-r2'), rejectedWith(r2Refusals[mode]));
+    }
+    assert.equal(mockFailure, undefined);
+    assert.equal(recoveryHeads, mode === 'other-prefix' ? 1 : 0);
+    assert.equal(completions, 1);
+    if (mode === 'overwritten') assert.equal(mediaHeads, 1);
+    if (mode === 'valid') assert.equal(conditionalReads, 3);
+  });
+}
+
 test('Kofra programmatic recovery checks the durable marker and observed identity with read-only HEAD', async (t) => {
   const address = sha256(Buffer.concat([Buffer.from('nntune-kofra-media-v1\0'), Buffer.alloc(230, 3), Buffer.alloc(32, 4)]));
   const valid = { 'content-length': String(5_244_160 + 65), etag: '"recovered"',

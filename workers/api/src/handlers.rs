@@ -1656,6 +1656,7 @@ pub trait Store {
         _month: (u64, u64),
         _now: u64,
         _new_id: &str,
+        _playing: Option<&crate::track_requests::Playing<'_>>,
     ) -> impl Future<Output = Result<crate::track_requests::CreateOutcome, StoreError>> {
         async { Err(StoreError) }
     }
@@ -1766,6 +1767,8 @@ pub trait Store {
         &self,
         _kind: crate::track_requests::TargetKind,
         _mbid: &str,
+        _release_mbid: Option<&str>,
+        _place: Option<crate::member_playlists::Place>,
     ) -> impl Future<Output = Result<Option<crate::track_requests::RequestTarget>, StoreError>>
     {
         async { Err(StoreError) }
@@ -2501,6 +2504,57 @@ where
     match plan.publish(env, req.body).await {
         Ok(()) => json_response(200, serde_json::json!({"published": true})),
         Err(response) => response,
+    }
+}
+
+/// Only the freshly signed-in fulfilment owner may supply audio. Needs no body, so
+/// a refusal comes before one is read.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn album_owner<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    env: &::worker::Env,
+) -> Result<String, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let owner =
+        crate::request_fulfilment::manual_album::worker::owner(env).ok_or_else(not_found)?;
+    let actor = ctx.authenticate_admin(req, true).await?;
+    if actor.user_id != owner {
+        return Err(not_found());
+    }
+    Ok(owner)
+}
+
+/// The owner's whole-album upload, for the owner [`album_owner`] let through.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn manual_album(owner: &str, req: Request, env: &::worker::Env) -> Response {
+    use crate::request_fulfilment::manual_album::worker::{self as album, Failure, Route};
+    let outcome = match album::route(&req.method, &req.path) {
+        Some(Route::Identify) => album::identify(env, owner, &req.body).await,
+        Some(Route::Track(release, at)) => {
+            album::upload_track(env, owner, release, at, req.body).await
+        }
+        Some(Route::Complete(release)) => album::complete(env, owner, release).await,
+        None => return not_found(),
+    };
+    match outcome {
+        Ok(body) => json_response(200, body),
+        Err(Failure::Invalid) => invalid_request(),
+        Err(Failure::Unavailable) => unavailable(),
+        Err(Failure::Refused(reason, extra)) => {
+            let error = crate::api_error::ApiError::by_code("conflict", "album upload refused");
+            let mut body = serde_json::json!(error);
+            body["reason"] = reason.into();
+            if let (Some(body), serde_json::Value::Object(extra)) = (body.as_object_mut(), extra) {
+                body.extend(extra);
+            }
+            json_response(409, body)
+        }
     }
 }
 
@@ -5746,6 +5800,7 @@ async fn catalogue_track<S, M, D, N>(
     req: &Request,
     bearer: Option<(&str, &str)>,
     mbid: &str,
+    query: &str,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -5753,6 +5808,8 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    use crate::catalogue::Edition;
+
     let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
@@ -5760,6 +5817,9 @@ where
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return not_found();
     }
+    let Some(saved_on) = Edition::from_query(query) else {
+        return validation_failed("invalid edition");
+    };
     let one = [mbid];
     let query = crate::private_library::ServiceTrackQuery {
         recordings: Some(&one),
@@ -5784,21 +5844,85 @@ where
         Err(_) => return unavailable(),
     };
     let mut track = crate::catalogue::track_response(&row, available);
-    let lower = mbid.to_ascii_lowercase();
+    // The recording the row is: a merged-away id reads as the one it merged into. Audio
+    // published before the merge is held under the id the member saved, so both are asked.
+    let lower = row.recording_mbid.to_ascii_lowercase();
+    let saved = mbid.to_ascii_lowercase();
+    let ids = [lower.as_str(), saved.as_str()];
+    let ids = if saved == lower { &ids[..1] } else { &ids[..] };
     let playable = async {
         match serviced {
             true => Ok(None),
-            false => browser_playable(ctx.store, ctx.cfg, &user_id, &[&lower]).await,
+            false => browser_playable(ctx.store, ctx.cfg, &user_id, ids).await,
         }
     };
     let (playable, credit) =
         futures_util::future::join(playable, ctx.store.mirror_credit(&lower)).await;
+    let on_edition = async |edition: &Edition| {
+        let (release, tracks) = futures_util::future::join(
+            ctx.store.catalogue_release(&edition.release),
+            ctx.store.catalogue_release_tracks(&edition.release),
+        )
+        .await;
+        let tracks = tracks?;
+        Ok::<_, StoreError>(release?.and_then(|r| edition.track(&r, &tracks, ids)))
+    };
     match playable {
         Ok(Some(found)) => {
-            track.track_id = found.track_id(&lower, Some(&track.release_mbid));
+            // A song saved on an edition plays that edition's copy or nothing. One saved by its
+            // recording alone plays the copy published first, shown on its own release: an
+            // edition published later, whatever its id, never takes over either.
+            let first = (found.audio(&saved, None)).or_else(|| found.audio(&lower, None));
+            let shown = saved_on.clone().or_else(|| {
+                let copy = first?;
+                let edition = Edition {
+                    release: copy.release.clone()?,
+                    place: copy.position,
+                };
+                let at = track.medium_no.zip(track.track_no);
+                (edition.release != track.release_mbid
+                    || edition.place.is_some_and(|p| Some(p) != at))
+                .then_some(edition)
+            });
+            let mut copy = if saved_on.is_some() { None } else { first };
+            if let Some(edition) = &shown {
+                let Ok(on) = on_edition(edition).await else {
+                    return unavailable();
+                };
+                if let Some(on) = on {
+                    track = on;
+                    if saved_on.is_some() {
+                        let (release, place) = (&edition.release, edition.place);
+                        copy = match place {
+                            Some(at) => ids.iter().flat_map(|id| found.copies(id)).find(|a| {
+                                a.release.as_ref() == Some(release) && a.position == Some(at)
+                            }),
+                            None => (found.on_release(&saved, release))
+                                .or_else(|| found.on_release(&lower, release)),
+                        };
+                    }
+                } else if saved_on.as_ref().is_some_and(|e| e.place.is_some()) {
+                    return not_found();
+                }
+            }
+            track.track_id = copy.and_then(|a| a.track_id.clone());
             track.available = track.track_id.is_some();
         }
-        Ok(None) => {}
+        Ok(None) => {
+            // Without a browser playback index the recording row can still name
+            // another edition. Resolve a placed link even on a catalogue-only site.
+            if let Some(edition) = saved_on.filter(|e| e.place.is_some()) {
+                let mut on = match on_edition(&edition).await {
+                    Ok(Some(on)) => on,
+                    Ok(None) => return not_found(),
+                    Err(_) => return unavailable(),
+                };
+                on.available = track.available
+                    && track.release_mbid == edition.release
+                    && track.medium_no.zip(track.track_no) == edition.place;
+                track = on;
+            }
+        }
         Err(_) => return unavailable(),
     }
     if let Ok(Some(credit)) = credit {
@@ -6545,6 +6669,7 @@ pub(crate) async fn available_recordings(
                     crate::catalogue::Audio {
                         release,
                         track_id: None,
+                        position: row.medium_no.zip(row.track_no),
                     },
                 )
             })
@@ -6755,7 +6880,7 @@ async fn held_artists(
     }
 }
 
-fn browser_playback_policy<'c>(
+pub(crate) fn browser_playback_policy<'c>(
     store: &impl Store,
     cfg: &'c Config,
 ) -> Option<&'c crate::private_listening::PrivateListening> {
@@ -8503,7 +8628,7 @@ fn valid_client_session_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128
 }
 
-fn subscription_refusal(refusal: crate::playback::SubscriptionRefusal) -> Response {
+pub fn subscription_refusal(refusal: crate::playback::SubscriptionRefusal) -> Response {
     let error = crate::api_error::ApiError::subscription_required("subscription required");
     Response {
         status: error.status,
@@ -9952,7 +10077,9 @@ where
     let checkout = event.event_type == "checkout.session.completed";
     let renewal = event.event_type == "invoice.paid";
     let bound_update = ctx.cfg.paid_billing_enabled()
-        && (renewal || event.event_type == "customer.subscription.updated");
+        && (renewal
+            || event.event_type == "customer.subscription.updated"
+            || event.event_type == "customer.subscription.deleted");
     if ctx.cfg.paid_billing_enabled()
         && (ctx.cfg.stripe_mode_mismatch(event.livemode) || !(checkout || bound_update))
     {
@@ -11059,14 +11186,14 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_tracks(ctx, req, bearer, query)).await;
         }
-        ("GET", path)
-            if path
+        ("GET", _)
+            if bare_path
                 .strip_prefix("/v1/tracks/")
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
         {
-            let mbid = &path["/v1/tracks/".len()..];
+            let mbid = &bare_path["/v1/tracks/".len()..];
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
-            return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
+            return heap_route(|| catalogue_track(ctx, req, bearer, mbid, query)).await;
         }
         ("GET", _)
             if !cfg!(feature = "browser-playback-worker")
@@ -11696,6 +11823,8 @@ pub(crate) mod tests {
         radio_store_fails: std::cell::Cell<bool>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
+        track_on_release: RefCell<HashSet<(String, String)>>,
+        track_supporter_releases: RefCell<Vec<(String, String, Option<String>)>>,
         track_audit: RefCell<Vec<String>>,
         /// Artist name by release MBID; a release with no entry has "Fixture Artist".
         track_release_artists: RefCell<HashMap<String, Option<String>>>,
@@ -11750,6 +11879,8 @@ pub(crate) mod tests {
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
         catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseWithGroup>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
+        /// (merged-away id, the id it merged into), followed one hop by `mirror_track`.
+        merged_recordings: RefCell<Vec<(String, String)>>,
         service_catalogue: ServiceCatalogueFixture,
         lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
         catalogue_release_tracks:
@@ -14483,13 +14614,10 @@ pub(crate) mod tests {
             }
             // A group brings all its editions, a release only its own.
             let mut pages = self.group_pages.borrow().clone();
-            let named = |e: &crate::catalogue_detail::Edition| {
-                e.releases.iter().any(|r| asked.contains(&r.as_str()))
-            };
             pages.retain_mut(|page| {
-                let known = |r: &String| asked.contains(&r.as_str());
-                if !known(&page.album.hit.mbid) && page.group.iter().any(known) {
-                    page.editions.retain(named);
+                let known = |id: &String| asked.contains(&id.as_str());
+                if !known(&page.album.hit.mbid) {
+                    page.editions.retain(|e| known(&e.release));
                 }
                 !page.editions.is_empty()
             });
@@ -14519,7 +14647,7 @@ pub(crate) mod tests {
                 .filter_map(|w| {
                     Some((
                         w.split(' ').next()?.to_owned(),
-                        ("Picked".into(), Some(1000), "Album".into()),
+                        ("Picked".into(), Some(1000), Some("Album".into())),
                     ))
                 })
                 .collect())
@@ -14651,11 +14779,15 @@ pub(crate) mod tests {
             if *self.fail_catalogue_reads.borrow() {
                 return Err(StoreError);
             }
+            let merged = self.merged_recordings.borrow();
+            let current = (merged.iter())
+                .find(|(old, _)| old.eq_ignore_ascii_case(recording_mbid))
+                .map_or(recording_mbid, |(_, new)| new.as_str());
             Ok(self
                 .catalogue_tracks
                 .borrow()
                 .iter()
-                .find(|row| row.recording_mbid.eq_ignore_ascii_case(recording_mbid))
+                .find(|row| row.recording_mbid.eq_ignore_ascii_case(current))
                 .cloned())
         }
         async fn mirror_credit(
@@ -14946,6 +15078,7 @@ pub(crate) mod tests {
             month: (u64, u64),
             now: u64,
             new_id: &str,
+            playing: Option<&crate::track_requests::Playing<'_>>,
         ) -> Result<crate::track_requests::CreateOutcome, StoreError> {
             use crate::track_requests::{Allowance, CreateOutcome, TrackRequestRow};
             if !self.users.borrow().contains_key(user_id) {
@@ -14978,13 +15111,22 @@ pub(crate) mod tests {
                 }
                 open => (open, None),
             };
-            if self.track_shared_audio.borrow().contains(&target.mbid)
-                || self
-                    .track_own_audio
-                    .borrow()
-                    .contains(&(user_id.to_string(), target.mbid.clone()))
+            if target.kind == crate::track_requests::TargetKind::Recording
+                && target.release_mbid.is_none()
+                && (self.track_shared_audio.borrow().contains(&target.mbid)
+                    || self
+                        .track_own_audio
+                        .borrow()
+                        .contains(&(user_id.to_string(), target.mbid.clone())))
             {
                 return Ok(CreateOutcome::AlreadyAvailable);
+            }
+            if let Some(playing) = playing {
+                let asked = playing.recordings();
+                let found = self.browser_playable_tracks(user_id, playing.policy, &asked, &[]);
+                if playing.plays(&found.await?) {
+                    return Ok(CreateOutcome::AlreadyAvailable);
+                }
             }
             if let Some(id) = &open {
                 let supporters = self.track_supporters.borrow();
@@ -15004,7 +15146,7 @@ pub(crate) mod tests {
                     return Ok(CreateOutcome::NotFindable);
                 }
             }
-            if let Allowance::Monthly { .. } = allowance {
+            if let Allowance::Monthly { .. } = &allowance {
                 let live = self.live_subscription(user_id).await?;
                 let effective = crate::billing::resolve_effective_plan(
                     live.as_ref().map(|row| row.as_view()),
@@ -15056,6 +15198,11 @@ pub(crate) mod tests {
                     )
                 }
             };
+            self.track_supporter_releases.borrow_mut().push((
+                id.clone(),
+                user_id.to_string(),
+                target.release_mbid.clone(),
+            ));
             self.track_supporters
                 .borrow_mut()
                 .push((id, user_id.to_string(), now));
@@ -15090,7 +15237,7 @@ pub(crate) mod tests {
                 (a.status != "open")
                     .cmp(&(b.status != "open"))
                     .then(b.supporters.cmp(&a.supporters))
-                    .then(b.created_at.cmp(&a.created_at))
+                    .then(a.created_at.cmp(&b.created_at))
                     .then(a.id.cmp(&b.id))
             });
             rows.truncate(crate::track_requests::ADMIN_LIST_MAX as usize);
@@ -15139,7 +15286,11 @@ pub(crate) mod tests {
             for row in self.track_requests.borrow_mut().iter_mut() {
                 let in_scope = supporter
                     .is_none_or(|user| supporters.iter().any(|s| s.0 == row.id && s.1 == user));
-                if in_scope && row.status == "open" && shared.contains(&row.mbid) {
+                if in_scope
+                    && row.kind == "recording"
+                    && row.status == "open"
+                    && shared.contains(&row.mbid)
+                {
                     row.status = "fulfilled".to_string();
                     row.resolved_at = Some(now);
                     row.revision += 1;
@@ -15239,6 +15390,14 @@ pub(crate) mod tests {
                         request_id: request.map(|row| row.id.clone()),
                         request_status: request.map(|row| row.status.clone()),
                         supporting: request.is_some_and(|row| row.status == "open"),
+                        requested_release: request.and_then(|row| {
+                            self.track_supporter_releases
+                                .borrow()
+                                .iter()
+                                .find(|s| s.0 == row.id && s.1 == user_id)
+                                .and_then(|s| s.2.clone())
+                        }),
+                        requested_place: None,
                         open_request,
                     }
                 })
@@ -15264,6 +15423,7 @@ pub(crate) mod tests {
                 .map(|(mbid, (_, title))| crate::track_requests::ReleaseHit {
                     mbid: mbid.clone(),
                     title: title.clone(),
+                    disambiguation: None,
                     artist_name: artists
                         .get(mbid)
                         .cloned()
@@ -15307,21 +15467,51 @@ pub(crate) mod tests {
                 .filter(|(_, (kind, _))| *kind == TargetKind::Recording)
                 .collect();
             recordings.sort_by(|a, b| a.0.cmp(b.0));
-            let tracks = recordings
+            // The picker and the member list read the same test mirror, including repeats.
+            let pages = self.group_pages.borrow();
+            let edition = pages
                 .iter()
-                .enumerate()
-                .map(|(index, (recording, (_, title)))| ReleaseTrackHit {
-                    recording_mbid: (*recording).clone(),
-                    title: title.clone(),
-                    duration_ms: None,
-                    medium_no: 1,
-                    track_no: index as i16 + 1,
-                })
-                .collect();
+                .flat_map(|p| &p.editions)
+                .find(|e| e.release == mbid);
+            let tracks = if let Some(edition) = edition {
+                edition
+                    .tracks
+                    .iter()
+                    .map(|t| ReleaseTrackHit {
+                        recording_mbid: t.mbid.clone(),
+                        title: t.title.clone(),
+                        duration_ms: t.duration_ms,
+                        medium_no: t.medium_no,
+                        track_no: t.track_no,
+                        complete_listing: true,
+                        unique_on_release: edition
+                            .tracks
+                            .iter()
+                            .filter(|x| x.mbid == t.mbid)
+                            .count()
+                            == 1,
+                    })
+                    .collect()
+            } else {
+                recordings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (recording, (_, title)))| ReleaseTrackHit {
+                        recording_mbid: (*recording).clone(),
+                        title: title.clone(),
+                        duration_ms: None,
+                        medium_no: 1,
+                        track_no: index as i16 + 1,
+                        complete_listing: true,
+                        unique_on_release: true,
+                    })
+                    .collect()
+            };
             Ok(Some((
                 ReleaseHit {
                     mbid: mbid.to_string(),
                     title: title.clone(),
+                    disambiguation: None,
                     artist_name: Some("Fixture Artist".to_string()),
                     year: None,
                 },
@@ -15374,7 +15564,36 @@ pub(crate) mod tests {
             &self,
             kind: crate::track_requests::TargetKind,
             mbid: &str,
+            release_mbid: Option<&str>,
+            place: Option<crate::member_playlists::Place>,
         ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
+            let mut unique_place = None;
+            if let Some(release) = release_mbid {
+                if !self
+                    .track_on_release
+                    .borrow()
+                    .contains(&(mbid.to_string(), release.to_string()))
+                {
+                    return Ok(None);
+                }
+                let Some((_, tracks)) = self.track_request_release(release).await? else {
+                    return Ok(None);
+                };
+                let Some(hit) = tracks.iter().find(|t| {
+                    t.recording_mbid == mbid
+                        && place.map_or(t.unique_on_release, |p| {
+                            (p.medium_no, p.track_no) == (t.medium_no, t.track_no)
+                        })
+                }) else {
+                    return Ok(None);
+                };
+                unique_place = hit
+                    .unique_on_release
+                    .then_some(crate::member_playlists::Place {
+                        medium_no: hit.medium_no,
+                        track_no: hit.track_no,
+                    });
+            }
             Ok(self
                 .track_mirror
                 .borrow()
@@ -15383,6 +15602,9 @@ pub(crate) mod tests {
                 .map(|(_, title)| crate::track_requests::RequestTarget {
                     kind,
                     mbid: mbid.to_string(),
+                    release_mbid: release_mbid.map(str::to_string),
+                    place,
+                    unique_place,
                     title: title.clone(),
                     artist_name: Some("Fixture Artist".to_string()),
                 }))
@@ -17407,6 +17629,107 @@ pub(crate) mod tests {
         assert_eq!(response.status, 402);
         let refusal: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(refusal["reason"], "lapsed");
+    }
+
+    #[test]
+    fn subscription_ended_at_stripe_frees_the_slot_and_closes_access() {
+        use serde_json::{json, Value};
+
+        let paid_end = BILLING_NOW + BILLING_PERIOD;
+        for (case, scheduled, ended_at) in [
+            ("canceled at the period end", true, paid_end),
+            ("ended by support mid-period", false, BILLING_NOW + 60),
+        ] {
+            let mut h = stripe_harness();
+            h.config = h.config.with_play_grant_secret(PLAY_SECRET.to_vec());
+            h.config.invites_required = true;
+            h.config.paid_invite_billing = true;
+            seed_billing_user(&h, "u1");
+            h.store.plans.borrow_mut().push(PlanRow {
+                id: PLAN_PLUS.into(),
+                price_cents: 800,
+                stream_hours_month: 100,
+                max_concurrent_streams: 1,
+            });
+            h.store.plan_caps_rows.borrow_mut().insert(
+                PLAN_PLUS.into(),
+                crate::plan_limits::caps_from_plan_row(100, 1),
+            );
+            deliver_first_period(&h, "evt_first_period");
+            let mut ctx = h.ctx();
+            let cookie = cookie_of(&block_on(ctx.start_session("u1")).unwrap());
+            let play = br#"{"track_id":"track-9","session_id":"tab-a"}"#;
+            let before = h.call_full(
+                "POST",
+                "/v1/plays",
+                Some(String::from_utf8(play.to_vec()).unwrap()),
+                Some(cookie),
+                Some(ORIGIN),
+            );
+            assert_eq!(before.status, 200, "{case}: {}", before.body);
+
+            {
+                let mut remote = h.stripe.subscriptions.borrow_mut();
+                let remote = remote.get_mut("sub_test_1").unwrap();
+                remote.status = "canceled".into();
+                remote.cancel_at_period_end = scheduled;
+            }
+            ctx.now = ended_at as u64;
+            let body = paid_invite_event_body(
+                "evt_ended",
+                "customer.subscription.deleted",
+                ended_at,
+                json!({
+                    "id": "sub_test_1", "object": "subscription", "livemode": false,
+                    "customer": "cus_test_1", "status": "canceled",
+                }),
+            );
+            webhook_ok(&block_on(handle(
+                &ctx,
+                &Request {
+                    method: "POST".into(),
+                    path: BILLING_WEBHOOK_PATH.into(),
+                    cookie: None,
+                    origin: None,
+                    authorization: None,
+                    stripe_signature: Some(sign(&body, ended_at)),
+                    body,
+                },
+            )));
+
+            let cookie = cookie_of(&block_on(ctx.start_session("u1")).unwrap());
+            let call = |method: &str, path: &str, body: &[u8]| {
+                let reply = block_on(handle(
+                    &ctx,
+                    &Request {
+                        method: method.into(),
+                        path: path.into(),
+                        cookie: Some(cookie.clone()),
+                        origin: Some(ORIGIN.into()),
+                        authorization: None,
+                        stripe_signature: None,
+                        body: body.to_vec(),
+                    },
+                ));
+                let body: Value = serde_json::from_str(&reply.body).unwrap();
+                (reply.status, body)
+            };
+            let (status, refusal) = call("POST", "/v1/plays", play);
+            assert_eq!(status, 402, "{case}: {refusal}");
+            assert_eq!(refusal["reason"], "lapsed", "{case}");
+            let (_, account) = call("GET", "/v1/me/subscription", b"");
+            assert_eq!(account["state"], "lapsed", "{case}");
+            let (_, plans) = call("GET", "/v1/plans", b"");
+            assert_eq!(plans["plans"][0]["selectable"], true, "{case}");
+            let (status, checkout) = call(
+                "POST",
+                paid_invite_billing::CHECKOUT,
+                br#"{"planId":"plus"}"#,
+            );
+            assert_eq!(status, 200, "{case}: {checkout}");
+            assert_eq!(h.store.invoice_history.borrow().len(), 1, "{case}");
+            assert!(h.stripe.canceled.borrow().is_empty(), "{case}");
+        }
     }
 
     #[test]
@@ -34667,6 +34990,97 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_recording_merged_away_still_plays_the_audio_held_for_it() {
+        let mut h = peppered_harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        let (release, saved) = paged_ids(0xc1);
+        let (_, merged_into) = paged_ids(0xc2);
+        h.store
+            .catalogue_tracks
+            .borrow_mut()
+            .push(paged_track(&release, &merged_into, 1, 1));
+        (h.store.merged_recordings.borrow_mut()).push((saved.clone(), merged_into.clone()));
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": "u1", "invite_ids": [1], "expires_at": NOW + 3600})
+                .to_string(),
+        );
+        h.store.browser_playback_armed.set(true);
+        let held = |track: &str| crate::catalogue::Audio {
+            release: Some(release.clone()),
+            track_id: Some(track.into()),
+            position: None,
+        };
+        h.store
+            .browser_playable
+            .borrow_mut()
+            .push((saved.clone(), held("track-saved")));
+        let read = || {
+            let resp = h.call_full(
+                "GET",
+                &format!("/v1/tracks/{saved}"),
+                None,
+                Some(cookie.clone()),
+                Some(ORIGIN),
+            );
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+        };
+        let item = read();
+        assert_eq!(
+            (&item["mbid"], &item["available"], &item["track_id"]),
+            (
+                &merged_into.as_str().into(),
+                &true.into(),
+                &"track-saved".into()
+            )
+        );
+        // Audio published later under the id it merged into does not take the song over.
+        (h.store.browser_playable.borrow_mut()).push((merged_into.clone(), held("track-merged")));
+        assert_eq!(read()["track_id"], "track-saved");
+    }
+
+    #[test]
+    fn a_later_edition_with_a_lower_id_never_takes_over_a_saved_song() {
+        let mut h = peppered_harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        let (first, recording) = paged_ids(0xd1);
+        let later = "00000000-0000-4000-8000-0000000000d1".to_string();
+        assert!(later < first);
+        // The mirror reads the recording on its lowest release id: the later edition.
+        for release in [&later, &first] {
+            (h.store.catalogue_tracks.borrow_mut()).push(paged_track(release, &recording, 1, 1));
+        }
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": "u1", "invite_ids": [1], "expires_at": NOW + 3600})
+                .to_string(),
+        );
+        h.store.browser_playback_armed.set(true);
+        // Copies in the order they were published.
+        for (release, track) in [(&first, "track-first"), (&later, "track-later")] {
+            h.store.browser_playable.borrow_mut().push((
+                recording.clone(),
+                crate::catalogue::Audio {
+                    release: Some(release.clone()),
+                    track_id: Some(track.into()),
+                    position: None,
+                },
+            ));
+        }
+        let resp = h.call_full(
+            "GET",
+            &format!("/v1/tracks/{recording}"),
+            None,
+            Some(cookie),
+            Some(ORIGIN),
+        );
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        let item: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(item["track_id"], "track-first");
+    }
+
+    #[test]
     fn track_read_flags_member_tracks_available_for_sessions_and_scoped_bearers() {
         let mut h = peppered_harness();
         seed_user(&h, "u1", "a@example.com");
@@ -34736,6 +35150,7 @@ pub(crate) mod tests {
             crate::catalogue::Audio {
                 release: None,
                 track_id: Some("track-9".into()),
+                position: None,
             },
         ));
         let published = h.call_bearer(
@@ -34848,6 +35263,7 @@ pub(crate) mod tests {
             crate::catalogue::Audio {
                 release: None,
                 track_id: None,
+                position: None,
             },
         ));
         assert_eq!(
@@ -35014,7 +35430,7 @@ pub(crate) mod tests {
 
     #[test]
     fn catalogue_release_detail_round_trip_and_404s() {
-        let h = harness();
+        let mut h = harness();
         seed_user(&h, "u1", "a@example.com");
         let cookie = magic_login(&h, "a@example.com");
         seed_catalogue(&h);
@@ -35023,13 +35439,24 @@ pub(crate) mod tests {
             .track_own_audio
             .borrow_mut()
             .insert(("u1".into(), CAT_REC_A.into()));
-        let resp = h.call_full(
-            "GET",
-            &format!("/v1/releases/{CAT_RELEASE}"),
-            None,
-            Some(cookie.clone()),
-            Some(ORIGIN),
+        let path = format!("/v1/releases/{CAT_RELEASE}");
+        let unplaced = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+        let detail: serde_json::Value = serde_json::from_str(&unplaced.body).unwrap();
+        assert_eq!(detail["tracks"][0]["available"], false);
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id":"u1", "invite_ids":[1], "expires_at":NOW+3600})
+                .to_string(),
         );
+        h.store.browser_playback_armed.set(true);
+        h.store.browser_playable.borrow_mut().push((
+            CAT_REC_A.into(),
+            crate::catalogue::Audio {
+                release: Some(CAT_RELEASE.into()),
+                track_id: Some("track-1".into()),
+                position: Some((1, 1)),
+            },
+        ));
+        let resp = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
         assert_eq!(resp.status, 200, "{}", resp.body);
         let detail: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
         assert_eq!(detail["release"]["mbid"], CAT_RELEASE);

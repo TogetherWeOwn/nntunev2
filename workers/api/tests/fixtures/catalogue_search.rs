@@ -25,6 +25,7 @@ fn search_marks_what_each_caller_can_play() {
         available: false,
         track_id: None,
         explicit: None,
+        position: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OWNED), hit(SERVICE_ONLY)],
@@ -178,6 +179,7 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
             available: false,
             track_id: None,
             explicit: None,
+            position: None,
         },
         snippet: "a line of the song".into(),
     };
@@ -232,6 +234,7 @@ fn explicit_flag_is_added_after_the_catalogue_and_omitted_when_unknown() {
         available: false,
         track_id: None,
         explicit: None,
+        position: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(KNOWN), hit(UNANSWERED)],
@@ -258,4 +261,62 @@ fn explicit_flag_is_added_after_the_catalogue_and_omitted_when_unknown() {
     assert_eq!(get(&format!("/v1/tracks/{CAT_REC_A}"))["explicit"], false);
     h.store.explicit.replace(HashMap::new());
     assert_eq!(get(&format!("/v1/tracks/{CAT_REC_A}")).get("explicit"), None);
+}
+
+#[test]
+fn a_row_found_by_an_editions_title_plays_only_that_editions_copy() {
+    const SONG: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const TWO_DISCS: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+    const OTHER: &str = "bbbbbbbb-0000-4000-8000-000000000003";
+    let (mut h, cookie, _) = play_bearer_harness("library:read", false);
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        r#"{"owner_user_id":"user-plays-1","invite_ids":[1],"expires_at":1800000000}"#,
+    );
+    seed_catalogue(&h);
+    h.store.browser_playback_armed.set(true);
+    // The song repeats on the two-disc release: "Song (Reprise)" is its second position, 2-1.
+    h.store.search_results.replace(crate::catalogue_search::SearchResults {
+        tracks: vec![crate::catalogue_search::TrackHit {
+            mbid: SONG.into(),
+            title: "Song (Reprise)".into(),
+            artist_mbid: None,
+            artist: None,
+            artists: vec![],
+            artist_credit: None,
+            release_mbid: Some(TWO_DISCS.into()),
+            release: Some("Two Discs".into()),
+            year: None,
+            duration_ms: None,
+            art_url: None,
+            available: false,
+            track_id: None,
+            explicit: None,
+            position: Some((2, 1)),
+        }],
+        ..Default::default()
+    });
+    let copy = |release: &str, position: (i16, i16), track: &str| {
+        let audio = crate::catalogue::Audio { release: Some(release.into()), track_id: Some(track.into()), position: Some(position) };
+        h.store.browser_playable.borrow_mut().push((SONG.into(), audio));
+    };
+    let rows = |path: &str| {
+        let response = h.call_full("GET", path, None, Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(response.status, 200, "{}", response.body);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        (body["tracks"].as_array().unwrap().iter())
+            .map(|t| format!("{} {} {} {}", t["title"], t["release_mbid"], t["available"], t["track_id"]))
+            .collect::<Vec<_>>()
+    };
+    let shown = |available: bool, track: &str| {
+        vec![format!("\"Song (Reprise)\" \"{TWO_DISCS}\" {available} {track}")]
+    };
+    // Copies of the song elsewhere (another release, and the first disc of this one) never play
+    // the reprise: shown, it asks for this release; hidden, it is not listed.
+    copy(OTHER, (1, 1), "t-other");
+    copy(TWO_DISCS, (1, 1), "t-first-disc");
+    assert_eq!(rows("/v1/search?q=song+reprise"), shown(false, "null"));
+    assert_eq!(rows("/v1/search?q=song+reprise&playable=1"), Vec::<String>::new());
+    copy(TWO_DISCS, (2, 1), "t-reprise");
+    assert_eq!(rows("/v1/search?q=song+reprise"), shown(true, "\"t-reprise\""));
+    assert_eq!(rows("/v1/search?q=song+reprise&playable=1"), shown(true, "\"t-reprise\""));
 }

@@ -93,6 +93,7 @@ impl MbRepo for FakeRepo {
     async fn release_recordings(
         &self,
         release_mbid: &str,
+        _titles: nntune_mb::TrackTitles,
     ) -> Result<Option<Vec<Recording>>, RepoError> {
         *self.recordings_calls.borrow_mut() += 1;
         *self.last_recordings_mbid.borrow_mut() = Some(release_mbid.to_string());

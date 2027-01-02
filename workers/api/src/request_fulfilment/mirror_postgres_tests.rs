@@ -6,6 +6,7 @@ use tokio_postgres::Client;
 
 use super::fixtures::track;
 use super::memory::{FakeIngest, MemorySource, MemoryStore};
+use super::placement::{Claim, Code};
 use super::{
     run_tick, FulfilmentDeps, FulfilmentSettings, FulfilmentStore, Mirror, PgMirror, State, Target,
     TargetHints, TargetKind, POLL_SECS,
@@ -111,7 +112,13 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     let (mut first, mut second) = (file("f1", 1), file("f2", 2));
     first.isrc = Some(Isrc::parse(ISRC).unwrap());
     assert_eq!(matches(&[first.clone()]).await, None);
-    assert_eq!(matches(&[first.clone(), second.clone()]).await, None);
+    // Codes that settle only some tracks leave the positions to nominate the
+    // files; each file's samples still decide its position.
+    let by_position = matches(&[first.clone(), second.clone()]).await;
+    assert_eq!(
+        by_position.map(|a| (a.positions, a.same_edition)),
+        Some((vec![(1, 1), (1, 2)], true))
+    );
     second.isrc = Some(Isrc::parse("USAAA8700002").unwrap());
     let album = matches(&[first.clone(), second.clone()]).await.unwrap();
     assert_eq!(
@@ -138,8 +145,8 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     };
     assert_eq!(
         matches(&[first.clone(), second.clone(), duplicate]).await,
-        Some(album),
-        "a repeated file does not erase the coded album match"
+        None,
+        "a repeated file leaves the edition unresolved"
     );
     second.track_number = first.track_number;
     assert_eq!(matches(&[first, second]).await, None);
@@ -503,11 +510,14 @@ async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_posi
         .await
         .unwrap()
         .is_none());
-    assert!(mirror
-        .album_files_match(MIXED, &[at(1), at(2)])
-        .await
-        .unwrap()
-        .is_none());
+    // One coded recording no longer hides the rest of the release.
+    let mixed = mirror.tracklist(&target(TargetKind::Release, MIXED)).await;
+    let mixed: Vec<_> = (mixed.unwrap().unwrap().tracks.iter())
+        .map(|t| (t.track_no, t.title.clone()))
+        .collect();
+    assert_eq!(mixed, [(1, "Coded".into()), (2, "STIEK UIT".into())]);
+    let nominated = mirror.album_files_match(MIXED, &[at(1), at(2)]).await;
+    assert_eq!(nominated.unwrap().unwrap().positions, [(1, 1), (1, 2)]);
 }
 
 fn at_barcode(
@@ -543,11 +553,35 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     ];
     const IMAGINE: &str = "ba0b0b0b-0000-4000-8000-000000000041";
     const REMASTER: &str = "ba0b0b0b-0000-4000-8000-000000000034";
+    // A code a 2019 pressing and a 2021 reissue both carry.
+    const PRESSING: &str = "ba0b0b0b-0000-4000-8000-000000000035";
+    const REISSUE: &str = "ba0b0b0b-0000-4000-8000-000000000036";
+    // One year's two pressings of the same two recordings: one disc, then two.
+    const SPLIT: &str = "ba0b0b0b-0000-4000-8000-000000000060";
+    const ONE_DISC: &str = "ba0b0b0b-0000-4000-8000-000000000061";
+    const TWO_DISCS: &str = "ba0b0b0b-0000-4000-8000-000000000062";
+    const SIDES: [&str; 2] = [
+        "ba0b0b0b-0000-4000-8000-000000000063",
+        "ba0b0b0b-0000-4000-8000-000000000064",
+    ];
+    // The mirror vouches for its barcodes as a replay that fills them would leave it. No migration adds the column yet.
+    let vouch = "ALTER TABLE mb_cc0_refresh_state ADD COLUMN IF NOT EXISTS filled_sequence BIGINT;
+         INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, \
+           snapshot_sha256, filled_sequence) VALUES (true, 2, 31, now(), repeat('0', 64), 2)
+         ON CONFLICT (singleton) DO UPDATE SET sequence = 2, filled_sequence = 2;";
+    let state = super::postgres_tests::connect().await;
+    state.batch_execute(vouch).await.unwrap();
     let client = super::postgres_tests::connect().await;
     client
         .batch_execute(&format!(
             "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Barcode');
              INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'thank u, next');
+             INSERT INTO mb_release_group (mbid, name) VALUES ('{SPLIT}', 'Split');
+             INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid, year) VALUES \
+               ('{ONE_DISC}', '{ARTIST}', 'Split', '{SPLIT}', 2021), \
+               ('{TWO_DISCS}', '{ARTIST}', 'Split', '{SPLIT}', 2021);
+             INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES \
+               ('{ONE_DISC}', '00602577500012'), ('{TWO_DISCS}', '00602577500029');
              INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid, year) VALUES \
                ('{ZAMA}', '{ARTIST}', 'ZAMA ZAMA', NULL, NULL), \
                ('{ZERO}', '{ARTIST}', 'No ISRCs', NULL, NULL), \
@@ -555,22 +589,30 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
                ('{n0}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
                ('{n1}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
                ('{n2}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
-               ('{REMASTER}', '{ARTIST}', 'thank u, next', '{GROUP}', 2020);
+               ('{REMASTER}', '{ARTIST}', 'thank u, next', '{GROUP}', 2020), \
+               ('{PRESSING}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
+               ('{REISSUE}', '{ARTIST}', 'thank u, next', '{GROUP}', 2021);
              INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES \
                ('{ZAMA}', '00193436474290'), ('{ATAKE}', '00075679820310'), ('{ZERO}', '00111111111118'), \
                ('{n0}', '00602577497452'), ('{n1}', '00602577464997'), ('{n2}', '00602577497421'), \
-               ('{REMASTER}', '00602577400000');
+               ('{REMASTER}', '00602577400000'), ('{PRESSING}', '00602577433333'), \
+               ('{REISSUE}', '00602577433333');
              INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
                ('{STIEK}', '{ZAMA}', 'STIEK UIT', 204000), ('{UGLY}', '{ZAMA}', 'UGLY BOY', 190000), \
                ('{MYRON}', '{ATAKE}', 'Myron', 224955), ('{ZERO_REC}', '{ZERO}', 'Zero', 100000), \
-               ('{IMAGINE}', '{n0}', 'imagine', 212000);
+               ('{IMAGINE}', '{n0}', 'imagine', 212000), \
+               ('{a}', '{ONE_DISC}', 'Side A', 200000), ('{b}', '{ONE_DISC}', 'Side B', 200000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{ZAMA}', '{STIEK}', 1, 1), ('{ZAMA}', '{UGLY}', 1, 2), ('{ATAKE}', '{MYRON}', 1, 1), ('{ZERO}', '{ZERO_REC}', 1, 1), \
                ('{n0}', '{IMAGINE}', 1, 1), ('{n1}', '{IMAGINE}', 1, 1), ('{n2}', '{IMAGINE}', 1, 1), \
-               ('{REMASTER}', '{IMAGINE}', 1, 1);
+               ('{REMASTER}', '{IMAGINE}', 1, 1), ('{PRESSING}', '{IMAGINE}', 1, 1), \
+               ('{REISSUE}', '{IMAGINE}', 1, 1), \
+               ('{ONE_DISC}', '{a}', 1, 1), ('{ONE_DISC}', '{b}', 1, 2), \
+               ('{TWO_DISCS}', '{a}', 1, 1), ('{TWO_DISCS}', '{b}', 2, 1);
              INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES \
-               ('{UGLY}', 'USXXX2000002'), ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237');",
-            n0 = NEXT[0], n1 = NEXT[1], n2 = NEXT[2],
+               ('{UGLY}', 'USXXX2000002'), ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237'), \
+               ('{a}', 'USXXX2100001'), ('{b}', 'USXXX2100002');",
+            n0 = NEXT[0], n1 = NEXT[1], n2 = NEXT[2], a = SIDES[0], b = SIDES[1],
         ))
         .await
         .unwrap();
@@ -670,6 +712,9 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         verdict(r, REMASTER, imagine("0602577400000")).await,
         Some((REMASTER.into(), IMAGINE.into()))
     );
+    // A code a pressing and the reissue both carry names neither.
+    assert_eq!(verdict(r, NEXT[0], imagine("0602577433333")).await, None);
+    assert_eq!(verdict(r, REISSUE, imagine("0602577433333")).await, None);
 
     let elsewhere = |kind, mbid: &'static str, upc| {
         let (mirror, target, source) = (&mirror, target(kind, mbid), imagine(upc));
@@ -679,8 +724,26 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     assert!(elsewhere(r, REMASTER, "0602577497452").await);
     assert!(!elsewhere(r, NEXT[0], "0602577999999").await);
     assert!(!elsewhere(r, NEXT[0], "0602577497452").await);
+    assert!(elsewhere(r, PRESSING, "0602577433333").await);
     assert!(!elsewhere(r, ZAMA, "0602577497452").await);
     assert!(!elsewhere(s, IMAGINE, "0602577400000").await);
+
+    // The one-disc pressing's barcode never confirms the two-disc release, so the
+    // source's one-disc album is never fetched for it; its own barcode does.
+    let side_b = |upc, disc| at_barcode(upc, disc, if disc == 1 { 2 } else { 1 }, 200_000, None);
+    assert_eq!(
+        verdict(r, TWO_DISCS, side_b("0602577500012", 1)).await,
+        None
+    );
+    let (mirror, two) = (&mirror, target(r, TWO_DISCS));
+    assert!(mirror
+        .other_edition(&two, &side_b("0602577500012", 1))
+        .await
+        .unwrap());
+    assert_eq!(
+        verdict(r, TWO_DISCS, side_b("0602577500029", 2)).await,
+        Some((TWO_DISCS.into(), SIDES[1].into()))
+    );
 
     let hints = |kind, mbid: &'static str| {
         let (mirror, target) = (&mirror, target(kind, mbid));
@@ -698,12 +761,81 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         [
             "0602577464997",
             "0602577400000",
+            "0602577433333",
             "0602577497421",
             "0602577497452"
         ]
     );
     assert_eq!(hints(r, ZAMA).await, ["0193436474290"]);
     assert_eq!(hints(s, UGLY).await, ["0193436474290"]);
+
+    // Without the mirror's word a barcode confirms nothing: a refill waiting for
+    // its reconcile, or older replay code moving the sequence on.
+    let zama_hit = || verdict(r, ZAMA, zama(1, 1, 204_000, None));
+    for unvouched in [
+        "UPDATE mb_cc0_refresh_state SET filled_sequence = NULL",
+        "UPDATE mb_cc0_refresh_state SET sequence = 3, filled_sequence = 2",
+    ] {
+        state.batch_execute(unvouched).await.unwrap();
+        assert_eq!(zama_hit().await, None, "{unvouched}");
+    }
+    state.batch_execute(vouch).await.unwrap();
+    assert_eq!(zama_hit().await, Some((ZAMA.into(), STIEK.into())));
+}
+
+#[tokio::test]
+async fn a_claimed_code_names_something_else_only_when_the_mirror_lists_it_elsewhere() {
+    const ARTIST: &str = "c1a1c1a1-0000-4000-8000-000000000001";
+    const ALBUM: &str = "c1a1c1a1-0000-4000-8000-000000000002";
+    const SINGLE: &str = "c1a1c1a1-0000-4000-8000-000000000003";
+    const ONE: &str = "c1a1c1a1-0000-4000-8000-000000000011";
+    const TWO: &str = "c1a1c1a1-0000-4000-8000-000000000012";
+    let client = super::postgres_tests::connect().await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Claims');
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
+               ('{ALBUM}', '{ARTIST}', 'Claims Album'), ('{SINGLE}', '{ARTIST}', 'Claims Single');
+             INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES ('{ALBUM}', '00000000000017');
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{ONE}', '{ALBUM}', 'One', 100000), ('{TWO}', '{ALBUM}', 'Two', 100000);
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES \
+               ('{ONE}', 'XXCLM2600001'), ('{TWO}', 'XXCLM2600002'), \
+               ('{ONE}', 'XXCLM2600009'), ('{TWO}', 'XXCLM2600009');"
+        ))
+        .await
+        .unwrap();
+    let mirror = PgMirror::new(client);
+    let code = |claim, code: &str, of: &str| Code {
+        claim,
+        code: code.into(),
+        of: of.into(),
+    };
+    let fits = [
+        code(Claim::Isrc, "XXCLM2600001", ONE),
+        // A code the mirror lists on both recordings, and one it lists on none.
+        code(Claim::Isrc, "XXCLM2600009", TWO),
+        code(Claim::Isrc, "XXZZZ9900001", ONE),
+        code(Claim::Barcode, "00000000000017", ALBUM),
+        // A release without a barcode, and a code no release lists.
+        code(Claim::Barcode, "00000000000099", SINGLE),
+    ];
+    let named_elsewhere = [
+        code(Claim::Isrc, "XXCLM2600002", ONE),
+        // Another barcode than the album's own, and the album's on the single.
+        code(Claim::Barcode, "00000000000024", ALBUM),
+        code(Claim::Barcode, "00000000000017", SINGLE),
+    ];
+    let asked: Vec<_> = (fits.iter().chain(&named_elsewhere))
+        .chain(&named_elsewhere[..1])
+        .cloned()
+        .collect();
+    let mut misnamed = mirror.misnamed(&asked).await.unwrap();
+    misnamed.sort_unstable();
+    let mut want = named_elsewhere.to_vec();
+    want.sort_unstable();
+    assert_eq!(misnamed, want);
+    assert_eq!(mirror.misnamed(&fits).await.unwrap(), []);
 }
 
 /// The worker on the real mirror, with the source and ingest faked. Each test seeds its
@@ -787,6 +919,7 @@ impl Desk {
             n,
             settings: FulfilmentSettings {
                 enabled: true,
+                start_imports: true,
                 ..FulfilmentSettings::default()
             },
             source: MemorySource::default(),
@@ -813,9 +946,35 @@ impl Desk {
         album: u8,
         song_code: Option<u8>,
         files: &[(u32, Option<u8>)],
+        approve: bool,
     ) -> (Vec<u32>, Option<String>) {
         (self.source, self.store, self.ingest) = Default::default();
         let code = |c: Option<u8>| c.map(|c| Self::code(self.n, c));
+        if approve {
+            let release = Self::id(self.n, album);
+            let refs = files
+                .iter()
+                .enumerate()
+                .map(|(i, &(track, _))| {
+                    let file_id = format!("f{i}");
+                    let audio = super::fixtures::audio_of(&file_id);
+                    self.ingest.decoded.insert(file_id, audio);
+                    super::placement::Reference {
+                        at: (1, track),
+                        recording: Self::id(self.n, album * 10 + track as u8),
+                        audio,
+                    }
+                })
+                .collect();
+            self.ingest.approved.insert(release, refs);
+        }
+        for (i, &(_, isrc)) in files.iter().enumerate() {
+            if let Some(isrc) = code(isrc) {
+                self.ingest
+                    .tags
+                    .insert(format!("f{i}"), vec![("ISRC".into(), isrc)]);
+            }
+        }
         let file = |(i, &(track, isrc)): (usize, &(u32, Option<u8>))| JobFile {
             file_id: FileId::parse(&format!("f{i}")).unwrap(),
             isrc: code(isrc).map(|c| Isrc::parse(&c).unwrap()),
@@ -848,7 +1007,7 @@ impl Desk {
         });
         let job = serde_json::from_value(job).unwrap();
         assert_eq!(self.store.insert(&job).await, Ok(true));
-        for tick in 0..4 {
+        for tick in 0..6 {
             run_tick(self, tick * POLL_SECS).await.unwrap();
         }
         let sent = self.ingest.submitted.borrow();
@@ -883,7 +1042,7 @@ async fn files_of_the_confirmed_release_are_taken_in_with_or_without_codes() {
         ((ALBUM, BARE), BARE, UNLISTED, &unlisted),
         ((SONG, 21), BARE, None, &unlisted),
     ] {
-        let got = desk.receive(target, album, song_code, files).await;
+        let got = desk.receive(target, album, song_code, files, true).await;
         assert_eq!(got, whole, "{target:?} {files:?}");
     }
 }
@@ -896,10 +1055,17 @@ async fn a_code_of_a_recording_elsewhere_refuses_the_whole_delivery() {
         [(1, None), (2, Some(31))],
         [(1, UNLISTED), (2, Some(31))],
     ] {
-        let got = desk.receive((ALBUM, BARE), BARE, UNLISTED, &files).await;
+        let got = desk
+            .receive((ALBUM, BARE), BARE, UNLISTED, &files, true)
+            .await;
         assert_eq!(got, refused("album_tracklist_mismatch"), "{files:?}");
-        let got = desk.receive((SONG, 21), BARE, UNLISTED, &files).await;
-        assert_eq!(got, refused("target_file_missing"), "{files:?}");
+        let got = desk.receive((SONG, 21), BARE, UNLISTED, &files, true).await;
+        let expected = if files[0].1 == Some(31) {
+            "target_file_missing"
+        } else {
+            "album_tracklist_mismatch"
+        };
+        assert_eq!(got, refused(expected), "{files:?}");
     }
 }
 
@@ -908,35 +1074,47 @@ async fn two_files_at_one_position_are_never_taken_in() {
     let mut desk = Desk::open(3).await;
     for second in [Some(11), UNLISTED, None] {
         let files = [(1, Some(11)), (1, second), (2, Some(12))];
-        let got = desk.receive((ALBUM, CODED), CODED, Some(11), &files).await;
-        assert_eq!(got, refused("album_tracklist_mismatch"), "{files:?}");
-        let got = desk.receive((SONG, 11), CODED, Some(11), &files).await;
-        assert_eq!(got, refused("target_file_missing"), "{files:?}");
+        let got = desk
+            .receive((ALBUM, CODED), CODED, Some(11), &files, false)
+            .await;
+        assert_eq!(got, refused("not_on_source"), "{files:?}");
+        let got = desk
+            .receive((SONG, 11), CODED, Some(11), &files, false)
+            .await;
+        assert_eq!(got, refused("not_on_source"), "{files:?}");
     }
-    // The song's own file still counts when another track arrives twice.
+    // This branch is stricter than #3434: duplicate positions fail song requests too.
     let files = [(1, Some(11)), (2, Some(12)), (2, Some(12))];
-    let got = desk.receive((SONG, 11), CODED, Some(11), &files).await;
-    assert_eq!(got, (vec![1], None));
+    let got = desk
+        .receive((SONG, 11), CODED, Some(11), &files, false)
+        .await;
+    assert_eq!(got, refused("not_on_source"));
 }
 
 #[tokio::test]
-async fn a_barcode_matched_song_survives_a_duplicate_elsewhere_on_the_album() {
+async fn a_duplicate_or_partial_album_refuses_a_barcode_matched_song() {
+    // Stricter than #3616 on main: whole-edition verification refuses duplicate
+    // positions and partial deliveries even for song requests.
     let mut desk = Desk::open(6).await;
     let first = (1, Some(11));
     let second = (2, Some(12));
     let extra = (3, UNLISTED);
-    for files in [&[first, second, second][..], &[first, second, extra, extra]] {
-        let got = desk.receive((SONG, 11), CODED, None, files).await;
-        assert_eq!(got, (vec![1], None), "{files:?}");
+    for files in [
+        &[first, second, second][..],
+        &[first, second, extra, extra],
+        &[first],
+    ] {
+        let got = desk.receive((SONG, 11), CODED, None, files, true).await;
+        assert_eq!(got, refused("not_on_source"), "{files:?}");
     }
-    let partial = desk.receive((SONG, 11), CODED, None, &[first]).await;
-    assert_eq!(partial, refused("target_file_missing"));
 }
 
 #[tokio::test]
 async fn an_unmatched_album_without_codes_never_stands_in_for_the_song() {
     let mut desk = Desk::open(4).await;
     let files = [(1, None), (2, None)];
-    let got = desk.receive((SONG, 11), CODED, Some(11), &files).await;
-    assert_eq!(got, refused("target_file_missing"));
+    let got = desk
+        .receive((SONG, 11), CODED, Some(11), &files, false)
+        .await;
+    assert_eq!(got, refused("not_on_source"));
 }

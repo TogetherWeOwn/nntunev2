@@ -895,7 +895,7 @@ mod tests {
                         (Fetch::Sealed(sealed), Admit::Granted) => {
                             released += cost;
                             assert!(
-                                released <= now + u64::from(BUCKET_CAP_MS),
+                                released <= 2 * now + u64::from(BUCKET_CAP_MS),
                                 "released {released} ms by {now} ms"
                             );
                             heard.extend(decrypt(&transport, &play, 4, n, &sealed).expect("opens"));
@@ -914,11 +914,11 @@ mod tests {
             tracks += 1;
         }
         assert!(
-            tracks >= 15 && refusals > 300,
+            tracks >= 30 && refusals > 600,
             "{tracks} tracks, {refusals} waits"
         );
         assert!(
-            released >= now,
+            released >= 2 * now,
             "a client that waits as told is not starved"
         );
         let ranges: Vec<_> = rig.recorded.iter().take(24).collect();
@@ -929,7 +929,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skips_spend_the_burst_then_one_per_ten_seconds_with_an_exact_retry_hint() {
+    async fn skips_spend_the_burst_then_one_per_five_seconds_with_an_exact_retry_hint() {
         let (mut rig, client, track) = (Rig::new(), Client::new(5), Track::new());
         let mut play = 0;
         let mut skip = async |rig: &mut Rig, now: u64| {
@@ -941,14 +941,14 @@ mod tests {
         for _ in 0..6 {
             assert!(matches!(skip(&mut rig, 0).await, Fetch::Sealed(_)));
         }
-        assert!(matches!(skip(&mut rig, 0).await, Fetch::Exhausted(10_000)));
-        assert!(matches!(skip(&mut rig, 9_999).await, Fetch::Exhausted(1)));
-        assert!(matches!(skip(&mut rig, 10_000).await, Fetch::Sealed(_)));
+        assert!(matches!(skip(&mut rig, 0).await, Fetch::Exhausted(5_000)));
+        assert!(matches!(skip(&mut rig, 4_999).await, Fetch::Exhausted(1)));
+        assert!(matches!(skip(&mut rig, 5_000).await, Fetch::Sealed(_)));
         assert!(matches!(
-            skip(&mut rig, 10_000).await,
-            Fetch::Exhausted(10_000)
+            skip(&mut rig, 5_000).await,
+            Fetch::Exhausted(5_000)
         ));
-        assert!(matches!(skip(&mut rig, 20_000).await, Fetch::Sealed(_)));
+        assert!(matches!(skip(&mut rig, 10_000).await, Fetch::Sealed(_)));
         assert_eq!(rig.plays.len(), MAX_OPEN_PLAYS, "the store stays bounded");
     }
 
