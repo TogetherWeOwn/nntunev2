@@ -434,8 +434,11 @@ export async function runAuthMutation<T>(signal: AbortSignal, dispatch: () => Pr
 		const locks = globalThis.navigator?.locks;
 		if (revocation) {
 			if (!locks) throw stale;
-			return await locks.request(AUTH_LOCK, { ifAvailable: true }, async (lock) => {
-				if (!lock || (await cacheReceiptsBlocked()) || pending !== 1 || receiptsBlocked() || revocation.generation !== generation()) throw stale;
+			// Reject an active writer, but let shared readers from a rejected sign-in drain.
+			// A writer that wins the gap still has to pass the generation check below.
+			if (!await locks.request(AUTH_LOCK, { mode: 'shared', ifAvailable: true }, (lock) => !!lock)) throw stale;
+			return await locks.request(AUTH_LOCK, { signal }, async () => {
+				if ((await cacheReceiptsBlocked()) || pending !== 1 || receiptsBlocked() || revocation.generation !== generation()) throw stale;
 				return send(true);
 			});
 		}
