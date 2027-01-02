@@ -385,10 +385,33 @@ function createMemberPlaylists() {
 	const proofs = new Map<string, number>();
 	/** Slots in which any playlist is in doubt: a save may have replaced it, and the server could not be asked since. */
 	let unsettled = $state.raw<ReadonlySet<string>>(new Set());
-	/** By request: the key of each create or duplicate that failed. It can still have been saved, and then the same request with the same key returns that playlist. */
-	const failed = new Map<string, string>();
+	// Keep each unanswered key separately, including simultaneous presses for the same playlist.
+	const creates = new Map<string, string>();
+	const sending = new Set<string>();
+	const createsKey = 'nntune.playlists.create.v1';
 	/** Per playlist: how many edits this tab has asked for. A copy from before one of them is not what the next Duplicate asks for. */
 	const changes = new Map<string, number>();
+	function restoreCreates() {
+		try {
+			const raw = window.sessionStorage.getItem(createsKey);
+			if (!raw) return;
+			const { owner, requests, edits } = JSON.parse(raw);
+			if (!owner || owner !== generation()) return window.sessionStorage.removeItem(createsKey);
+			for (const [key, request] of requests) {
+				if (typeof key === 'string' && isMbid(key) && typeof request === 'string') creates.set(key, request);
+			}
+			for (const [id, count] of edits) {
+				if (typeof id === 'string' && Number.isSafeInteger(count) && count > 0) changes.set(id, count);
+			}
+		} catch {} // Ignore invalid or unavailable storage.
+	}
+	function saveCreates() {
+		try {
+			const owner = heldAccountSession()?.generation;
+			if (!owner || !creates.size) return window.sessionStorage.removeItem(createsKey);
+			window.sessionStorage.setItem(createsKey, JSON.stringify({ owner, requests: [...creates], edits: [...changes] }));
+		} catch {} // In-page retries still work when storage is denied or full.
+	}
 	/** Playlists known only from a read of their own. */
 	let unlisted = $state.raw<ReadonlySet<string>>(new Set());
 	const rows = $derived(playlists.map((row) => {
@@ -423,8 +446,10 @@ function createMemberPlaylists() {
 		unlisted = new Set();
 		slots.clear();
 		proofs.clear();
-		failed.clear();
+		creates.clear();
+		sending.clear();
 		changes.clear();
+		saveCreates();
 		unsettled = new Set();
 		drafts = [];
 		heardMarks.clear();
@@ -762,8 +787,6 @@ function createMemberPlaylists() {
 		const library = await settled(() => edits, () => api.listPlaylists(), (found, since) => [...told]
 			.filter(([id, at]) => at > since && disagrees(id, found.playlists.find((row) => row.id === id))).length > 0);
 		if (!current(at)) return;
-		// One that this tab did not have can be the one that failed. Once it shows, another press asks for one more.
-		if (library.playlists.some(({ id }) => !playlists.some((row) => row.id === id))) failed.clear();
 		({ playlists, folders } = library);
 		playlists.forEach(markRow);
 		landed(playlists);
@@ -806,6 +829,7 @@ function createMemberPlaylists() {
 				await readLibrary(at);
 				if (at !== epoch) return;
 				restoreEnhancements();
+				restoreCreates();
 				phase = { kind: 'loaded' };
 				void registerSignOutWorker();
 				watch();
@@ -933,14 +957,27 @@ function createMemberPlaylists() {
 
 	/** Sends a create or duplicate with a new key, or with the key it had when it failed. */
 	async function once(request: readonly unknown[], send: (key: string) => Promise<PlaylistSummary>): Promise<PlaylistSummary> {
-		const at = epoch, asked = JSON.stringify(request), key = failed.get(asked) ?? crypto.randomUUID();
-		// Another press before the answer asks for another playlist.
-		failed.delete(asked);
+		const at = epoch, asked = JSON.stringify(request);
+		const key = [...creates].find(([key, value]) => value === asked && !sending.has(key))?.[0] ?? crypto.randomUUID();
+		creates.set(key, asked);
+		sending.add(key);
+		saveCreates();
+		let answered = false;
 		try {
-			return await send(key);
+			const row = await send(key);
+			answered = true;
+			return row;
 		} catch (cause) {
-			if (current(at)) failed.set(asked, key);
+			// Auth refresh, timeout, early-data and rate-limit responses can be retried.
+			answered = cause instanceof ApiError && cause.status >= 400 && cause.status < 500 &&
+				![401, 408, 425, 429].includes(cause.status);
 			throw cause;
+		} finally {
+			sending.delete(key);
+			if (answered && current(at)) {
+				creates.delete(key);
+				saveCreates();
+			}
 		}
 	}
 
@@ -979,6 +1016,7 @@ function createMemberPlaylists() {
 		if (gone(id, message) || (says && last?.says === says)) return false;
 		const at = epoch, ask = { id, says };
 		changes.set(id, (changes.get(id) ?? 0) + 1);
+		if (creates.size) saveCreates();
 		let notice = message, shown: { found: PlaylistDetail; since: number } | undefined;
 		const settle = () => (waiting = waiting.filter((other) => other !== ask));
 		/** A reply can fail or get lost after the server has saved, so ask what it holds before the next edit goes out. */

@@ -2925,13 +2925,50 @@ it.each([
 	expect(store.playlists.map(({ id }) => id)).toEqual(['made-2', 'made-1', 'a']);
 });
 
-it('makes a second copy when the first one showed up in the list after its reply was lost', async () => {
+it.each(['reload', 'switch', 'full storage', 'unrelated playlist', '422', '503', '408', '429', '401'])('retries unanswered creates across %s', async (scenario) => {
+	let store = await loaded();
+	if (scenario === 'full storage') vi.spyOn(window.sessionStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+	if (Number(scenario)) fetchMock.mockResolvedValueOnce(Response.json({}, { status: Number(scenario) }));
+	else fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+	const playlists = scenario === 'unrelated playlist' ? [row('other', 'Travel')] : [];
+	fetchMock.mockResolvedValueOnce(Response.json({ folders: [], playlists }));
+	await store.create({ name: 'Mix' });
+	const original = bodyOf(1).request_key;
+	expect(original).toBeTruthy();
+	if (scenario === 'switch') {
+		switchAccount(false);
+		prove('other', 'first+');
+	}
+	if (scenario === 'reload' || scenario === 'switch') {
+		vi.resetModules();
+		store = await loaded();
+	}
+	fetchMock.mockResolvedValueOnce(Response.json(row('b', 'Mix'), { status: 201 }));
+	expect((await store.create({ name: 'Mix' }))?.id).toBe('b');
+	const retry = bodyOf(calls().length - 1).request_key;
+	if (scenario === 'switch' || scenario === '422') expect(retry).not.toEqual(original);
+	else expect(retry).toEqual(original);
+});
+
+it('retries unanswered duplicates even when a copy appears in the list', async () => {
 	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: false };
 	keepsKeys(loses);
 	await store.duplicate('a');
 	expect(store.playlists.map(({ id }) => id)).toEqual(['made-1', 'a']);
 	loses.reply = false;
-	expect((await store.duplicate('a'))?.id).toBe('made-2');
+	expect((await store.duplicate('a'))?.id).toBe('made-1');
+});
+
+it('restores a duplicate retry after editing the source and reloading', async () => {
+	const store = await loaded([row('a', 'Mix')]), loses = { reply: true, list: true };
+	const made = keepsKeys(loses);
+	await store.update('a', { name: 'Trip' });
+	await store.duplicate('a');
+	vi.resetModules();
+	const fresh = await loaded([row('a', 'Trip')]);
+	loses.reply = false;
+	expect((await fresh.duplicate('a'))?.id).toBe('made-1');
+	expect(made.size).toBe(1);
 });
 
 it('makes two copies when Duplicate is pressed twice before the first answer', async () => {
