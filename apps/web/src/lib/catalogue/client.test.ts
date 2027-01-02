@@ -184,7 +184,7 @@ describe('catalogue client', () => {
 			available: [499, 500, 1200].includes(index)
 		}));
 		const get = vi.fn().mockResolvedValue({ album: { mbid: A, title: 'Long album' }, tracks });
-		const detail = await readAlbum({ get }, A, signal, playableOnly);
+		const detail = await readAlbum(scopeOf(get), A, signal, playableOnly);
 		expect(detail.tracks.filter((track) => track.available).map((track) => track.track_no)).toEqual([500, 501, 1201]);
 		expect(detail.tracks).toHaveLength(playableOnly ? 3 : tracks.length);
 		expect(get.mock.calls).toEqual([[`/v1/release-groups/${A}${playableOnly ? '?playable=1' : ''}`, undefined, signal]]);
