@@ -31,6 +31,34 @@ describe('demo playback speed and shared storage', () => {
 		expect(storage.getItem()).toBe('1.75');
 	});
 
+	it.each([
+		{ nativeRate: 1, observed: undefined, saved: '1.75' },
+		{ nativeRate: 0.5, observed: 0.5, saved: '0.5' }
+	])(
+		'after a refused restore, a native rate of $nativeRate leaves $saved in shared storage',
+		({ nativeRate, observed, saved }) => {
+			const { speed, storage, externalSave, attach } = setup();
+			let rate = 1;
+			const decoder = {
+				get playbackRate() {
+					return rate;
+				},
+				set playbackRate(_rate: number) {}
+			};
+			attach(decoder);
+			externalSave();
+
+			expect(speed.apply()).toBe(1);
+			expect(storage.getItem()).toBe('1.75');
+
+			rate = nativeRate;
+			const result = speed.observeNativeRate(decoder);
+			expect(storage.getItem()).toBe(saved);
+			expect(result).toBe(observed);
+			expect(speed.current()).toBe(nativeRate);
+		}
+	);
+
 	it('adopts a different raw rate even when its persisted bound is unchanged', () => {
 		const { speed, storage, externalSave, attach } = setup();
 		const decoder = { playbackRate: 1 };

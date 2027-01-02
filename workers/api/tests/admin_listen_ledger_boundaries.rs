@@ -177,7 +177,16 @@ async fn listen_record_rejects_invalid_identities_before_opening_a_transaction()
     event.playback_id.make_ascii_uppercase();
     let result = listen_history::record(&mut client, "owner", &event, 1);
     assert!(matches!(result.now_or_never(), Some(Err(_))));
-    event.playback_id.make_ascii_lowercase();
-    let result = listen_history::record(&mut client, "owner", &event, 1);
-    assert!(result.now_or_never().is_none());
+    for (playback_id, rejected) in [
+        ("40c325c-02cee-489d-a8b6-fbe937155671", true),
+        ("40c325c0-2cee-489d-a8b6-fbe937155671", false),
+    ] {
+        event.playback_id = playback_id.into();
+        let result = listen_history::record(&mut client, "owner", &event, 1).now_or_never();
+        if rejected {
+            assert!(matches!(result, Some(Err(_))), "{playback_id}");
+        } else {
+            assert!(result.is_none(), "{playback_id}");
+        }
+    }
 }

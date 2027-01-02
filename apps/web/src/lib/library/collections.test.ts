@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { artSrcset, libraryArt } from './art.js';
-import { COLLECTION_LIMIT, displayCollections, loadCollections } from './collections.js';
+import { albumHref, COLLECTION_LIMIT, displayCollections, loadCollections } from './collections.js';
 
 const id = 'abcdef00-0000-4000-8000-000000000001';
 const path = `/v1/art/release/${id}/500`;
@@ -39,9 +39,17 @@ describe('member collections', () => {
 	});
 
 	it('rejects oversized, malformed and duplicate pages', async () => {
-		for (const payload of [{ items: [] }, [null], [release, { ...release, mbid: id.toUpperCase() }], Array(COLLECTION_LIMIT + 1).fill(release)]) {
-			await expect(loadCollections(clientFor(payload), 'albums')).rejects.toThrow();
-		}
+		const albums = (payload: unknown) => loadCollections(clientFor(payload), 'albums');
+		await expect(albums({ items: [] })).rejects.toThrow('Invalid catalogue page');
+		await expect(albums([null])).rejects.toThrow('Invalid catalogue row');
+		await expect(albums([release, { ...release, mbid: id.toUpperCase() }])).rejects.toThrow('Duplicate catalogue row');
+
+		const page = Array.from({ length: COLLECTION_LIMIT + 1 }, (_, index) => ({
+			...release,
+			mbid: `abcdef00-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+		}));
+		await expect(albums(page.slice(0, COLLECTION_LIMIT))).resolves.toHaveLength(COLLECTION_LIMIT);
+		await expect(albums(page)).rejects.toThrow('Invalid catalogue page');
 	});
 
 	it('sorts and filters loaded rows without changing catalogue order', async () => {
@@ -82,4 +90,16 @@ it('accepts enabled member artwork only at the matching catalogue path', async (
 		cover.replace('https://', 'https://member@'), cover.replace('0001/500', '0002/500')]) {
 		expect(libraryArt({ release_mbid: id, art_url }, 250)).toBeNull();
 	}
+});
+
+it('keeps same-title albums distinct and prefers a release group when present', async () => {
+	const north = '70000000-0000-4000-8000-000000000001';
+	const south = '70000000-0000-4000-8000-000000000002';
+	const northGroup = '70000000-0000-4000-8000-000000000003';
+	const albums = await loadCollections({ get: async () => [
+		{ mbid: north, release_group_mbid: northGroup, title: 'Echoes', artist: 'North', release_type: 'Album' },
+		{ mbid: south, title: 'Echoes', artist: 'South', release_type: 'Album' }
+	] }, 'albums');
+
+	expect(albums.map(albumHref)).toEqual([`/album/${northGroup}`, `/album/${south}`]);
 });

@@ -290,7 +290,8 @@ async fn step<D: FulfilmentDeps>(
                             }
                             _ => None,
                         };
-                        let mut files = identify_files(&job.target, &chosen, files);
+                        let mut files =
+                            identify_files(&job.target, &chosen, files, album.is_some());
                         // Every expected disc and track must arrive as its own recording
                         // before any new track of the release is published.
                         match album {
@@ -431,7 +432,13 @@ async fn step<D: FulfilmentDeps>(
                     // A file already held there, such as an owner's upload,
                     // counts only as the exact audio it holds.
                     Ok(Pulled::Checked(Checked::Serving(ticket))) => {
-                        let audio = deps.ingest().audio(&ticket).await.ok().flatten();
+                        let audio = match deps.ingest().audio(&ticket).await {
+                            Ok(audio) => audio,
+                            Err(e) => {
+                                failed.get_or_insert(PullError::Handoff(e));
+                                continue;
+                            }
+                        };
                         files[i].ticket = Some(ticket);
                         Delivered {
                             audio,
@@ -540,10 +547,13 @@ async fn step<D: FulfilmentDeps>(
                 let Some(release) = choice.release_mbid.as_deref() else {
                     return Ok(not_on_source(job, now));
                 };
-                if !still_matched(deps.mirror(), &job.target, choice).await?
-                    || !still_proven(deps.ingest(), release, &files).await
-                {
+                if !still_matched(deps.mirror(), &job.target, choice).await? {
                     return Ok(not_on_source(job, now));
+                }
+                match still_proven(deps.ingest(), release, &files).await {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(not_on_source(job, now)),
+                    Err(e) => return Ok(handoff_failure(settings, job, e, now)),
                 }
                 let entries: Vec<Entry> = files.iter().filter_map(FileProgress::entry).collect();
                 let tickets = entries.iter().map(|e| e.ticket.clone()).collect();
@@ -680,26 +690,26 @@ async fn whole<I: IngestHandoff>(ingest: &I, target: &Target, releasing: &Releas
 }
 
 /// Whether every file still has a proof that holds against the audio approved
-/// now and against the audio its ticket stores. A lookup that fails holds
-/// nothing.
-async fn still_proven<I: IngestHandoff>(ingest: &I, release: &str, files: &[FileProgress]) -> bool {
-    let Ok(approved) = ingest.approved(release).await else {
-        return false;
-    };
+/// now and against the audio its ticket stores. A failed read blocks release
+/// but preserves the tickets for a retry.
+async fn still_proven<I: IngestHandoff>(
+    ingest: &I,
+    release: &str,
+    files: &[FileProgress],
+) -> Result<bool, HandoffError> {
+    let approved = ingest.approved(release).await?;
     for f in files {
         let (Some(proof), Some(_)) = (&f.proof, &f.ticket) else {
-            return false;
+            return Ok(false);
         };
         let at = f.disc_number.zip(f.track_number).unwrap_or_default();
-        let Ok(stored) = stored(ingest, f).await else {
-            return false;
-        };
+        let stored = stored(ingest, f).await?;
         if !proof.approved_by(release, at, &approved) || !proof.holds(release, at, stored.as_ref())
         {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// The exact audio a file stores: its staged copy, or once a release has
@@ -729,20 +739,22 @@ fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
             }))
 }
 
-fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
+/// `confirmed` says the delivery is an album the mirror matched. In any other album a
+/// position is no evidence, so only the ISRC the song was matched by can name its file.
+fn identify_files(t: &Target, ch: &Chosen, fs: Vec<JobFile>, confirmed: bool) -> Vec<FileProgress> {
     let c = &ch.candidate;
+    let slot = |f: &JobFile| f.disc_number.zip(f.track_number);
+    let wanted = c.disc_number.zip(c.track_number);
+    let shared = fs.iter().filter(|f| slot(f) == wanted).count() > 1;
     let mut out: Vec<FileProgress> = fs
         .into_iter()
         .map(|f| {
             let isrc = f.isrc.as_ref().map(|v| v.as_str().to_owned());
             let same_isrc = match (&isrc, &c.isrc) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                _ => true,
+                _ => confirmed,
             };
-            let same_slot = f.disc_number.is_some()
-                && f.disc_number == c.disc_number
-                && f.track_number.is_some()
-                && f.track_number == c.track_number;
+            let same_slot = wanted.is_some() && slot(&f) == wanted && !shared;
             let is_target = t.kind == TargetKind::Recording && same_isrc && same_slot;
             let recording_mbid = ch.recording_mbid.clone().filter(|_| is_target);
             FileProgress {

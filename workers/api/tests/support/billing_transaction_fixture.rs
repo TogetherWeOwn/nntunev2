@@ -5,7 +5,8 @@ use nntune_api::billing_store_classification::{
     Identity, ObservedTarget, Target,
 };
 use nntune_api::billing_transaction_sql::{
-    LookupBinds, LOCK_SUBSCRIPTIONS, LOOKUP_TARGET, WRITE_SUBSCRIPTION,
+    needs_terminal_update, LookupBinds, END_AFTER_RENEWAL, LOCK_SUBSCRIPTIONS, LOOKUP_TARGET,
+    WRITE_SUBSCRIPTION,
 };
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::Client;
@@ -30,7 +31,7 @@ impl From<&str> for FixtureError {
     }
 }
 
-pub fn fixed_sql(schema: &str) -> [String; 3] {
+pub fn fixed_sql(schema: &str) -> [String; 4] {
     assert!(
         schema.starts_with("billing_test_")
             && schema
@@ -41,6 +42,7 @@ pub fn fixed_sql(schema: &str) -> [String; 3] {
         (LOCK_SUBSCRIPTIONS, 1),
         (LOOKUP_TARGET, 2),
         (WRITE_SUBSCRIPTION, 2),
+        (END_AFTER_RENEWAL, 1),
     ]
     .map(|(sql, count)| {
         assert_eq!(sql.matches("public.subscriptions").count(), count);
@@ -56,7 +58,7 @@ pub async fn run(
     user: &str,
     o: &ReconcileOutcome,
 ) -> Result<Class, FixtureError> {
-    let [lock, lookup, write] = fixed_sql(schema);
+    let [lock, lookup, write, end_after_renewal] = fixed_sql(schema);
     let e = FixtureError::Postgres;
     let tx = db
         .build_transaction()
@@ -153,7 +155,14 @@ pub async fn run(
         let returned = rows.iter().map(|row| {
             Ok(Identity { user_id: row.try_get(0)?, subscription_id: row.try_get(1)? })
         }).collect::<Result<Vec<_>, tokio_postgres::Error>>().map_err(e)?;
-        classify_write(&requested, &target, &returned, has_slot_suppression_proof(o)).map_err(|_| "unrecognized write result")?
+        let accepted = classify_write(&requested, &target, &returned, has_slot_suppression_proof(o)).map_err(|_| "unrecognized write result")?;
+        if needs_terminal_update(&accepted, &r.status) {
+            tx.query_one(&end_after_renewal, &[&user, &r.stripe_subscription_id, &r.status])
+                .await.map_err(e)?;
+            Accepted::AppliedOwned
+        } else {
+            accepted
+        }
     };
     let class = match accepted {
         Accepted::AppliedOwned => Class::Wrote,

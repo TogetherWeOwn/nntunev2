@@ -5,9 +5,9 @@ use crate::track_requests::{
 };
 use serde_json::json;
 
-const RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000001";
-const SONG_A: &str = "7a1c0e1e-0000-4000-8000-0000000000a1";
-const SONG_B: &str = "7a1c0e1e-0000-4000-8000-0000000000b1";
+pub(crate) const RELEASE: &str = "7a1c0e1e-0000-4000-8000-000000000001";
+pub(crate) const SONG_A: &str = "7a1c0e1e-0000-4000-8000-0000000000a1";
+pub(crate) const SONG_B: &str = "7a1c0e1e-0000-4000-8000-0000000000b1";
 const SONG_C: &str = "7a1c0e1e-0000-4000-8000-0000000000c1";
 
 fn routes() -> Vec<(&'static str, String, Option<String>)> {
@@ -229,6 +229,7 @@ fn eligibility_follows_admin_role_and_entitled_paid_plan() {
 fn a_song_request_keeps_the_release_each_member_chose() {
     const SINGLE: &str = "7a1c0e1e-0000-4000-8000-000000000002";
     let h = enabled();
+    seed_releases(&h, &[(SINGLE, "Single", None)]);
     h.store.track_on_release.borrow_mut().extend([
         (SONG_A.to_string(), RELEASE.to_string()),
         (SONG_A.to_string(), SINGLE.to_string()),
@@ -692,6 +693,56 @@ fn member_preflight_follows_the_flag() {
     assert_eq!((off.status, &off.body), (unknown.status, &unknown.body));
 }
 
+fn seed_releases(h: &Harness, releases: &[(&str, &str, Option<&str>)]) {
+    let mut mirror = h.store.track_mirror.borrow_mut();
+    let mut artists = h.store.track_release_artists.borrow_mut();
+    for (mbid, title, artist) in releases {
+        mirror.insert(mbid.to_string(), (TargetKind::Release, title.to_string()));
+        artists.insert(mbid.to_string(), artist.map(str::to_string));
+    }
+}
+
+fn found(h: &Harness, cookie: &str, query: &str) -> Vec<String> {
+    let resp = send(h, "POST", "/v1/track-requests/search", Some(json!({"query": query})), cookie);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let releases = body(&resp)["releases"].as_array().unwrap().clone();
+    releases.iter().map(|hit| hit["mbid"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn release_search_matches_the_title_or_the_artist() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    seed_releases(&h, &[
+        ("r-artist", "First", Some("Björk Quartet")),
+        ("r-title", "Björk Covers", None),
+        ("r-both", "Björk Quartet", Some("Björk Quartet")),
+        ("r-greek", "ΟΔΟΣΣΑ", Some("Other")),
+        ("r-final-sigma", "οδος", Some("Other")),
+    ]);
+    assert_eq!(found(&h, &admin, "BJÖRK"), ["r-artist", "r-title", "r-both"]);
+    assert_eq!(found(&h, &admin, "quartet"), ["r-artist", "r-both"]);
+    assert_eq!(found(&h, &admin, "ΟΔΟΣ"), ["r-greek"]);
+    assert_eq!(found(&h, &admin, "fixture artist"), [RELEASE]);
+    assert!(found(&h, &admin, "nobody").is_empty());
+}
+
+#[test]
+fn release_search_sorts_by_title_length_then_title_then_mbid() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    seed_releases(&h, &[
+        ("r-5", "tune a longer", None),
+        ("r-4", "tune abcd", None),
+        ("r-3", "tune ééé", None),
+        ("r-2", "tune zz", None),
+        ("r-1c", "tune bb", None),
+        ("r-1a", "tune bb", None),
+        ("r-1b", "tune bb", None),
+    ]);
+    assert_eq!(found(&h, &admin, "tune"), ["r-1a", "r-1b", "r-1c", "r-2", "r-3", "r-4", "r-5"]);
+}
+
 #[test]
 fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
     let h = enabled();
@@ -728,10 +779,16 @@ fn file_request(h: &Harness, id: &str, mbid: &str, status: &str, user: &str, at:
 
 #[test]
 fn request_lists_order_ties_by_id_and_stop_at_their_row_limit() {
-    for (path, max) in [("/v1/me/track-requests", 100), ("/v1/admin/track-requests", 200)] {
+    for (path, max, newest_first) in
+        [("/v1/me/track-requests", 100, true), ("/v1/admin/track-requests", 200, false)]
+    {
         for count in [max - 1, max, max + 1] {
             let h = enabled();
             let admin = seed_admin(&h, "admin1", "admin@example.com");
+            if path == "/v1/me/track-requests" {
+                seed_user(&h, "other1", "other@example.com");
+                file_request(&h, "other-000", SONG_B, "open", "other1", NOW + 10);
+            }
             for n in (0..count).rev() {
                 let mbid = format!("7a1c0e1e-0000-4000-8000-{n:012x}");
                 let at = if n == count - 1 { NOW + 1 } else { NOW };
@@ -739,12 +796,13 @@ fn request_lists_order_ties_by_id_and_stop_at_their_row_limit() {
             }
             let listed = body(&send(&h, "GET", path, None, &admin));
             let ids: Vec<_> = listed["requests"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
-            let newest_then_by_id: Vec<_> = std::iter::once(count - 1)
-                .chain(0..count - 1)
-                .take(max)
-                .map(|n| json!(format!("req-{n:03}")))
-                .collect();
-            assert_eq!(ids, newest_then_by_id, "{path} with {count} requests");
+            let mut order: Vec<_> = (0..count).collect();
+            if newest_first {
+                order.rotate_right(1);
+            }
+            let expected: Vec<_> =
+                order.iter().take(max).map(|n| json!(format!("req-{n:03}"))).collect();
+            assert_eq!(ids, expected, "{path} with {count} requests");
         }
     }
 }
@@ -899,8 +957,7 @@ fn an_admin_allowance_needs_the_role_or_a_service_account_when_the_request_is_wr
     };
     let create = |mbid: &str, allowance: Allowance, id: &str| {
         let month = crate::track_requests::month_window(NOW);
-        let plays = async || Ok(false);
-        block_on(h.store.create_track_request("admin1", &target(mbid), allowance, month, NOW, id, plays)).unwrap()
+        block_on(h.store.create_track_request("admin1", &target(mbid), allowance, month, NOW, id, None)).unwrap()
     };
     assert_eq!(create(SONG_A, Allowance::Unlimited, "req-a"), CreateOutcome::Created("req-a".into()));
     h.store.user_roles.borrow_mut().insert("admin1".into(), "member".into());
@@ -914,6 +971,136 @@ fn an_admin_allowance_needs_the_role_or_a_service_account_when_the_request_is_wr
     h.store.service_accounts.borrow_mut().insert("admin1".into());
     let service = create(SONG_B, Allowance::Service { limit: 5 }, "req-b");
     assert_eq!(service, CreateOutcome::Created("req-b".into()));
+}
+
+#[test]
+fn a_monthly_allowance_uses_the_plan_held_when_the_request_is_written() {
+    use crate::track_requests::{Allowance, CreateOutcome, RequestTarget};
+    let h = enabled();
+    seed_user(&h, "mem", "mem@example.com");
+    seed_user(&h, "other", "other@example.com");
+    paid(&h, "other", "pro");
+    h.store.track_plan_features.borrow_mut()[0].enabled = true;
+    let create = |user: &str, mbid: &str, plan_id: &'static str, limit: u32, id: &str| {
+        let target = RequestTarget {
+            kind: TargetKind::Recording,
+            mbid: mbid.into(),
+            release_mbid: None,
+            place: None,
+            unique_place: None,
+            title: "Fixture".into(),
+            artist_name: None,
+        };
+        let month = crate::track_requests::month_window(NOW);
+        let allowance = Allowance::Monthly { plan_id: plan_id.into(), limit };
+        block_on(h.store.create_track_request(user, &target, allowance, month, NOW, id, None)).unwrap()
+    };
+    let stored = || json!([*h.store.track_requests.borrow(), *h.store.track_supporters.borrow()]);
+    let refused = |step: &str, plan_id: &'static str, limit: u32, expected: CreateOutcome| {
+        let before = stored();
+        for mbid in [SONG_B, SONG_C] {
+            assert_eq!(create("mem", mbid, plan_id, limit, "req-x"), expected, "{step} {mbid}");
+        }
+        assert_eq!(stored(), before, "{step}");
+    };
+    assert_eq!(create("other", SONG_B, "pro", 2, "req-b"), CreateOutcome::Created("req-b".into()));
+
+    assert_eq!(h.store.track_plan_features.borrow()[0].plan_id, "free");
+    refused("no plan", "plus", 1, CreateOutcome::NotEligible);
+    paid(&h, "mem", "max");
+    refused("switched to a plan without requests", "plus", 1, CreateOutcome::NotEligible);
+    paid(&h, "mem", "plus");
+    assert_eq!(create("mem", SONG_A, "plus", 1, "req-a"), CreateOutcome::Created("req-a".into()));
+    refused("unchanged plan, used up", "plus", 1, CreateOutcome::QuotaExhausted { used: 1, limit: 1 });
+    refused("switched to a smaller plan", "pro", 2, CreateOutcome::QuotaExhausted { used: 1, limit: 1 });
+    h.store.playback_subscriptions.borrow_mut().get_mut("mem").unwrap().paid_through_at_unix = Some(NOW as i64 - 10 * 86_400);
+    refused("lapsed plan, used up", "plus", 1, CreateOutcome::NotEligible);
+    paid(&h, "mem", "pro");
+    assert_eq!(create("mem", SONG_B, "plus", 1, "req-x"), CreateOutcome::Joined("req-b".into()));
+    assert_eq!(
+        *h.store.track_supporters.borrow(),
+        [("req-b", "other"), ("req-a", "mem"), ("req-b", "mem")].map(|(id, user)| (id.to_string(), user.to_string(), NOW))
+    );
+    assert_eq!(h.store.track_requests.borrow().len(), 2);
+}
+
+#[test]
+fn an_open_request_without_supporters_is_replaced_only_when_the_new_one_is_stored() {
+    use crate::track_requests::{Allowance, CreateOutcome, RequestTarget, TrackRequestRow};
+    let service = Allowance::Service { limit: 1 };
+    let monthly = Allowance::Monthly { plan_id: "plus".into(), limit: 1 };
+    for (user, allowance) in [
+        ("admin1", Allowance::Unlimited),
+        ("admin1", Allowance::OwnerOnly),
+        ("bot", service),
+        ("plus1", monthly.clone()),
+    ] {
+        let h = enabled();
+        seed_admin_user(&h, "admin1", "admin@example.com");
+        for id in ["bot", "plus1"] {
+            seed_user(&h, id, &format!("{id}@example.com"));
+        }
+        h.store.service_accounts.borrow_mut().insert("bot".into());
+        let row = |id: &str, mbid: &str, status: &str| TrackRequestRow {
+            id: id.into(),
+            kind: "recording".into(),
+            mbid: mbid.into(),
+            title: "Old".into(),
+            artist_name: None,
+            status: status.into(),
+            created_at: NOW - 9,
+            resolved_at: (status != "open").then_some(NOW - 5),
+            supporters: 0,
+            revision: 3,
+        };
+        let kept = [row("closed", SONG_A, "declined"), row("elsewhere", SONG_B, "open")];
+        *h.store.track_requests.borrow_mut() = [row("empty", SONG_A, "open")].into_iter().chain(kept.clone()).collect();
+        h.store.track_job_states.borrow_mut().insert("empty".into(), "failed".into());
+        let create = || {
+            let target = RequestTarget {
+                kind: TargetKind::Recording,
+                mbid: SONG_A.into(),
+                release_mbid: None,
+                place: None,
+                unique_place: None,
+                title: "New".into(),
+                artist_name: Some("Artist".into()),
+            };
+            let month = crate::track_requests::month_window(NOW);
+            block_on(h.store.create_track_request(user, &target, allowance.clone(), month, NOW, "fresh", None)).unwrap()
+        };
+        let stored = || json!([*h.store.track_requests.borrow(), *h.store.track_supporters.borrow()]);
+        let refused = |expected: CreateOutcome| {
+            let before = stored();
+            assert_eq!(create(), expected, "{allowance:?}");
+            assert_eq!(stored(), before, "{allowance:?} {expected:?}");
+        };
+        h.store.track_shared_audio.borrow_mut().insert(SONG_A.into());
+        refused(CreateOutcome::AlreadyAvailable);
+        h.store.track_shared_audio.borrow_mut().clear();
+        if allowance == monthly {
+            refused(CreateOutcome::NotEligible);
+            paid(&h, "plus1", "plus");
+        }
+        if matches!(allowance, Allowance::Monthly { .. } | Allowance::Service { .. }) {
+            let spent = ("elsewhere".to_string(), user.to_string(), NOW - 9);
+            h.store.track_supporters.borrow_mut().push(spent);
+            refused(CreateOutcome::QuotaExhausted { used: 1, limit: 1 });
+            h.store.track_supporters.borrow_mut().clear();
+        }
+
+        assert_eq!(create(), CreateOutcome::Created("fresh".into()), "{allowance:?}");
+        let fresh = TrackRequestRow {
+            title: "New".into(),
+            artist_name: Some("Artist".into()),
+            created_at: NOW,
+            revision: 0,
+            ..row("fresh", SONG_A, "open")
+        };
+        let rows: Vec<_> = kept.into_iter().chain([fresh]).collect();
+        assert_eq!(stored(), json!([rows, [("fresh", user, NOW)]]), "{allowance:?}");
+        assert_eq!(create(), CreateOutcome::AlreadySupporting("fresh".into()), "{allowance:?}");
+    }
 }
 
 #[test]
@@ -1453,9 +1640,10 @@ fn a_page_opened_before_the_album_played_is_answered_with_the_album_not_a_reques
     let mirror = (TargetKind::Release, "Fixture Album, other edition".to_string());
     h.store.track_mirror.borrow_mut().insert(OTHER.into(), mirror);
     let publish = |recording: &str, release: &str| {
-        let empty = [(String::new(), None::<String>)];
-        let mut copy = crate::catalogue::Playable::from_iter(empty).copies("")[0].clone();
-        copy.release = Some(release.to_string());
+        let number = match recording { SONG_A => 1, SONG_B => 2, _ => 3 };
+        let copy = crate::catalogue::Audio {
+            release: Some(release.into()), position: Some((1, number)), track_id: Some("copy".into()),
+        };
         h.store.browser_playable.borrow_mut().push((recording.to_string(), copy));
     };
 
@@ -1486,4 +1674,270 @@ fn a_page_opened_before_the_album_played_is_answered_with_the_album_not_a_reques
     let payload = json!({"kind": "recording", "mbid": SONG_A, "release_mbid": OTHER});
     let picked = send(&h, "POST", "/v1/track-requests", Some(payload), &pro);
     assert_eq!(picked.status, 201, "{}", picked.body);
+}
+
+const GROUP: &str = "7a1c0e1e-0000-4000-8000-000000000009";
+
+/// The owner's ready album, whose page has an edition per `(release, songs)`.
+fn ready_album(editions: &[(&str, &[&str])]) -> (Harness, String) {
+    let mut h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        &json!({"owner_user_id":"admin1", "invite_ids":[1], "expires_at":NOW+3600}).to_string(),
+    );
+    h.config.request_follow_ups = true;
+    h.store.browser_playback_armed.set(true);
+    let id = body(&ask(&h, &admin, "release", RELEASE))["id"].as_str().unwrap().to_owned();
+    h.store.track_job_states.borrow_mut().insert(id, "playable".into());
+    let editions: Vec<_> = editions.iter().map(|(release, songs)| {
+        let tracks: Vec<_> = songs.iter().enumerate().map(|(n, song)| json!({
+            "mbid": song, "title": "Song", "medium_no": 1, "track_no": n + 1,
+            "release_mbid": release, "available": false
+        })).collect();
+        json!({"release": release, "title": "Album", "countries": [], "tracks": tracks})
+    }).collect();
+    h.store.group_pages.borrow_mut().push(serde_json::from_value(json!({
+        "album": {"mbid": GROUP, "title": "Album", "art_url": "/art"},
+        "editions": editions
+    })).unwrap());
+    (h, admin)
+}
+
+fn publish(h: &Harness, song: &str, release: &str) {
+    let pages = h.store.group_pages.borrow();
+    let position = pages.iter().flat_map(|page| &page.editions)
+        .find(|e| e.release == release)
+        .and_then(|e| e.tracks.iter().find(|t| t.mbid == song))
+        .map_or((1, 1), |t| (t.medium_no, t.track_no));
+    h.store.browser_playable.borrow_mut().push((song.into(), crate::catalogue::Audio {
+        release: Some(release.into()), track_id: Some("copy".into()), position: Some(position),
+    }));
+}
+
+fn publish_at(h: &Harness, position: (i16, i16)) {
+    h.store.browser_playable.borrow_mut().push((SONG_A.into(), crate::catalogue::Audio {
+        release: Some(RELEASE.into()), track_id: Some(format!("copy-{position:?}")), position: Some(position),
+    }));
+}
+
+fn picked(h: &Harness, cookie: &str) -> (bool, Vec<bool>) {
+    let resp = send(h, "POST", "/v1/track-requests/release", Some(json!({"mbid": RELEASE})), cookie);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let picker = body(&resp);
+    let tracks = picker["tracks"].as_array().unwrap().iter().map(|t| t["available"].as_bool().unwrap());
+    (picker["release"]["available"].as_bool().unwrap(), tracks.collect())
+}
+
+#[test]
+fn exact_position_picker_and_list_agree_on_each_repeat() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_A])]);
+    assert_eq!(picked(&h, &admin), (false, vec![false, false]));
+    publish_at(&h, (1, 1));
+    assert_eq!(shown(&h, &admin), says("queued", true));
+    assert_eq!(picked(&h, &admin), (false, vec![true, false]));
+    publish_at(&h, (1, 2));
+    assert_eq!(picked(&h, &admin), (true, vec![true, true]));
+    assert_eq!(shown(&h, &admin), ("ready".into(), None));
+}
+
+#[test]
+fn exact_position_admission_cannot_count_a_spare_copy() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_A])]);
+    publish_at(&h, (1, 1));
+    publish_at(&h, (1, 3));
+    let retry = ask(&h, &admin, "release", RELEASE);
+    assert_eq!(retry.status, 200, "{}", retry.body);
+    assert_eq!(body(&retry)["outcome"], "already_requested");
+    publish_at(&h, (1, 2));
+    let complete = ask(&h, &admin, "release", RELEASE);
+    assert_eq!(complete.status, 409);
+    assert_eq!(body(&complete)["message"], "already available");
+    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+}
+
+#[test]
+fn exact_position_is_required_for_a_single_too() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A])]);
+    publish_at(&h, (2, 3));
+    assert_eq!(shown(&h, &admin), says("queued", false));
+    assert_eq!(picked(&h, &admin), (false, vec![false]));
+    assert_eq!(ask(&h, &admin, "release", RELEASE).status, 200);
+
+    publish_at(&h, (1, 1));
+    assert_eq!(shown(&h, &admin), ("ready".into(), None));
+    assert_eq!(picked(&h, &admin), (true, vec![true]));
+}
+
+#[test]
+fn exact_position_admission_resolves_a_unique_release_only_pick() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A])]);
+    h.store.track_on_release.borrow_mut().insert((SONG_A.into(), RELEASE.into()));
+    let song = || send(&h, "POST", "/v1/track-requests", Some(json!({
+        "kind": "recording", "mbid": SONG_A, "release_mbid": RELEASE,
+    })), &admin);
+    publish_at(&h, (2, 3));
+    assert_eq!(song().status, 201);
+    publish_at(&h, (1, 1));
+    assert_eq!(song().status, 409);
+}
+
+#[test]
+fn release_only_request_accepts_either_repeat_on_the_chosen_edition() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_A])]);
+    h.store.track_on_release.borrow_mut().insert((SONG_A.into(), RELEASE.into()));
+    let song = || send(&h, "POST", "/v1/track-requests", Some(json!({
+        "kind": "recording", "mbid": SONG_A, "release_mbid": RELEASE,
+    })), &admin);
+    publish(&h, SONG_A, "sibling");
+    assert_eq!(song().status, 201);
+    publish_at(&h, (1, 2));
+    assert_eq!(song().status, 409);
+}
+
+fn follow_up(h: &Harness, mbid: &str, stage: Option<&str>) {
+    h.store.follow_up_stages.borrow_mut().insert(mbid.into(), stage.map(Into::into));
+}
+
+/// What the list says of the album, and whether it can be opened.
+fn shown(h: &Harness, cookie: &str) -> (String, Option<bool>) {
+    let list = body(&send(h, "GET", "/v1/me/track-requests", None, cookie));
+    let row = &list["requests"][0];
+    (row["progress"].as_str().unwrap().to_owned(), row["playable"].as_bool())
+}
+
+fn says(progress: &str, playable: bool) -> (String, Option<bool>) {
+    (progress.to_owned(), Some(playable))
+}
+
+#[test]
+fn request_fulfilment_only_shows_ready_when_the_member_can_play_the_edition() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_B]), ("sibling", &[SONG_A, SONG_B])]);
+    publish(&h, SONG_A, "sibling");
+    publish(&h, SONG_B, "sibling");
+    assert_eq!(shown(&h, &admin), says("queued", true));
+    publish(&h, SONG_A, RELEASE);
+    h.store.track_shared_audio.borrow_mut().insert(RELEASE.into());
+    let queue = body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin));
+    assert_eq!(queue["requests"][0]["status"], "open");
+    assert_eq!(picked(&h, &admin), (false, vec![true, false]));
+    assert_eq!(ask(&h, &admin, "release", RELEASE).status, 200);
+    // Historical rows fulfilled by a partial sweep still need the listener's playback check.
+    h.store.track_requests.borrow_mut()[0].status = "fulfilled".into();
+    h.store.track_job_states.borrow_mut().clear();
+    assert_eq!(shown(&h, &admin), says("queued", true));
+    publish(&h, SONG_B, "outside");
+    assert_eq!(shown(&h, &admin), says("queued", true), "only this release's own copy counts");
+    publish(&h, SONG_B, RELEASE);
+    assert_eq!(shown(&h, &admin), ("ready".into(), None));
+    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+}
+
+#[test]
+fn request_fulfilment_promises_an_edition_only_while_a_follow_up_is_planned() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_B]), ("sibling", &[SONG_A, SONG_B])]);
+    publish(&h, SONG_A, "sibling");
+    publish(&h, SONG_B, "sibling");
+    for (stage, expected) in [
+        (Some("queued"), "queued"),
+        (Some("fetching"), "fetching"),
+        // Not on the source, or another tracklist: nothing more is coming.
+        (None, "incomplete"),
+    ] {
+        follow_up(&h, RELEASE, stage);
+        assert_eq!(shown(&h, &admin), says(expected, true), "{stage:?}");
+    }
+}
+
+#[test]
+fn request_fulfilment_keeps_an_album_open_when_one_of_its_twelve_songs_cannot_be_had() {
+    let songs: Vec<String> = (1..=12).map(|n| format!("7a1c0e1e-0000-4000-8000-0000000001{n:02}")).collect();
+    let songs: Vec<&str> = songs.iter().map(String::as_str).collect();
+    let (mut h, admin) = ready_album(&[(RELEASE, &songs)]);
+    songs[..11].iter().for_each(|song| publish(&h, song, RELEASE));
+    assert_eq!(shown(&h, &admin), says("queued", true), "the check has yet to look");
+    follow_up(&h, songs[11], None);
+    assert_eq!(shown(&h, &admin), says("incomplete", true));
+    h.store.follow_up_stages.borrow_mut().clear();
+    h.config.request_follow_ups = false;
+    assert_eq!(shown(&h, &admin), says("incomplete", true), "the check can queue nothing");
+}
+
+#[test]
+fn request_fulfilment_counts_each_song_of_an_edition_once_for_itself() {
+    // The first and third song share their title, as on an album with a stereo and a mono disc.
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A, SONG_B, SONG_C])]);
+    publish(&h, SONG_A, RELEASE);
+    publish(&h, SONG_B, RELEASE);
+    follow_up(&h, SONG_C, None);
+    assert_eq!(shown(&h, &admin), says("incomplete", true));
+}
+
+#[test]
+fn request_fulfilment_links_an_album_only_when_some_edition_plays() {
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A]), ("sibling", &[SONG_B])]);
+    follow_up(&h, SONG_A, None);
+    assert_eq!(shown(&h, &admin), says("incomplete", false));
+    follow_up(&h, RELEASE, None);
+    publish(&h, SONG_A, "outside");
+    assert_eq!(shown(&h, &admin), says("incomplete", false), "no page of this album plays it");
+    publish(&h, SONG_B, "sibling");
+    assert_eq!(shown(&h, &admin), says("incomplete", true));
+    h.store.group_editions_fail.set(true);
+    assert_eq!(shown(&h, &admin), says("incomplete", true), "an unread album promises nothing");
+}
+
+#[test]
+fn request_fulfilment_keeps_the_link_of_an_edition_without_a_track_list() {
+    let (h, admin) = ready_album(&[("sibling", &[SONG_A])]);
+    assert_eq!(shown(&h, &admin), says("incomplete", true), "nobody can tell what plays");
+    publish(&h, SONG_A, "sibling");
+    assert_eq!(shown(&h, &admin), says("incomplete", true), "a sibling never makes it ready");
+
+    let (h, admin) = ready_album(&[(RELEASE, &[SONG_A]), ("sibling", &[SONG_B])]);
+    publish(&h, SONG_A, RELEASE);
+    assert_eq!(shown(&h, &admin), ("ready".into(), None));
+}
+
+/// What the owner's list says of `RELEASE` when `mirror` holds its album and the owner has
+/// `copies`, as `(song, release)`. The follow-up for `SONG_A` found nothing.
+#[cfg(feature = "postgres-tests")]
+pub(crate) async fn listed_on(
+    mirror: tokio_postgres::Client,
+    copies: &[(&str, &str)],
+) -> (tokio_postgres::Client, String, Option<bool>) {
+    let (mut h, admin) = ready_album(&[]);
+    h.store.mirror = Some(mirror);
+    copies.iter().for_each(|(song, release)| publish(&h, song, release));
+    follow_up(&h, SONG_A, None);
+    let req = Request {
+        method: "GET".into(),
+        path: "/v1/me/track-requests".into(),
+        cookie: Some(admin.clone()),
+        origin: Some(ORIGIN.into()),
+        authorization: None,
+        stripe_signature: None,
+        body: Vec::new(),
+    };
+    let binding = binding_of(&h, &admin);
+    let list = body(&handle_with_session_binding(&h.ctx(), &req, Some(&binding)).await);
+    let row = &list["requests"][0];
+    let (progress, playable) = (row["progress"].as_str().unwrap().to_owned(), row["playable"].as_bool());
+    (h.store.mirror.take().unwrap(), progress, playable)
+}
+
+#[test]
+fn request_fulfilment_never_promises_a_member_what_only_the_owner_can_play() {
+    let (mut h, _) = ready_album(&[(RELEASE, &[SONG_A])]);
+    publish(&h, SONG_A, RELEASE);
+    seed_user(&h, "member1", "member@example.com");
+    let cohort = h.config.private_listening.take();
+    let member = magic_login(&h, "member@example.com");
+    h.config.private_listening = cohort;
+    h.config.track_requests_paid = true;
+    paid(&h, "member1", "plus");
+    let id = h.store.track_requests.borrow()[0].id.clone();
+    h.store.track_supporters.borrow_mut().push((id, "member1".into(), NOW));
+    h.store.plays_nothing.borrow_mut().insert("member1".into());
+    // The check sees a complete album, so it queues nothing for this member.
+    assert_eq!(shown(&h, &member), says("incomplete", false));
 }

@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Literal, overload
 
 from migration_history import HistoryError, edge_key, validate_history
+import migration_sql_lint
 
 
 MANIFEST = Path("migrations/manifest.toml")
@@ -36,7 +38,15 @@ class GateError(Exception):
     pass
 
 
-def git(root, *args, text=True):
+@overload
+def git(root: Path, *args: str, text: Literal[True] = True) -> str: ...
+
+
+@overload
+def git(root: Path, *args: str, text: Literal[False]) -> bytes: ...
+
+
+def git(root: Path, *args: str, text: bool = True) -> str | bytes:
     try:
         result = subprocess.run(
             ["git", "-C", str(root), *args],
@@ -238,7 +248,7 @@ def check_manifest(root):
     return violations
 
 
-def check_drift(root, base_ref):
+def check_drift(root: Path, base_ref: str) -> int:
     try:
         base_commit = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
     except GateError:
@@ -379,6 +389,13 @@ def check_drift(root, base_ref):
             report("source-history-removed", filename,
                    f"source_rename_history is append-only against base {base_ref}")
             violations += 1
+    try:
+        sql_findings = migration_sql_lint.check_working_tree(root, base_commit)
+    except migration_sql_lint.LintError as exc:
+        raise GateError(f"SQL migration lint failed: {exc}") from exc
+    for code, rel_path, message in sql_findings:
+        report(code, rel_path, message)
+        violations += 1
     return violations
 
 
