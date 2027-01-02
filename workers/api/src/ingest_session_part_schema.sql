@@ -4,6 +4,8 @@ CREATE TABLE public.ingest_session_part_checksums (
     session_id UUID NOT NULL REFERENCES public.ingest_session_reservations(id) ON DELETE CASCADE,
     part_number INTEGER NOT NULL CHECK (part_number BETWEEN 1 AND 1639),
     ciphertext_sha256 BYTEA NOT NULL CHECK (octet_length(ciphertext_sha256) = 32),
+    -- Storage's receipt for the stored part. A later attempt completes the session from it.
+    etag TEXT COLLATE "C" CHECK (octet_length(etag) BETWEEN 1 AND 1024),
     PRIMARY KEY (session_id, part_number)
 );
 

@@ -4,6 +4,7 @@ import { createListenerOwner, type ManagedListenerOwner } from './ownership.js';
 
 export interface TestListenerOptions {
 	generation?: string;
+	session?: AccountSession;
 	baseUrl?: string;
 	fetchFn?: FetchFn;
 	api?: ApiClient;
@@ -17,7 +18,7 @@ export function createTestListener(options: TestListenerOptions = {}): {
 	leave: () => void;
 } {
 	const lifetime = new AbortController();
-	const session: AccountSession = {
+	const session: AccountSession = options.session ?? {
 		generation: options.generation ?? 'synthetic',
 		signal: lifetime.signal,
 		isCurrent: () => !lifetime.signal.aborted,

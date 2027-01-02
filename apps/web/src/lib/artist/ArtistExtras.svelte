@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { artistImagePath, readArtistExtras, readArtistPick, readArtistSection, type ArtistAbout as About, type CatalogueAlbum, type CatalogueArtist } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
-	import { playTracks, type OwnedTrack } from '#lib/catalogue/play.js';
+	import { playSong, type OwnedTrack } from '#lib/catalogue/play.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import Icon from '#lib/design/Icon.svelte';
 	import { artAt } from '#lib/library/art.js';
@@ -51,7 +51,7 @@
 				<span class="title">{picked.title}</span>
 				{#if picked.release}<a href={`/album/${picked.release_mbid ?? ''}`}>{picked.release}</a>{/if}
 			</div>
-			<button type="button" class="play" aria-label={`Play ${picked.title}`} onclick={() => void playTracks(player, [picked], picked)}><Icon name="play" size={20} /></button>
+			<button type="button" class="play" aria-label={`Play ${picked.title}`} onclick={() => void playSong(player, picked)}><Icon name="play" size={20} /></button>
 		</div>
 	</section>
 {/if}

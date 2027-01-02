@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { ApiError } from '#lib/api/client.js';
+	import { ApiError, needsReload } from '#lib/api/client.js';
 	import { listener, type ListenerOwner } from '#lib/listener/index.svelte.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	let settled = $state(false);
-	let saveFailure = $state<{ reference?: string } | null>(null);
+	let saveFailure = $state<{ reference?: string; reload: boolean } | null>(null);
 	let exporting = $state(false);
 	let exported = $state(false);
 	let exportFailure = $state<{ message: string; reference?: string } | null>(null);
@@ -33,7 +33,7 @@
 	async function toggleTailored() {
 		saveFailure = null;
 		await memberSettings.update({ tailored_recommendations: !memberSettings.value.tailored_recommendations }).catch((cause: unknown) => {
-			saveFailure = { reference: cause instanceof ApiError ? cause.requestId : undefined };
+			saveFailure = { reload: needsReload(cause), reference: cause instanceof ApiError ? cause.requestId : undefined };
 		});
 	}
 
@@ -44,6 +44,7 @@
 	}
 
 	async function download() {
+		if (exporting) return;
 		exporting = true;
 		exported = false;
 		exportFailure = null;
@@ -51,8 +52,8 @@
 		const controller = (abort = new AbortController());
 		const { signal } = controller;
 		try {
-			const owner = await listener.acquire(signal);
-			if (signal.aborted) return;
+			const owner = await listener.forPress(signal);
+			if (signal.aborted || owner === null) return;
 			if (!owner) throw new Error('No account session');
 			downloadOwner = owner;
 			const { blob, filename } = await owner.api.exportMyData(signal);
@@ -87,11 +88,11 @@
 	<SwitchRow id="tailored-recommendations" label="Tailored recommendations"
 		hint="Use what you listen to for mixes made for you. Turn off and your listening isn’t used for them. Your listening history stays as it is."
 		checked={memberSettings.value.tailored_recommendations} disabled={!memberSettings.loaded} onclick={toggleTailored} />
-	{#if settled && !memberSettings.loaded}
-		<p role="alert">We couldn’t load this setting. Reload the page to try again, or <a href="/login">sign in</a>.</p>
-	{:else if saveFailure}
-		<p role="alert">We couldn’t save this setting. Try again.
+	{#if saveFailure}
+		<p role="alert">We couldn’t save this setting. {saveFailure.reload ? 'Reload this page and try' : 'Try'} again.
 			{#if saveFailure.reference}<ErrorReference reference={saveFailure.reference} />{/if}</p>
+	{:else if settled && !memberSettings.loaded}
+		<p role="alert">We couldn’t load this setting. Reload the page to try again, or <a href="/login">sign in</a>.</p>
 	{/if}
 </section>
 <section aria-labelledby="privacy-export-heading">

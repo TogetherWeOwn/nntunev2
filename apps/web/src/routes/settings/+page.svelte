@@ -9,7 +9,7 @@
 	import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
 	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
-	import { STREAMING_QUALITIES, type StreamingQuality, type MemberSettings } from '#lib/api/client.js';
+	import { needsReload, STREAMING_QUALITIES, type StreamingQuality, type MemberSettings } from '#lib/api/client.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import { preferences, t } from '#lib/settings/preferences.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
@@ -28,7 +28,7 @@
 	const appearanceControl = getShellAppearance()?.();
 
 	let settled = $state(false);
-	let saveFailed = $state(false);
+	let saveFailed = $state<boolean | 'reload'>(false);
 	const tools = (() => { try { return getAppPlayer().tools; } catch { return undefined; } })();
 	onMount(() => {
 		preferences.load();
@@ -49,7 +49,7 @@
 	async function toggle() {
 		const isLatest = claimToggle();
 		const done = await catalogueVisibility.set(!catalogueVisibility.showUnavailable);
-		if (isLatest()) saveFailed = !done;
+		if (isLatest()) saveFailed = done === 'reload' ? done : !done;
 	}
 
 	const qualities: Record<StreamingQuality, { label: string; hint: string }> = {
@@ -57,10 +57,10 @@
 		lossless: { label: 'Lossless', hint: 'Always plays the full-quality FLAC.' },
 		data_saver: { label: 'Data saver', hint: 'Uses a lighter version when one exists.' }
 	};
-	let audioFailed = $state(false);
+	let audioFailed = $state<boolean | 'reload'>(false);
 	async function saveAudio(patch: Partial<MemberSettings>) {
 		audioFailed = false;
-		await memberSettings.update(patch).catch(() => (audioFailed = true));
+		await memberSettings.update(patch).catch((cause: unknown) => (audioFailed = needsReload(cause) ? 'reload' : true));
 	}
 
 	const validationErrors = validateAttributionInventory(attributionInventory);
@@ -113,10 +113,10 @@
 		<h2 class="nt-workbench-heading" id="settings-catalogue-heading">{t('settings.catalogue')}</h2>
 		<SwitchRow id="show-unavailable" label={t('settings.catalogue.label')} hint={t('settings.catalogue.hint')}
 			checked={catalogueVisibility.showUnavailable} disabled={!catalogueVisibility.loaded} onclick={toggle} />
-		{#if settled && !catalogueVisibility.loaded}
+		{#if saveFailed}
+			<p role="alert">{t(saveFailed === 'reload' ? 'settings.catalogue.saveNeedsReload' : 'settings.catalogue.saveFailed')}</p>
+		{:else if settled && !catalogueVisibility.loaded}
 			<p role="alert">{t('settings.catalogue.loadFailed')}</p>
-		{:else if saveFailed}
-			<p role="alert">{t('settings.catalogue.saveFailed')}</p>
 		{/if}
 	</section>
 
@@ -153,10 +153,10 @@
 			hint="Mixes left and right into one signal, so both ears hear the same sound."
 			checked={memberSettings.value.mono_audio} disabled={!memberSettings.loaded}
 			onclick={() => saveAudio({ mono_audio: !memberSettings.value.mono_audio })} />
-		{#if settled && !memberSettings.loaded}
+		{#if audioFailed}
+			<p role="alert">We couldn’t save this setting. {audioFailed === 'reload' ? 'Reload this page and try' : 'Try'} again.</p>
+		{:else if settled && !memberSettings.loaded}
 			<p role="alert">We couldn’t load these settings. Reload the page to try again.</p>
-		{:else if audioFailed}
-			<p role="alert">We couldn’t save this setting. Try again.</p>
 		{/if}
 	</section>
 

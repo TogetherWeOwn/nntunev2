@@ -1,6 +1,7 @@
 import {
 	LIBRARY_RECENT_FINDS_KEY,
 	libraryContextKey,
+	storedContextKey,
 	type SnapshotStorage
 } from './cache.js';
 
@@ -62,7 +63,7 @@ export function clearRecentFindsAtAuthBoundary(
 	local: SnapshotStorage | null
 ): void {
 	if (!local) return;
-	const key = recentFindsKey(session);
+	const key = storedContextKey(session, LIBRARY_RECENT_FINDS_KEY);
 	try {
 		if (key) local.removeItem(key);
 		local.removeItem(LIBRARY_RECENT_FINDS_KEY);

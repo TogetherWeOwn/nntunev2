@@ -71,9 +71,29 @@ describe('togglePublicSave across missed switches', () => {
 		expect(ok).toBe(true);
 		expect(revalidate).toHaveBeenCalledOnce();
 		expect(saved.has('album', ALBUM_ID)).toBe(true);
-		expect(calls.filter((call) => call.method === 'PUT')).toEqual([
+		await vi.waitFor(() => expect(calls.filter((call) => call.method !== 'GET')).toEqual([
 			{ method: 'PUT', path: `/v1/me/library/album/${ALBUM_ID}`, body: { title: 'Revalidated Title', subtitle: 'Public Artist', art_path: null } }
-		]);
+		]));
+	});
+
+	it('drops the save if another listener arrives during the first library read', async () => {
+		const browser = setupBrowser();
+		browser.writeGen('gen-A');
+		const writes: string[] = [];
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+			const path = new URL(url, 'https://api.example.test').pathname;
+			if ((init.method ?? 'GET') !== 'GET') writes.push(path);
+			if (path === '/v1/me/likes/session') return Response.json({ session_binding: BINDING_B, items: [] });
+			if (path === '/v1/me/library') browser.writeGen('gen-C');
+			return Response.json({ items: [] });
+		}));
+		const { listener } = await import('../listener/index.svelte.js');
+		const { togglePublicSave } = await import('./public-save.js');
+		const owner = await listener.acquire();
+		browser.writeGen('gen-B');
+		expect(await togglePublicSave({ owner, wasSaved: false, target: staleTarget, revalidate: async () => freshTarget })).toBe(false);
+		expect(browser.local.getItem(AUTH_GENERATION_KEY)).toBe('gen-C');
+		expect(writes).toEqual([]);
 	});
 
 	it('never replays a stale unsave when the previous listener had saved the item', async () => {
@@ -92,7 +112,7 @@ describe('togglePublicSave across missed switches', () => {
 		const ok = await togglePublicSave({ owner: ownerA, wasSaved: true, target: staleTarget, revalidate });
 		expect(ok).toBe(false);
 		expect(revalidate).not.toHaveBeenCalled();
-		expect(fetchMock).not.toHaveBeenCalled();
+		expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([]);
 	});
 
 	it('emits no write when independent revalidation fails or returns null', async () => {
@@ -114,6 +134,6 @@ describe('togglePublicSave across missed switches', () => {
 			revalidate: async () => null
 		});
 		expect(ok).toBe(false);
-		expect(fetchMock).not.toHaveBeenCalled();
+		expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([]);
 	});
 });

@@ -20,7 +20,7 @@ function track(name, rate, bits) {
 track('cd.flac', 44_100, 16);
 track('hires.flac', 96_000, 24);
 
-const manifest = JSON.parse(readFileSync(join(appRoot, 'static/player-engine/manifest.json'), 'utf8'));
+const manifest = JSON.parse(readFileSync(join(appRoot, 'static/player-engine/current.json'), 'utf8'));
 const worklet = readFileSync(join(appRoot, 'static/player-engine', manifest.worklet), 'utf8');
 writeFileSync(join(dir, 'glue.mjs'), `${worklet.slice(0, worklet.indexOf('const STATE ='))}\nexport { initSync, Engine };\n`);
 

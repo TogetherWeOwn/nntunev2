@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill public.mb_release_barcode (0091) from the CC0 core dump."""
+"""Fill mb_release_barcode (0091) from the CC0 core dump, in each layout the mirror has."""
 
 import argparse
 import gzip
@@ -20,12 +20,71 @@ STAGE_SQL = """BEGIN;
 CREATE TEMP TABLE barcode_stage (release_mbid uuid, barcode text) ON COMMIT DROP;
 COPY pg_temp.barcode_stage FROM STDIN;
 """
-UPSERT_SQL = """\\.
-INSERT INTO public.mb_release_barcode AS b (release_mbid, barcode)
+ROWS = """INSERT INTO public.mb_release_barcode AS b (release_mbid, barcode)
 SELECT s.release_mbid, s.barcode FROM pg_temp.barcode_stage s
 JOIN public.mb_release r ON r.mbid = s.release_mbid
 ON CONFLICT (release_mbid) DO UPDATE SET barcode = EXCLUDED.barcode
-WHERE b.barcode IS DISTINCT FROM EXCLUDED.barcode;
+WHERE b.barcode IS DISTINCT FROM EXCLUDED.barcode;"""
+PACKED = """WITH missing AS (
+    SELECT * FROM pg_temp.barcode_stage
+    EXCEPT
+    SELECT * FROM mb_pruned.mb_release_barcode
+    WHERE release_mbid = ANY(ARRAY(SELECT release_mbid FROM pg_temp.barcode_stage))
+)
+INSERT INTO mb_pruned.delta_release_barcode
+SELECT m.* FROM missing m
+JOIN mb_pruned.mb_release_lookup(ARRAY(SELECT release_mbid FROM missing)) r ON r.mbid = m.release_mbid
+ON CONFLICT (release_mbid) DO UPDATE SET barcode = EXCLUDED.barcode;"""
+# The packed layout shows the rows under its own overlay, so write the rows first. The overlay then takes only what
+# they cannot hold. Each checkpoint's lock comes before its barcodes' own, in the order replay takes them.
+UPSERT_SQL = f"""\\.
+-- Undo cannot revoke the schema owner's access. Once packed replay is ahead,
+-- checkpoint locks alone serialize its writes with hand-back to the rows.
+DO $lock$
+BEGIN
+    IF EXISTS (SELECT FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+               WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_cutover_active'
+                 AND n.nspowner = current_user::regrole)
+       AND to_regclass('public.mb_cc0_refresh_state') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM public.mb_cc0_refresh_state r, mb_pruned.mb_cc0_refresh_state p
+                   WHERE p.sequence > r.sequence) THEN
+            RETURN;
+        END IF;
+    END IF;
+    PERFORM pg_advisory_xact_lock_shared(392204, 164);
+END
+$lock$;
+DO $load$
+DECLARE
+    writable boolean;
+    active boolean;
+BEGIN
+    -- Qualified to_regclass raises 42501 when undo has revoked schema USAGE.
+    SELECT has_schema_privilege(n.oid, 'USAGE')
+       AND has_table_privilege(c.oid, 'INSERT')
+       AND has_table_privilege(c.oid, 'UPDATE')
+    INTO writable
+    FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
+    WHERE n.nspname = 'mb_pruned' AND c.relname = 'delta_release_barcode';
+
+    SELECT EXISTS (SELECT FROM pg_catalog.pg_class
+                   WHERE relnamespace = to_regnamespace('mb_pruned') AND relname = 'mb_cutover_active')
+    INTO active;
+    IF NOT coalesce(writable, false) AND (active OR to_regclass('public.mb_release') IS NULL) THEN
+        RAISE EXCEPTION 'packed barcode load requires write access to mb_pruned.delta_release_barcode';
+    END IF;
+    IF to_regclass('public.mb_release') IS NOT NULL THEN
+        IF writable THEN
+            PERFORM FROM public.mb_cc0_refresh_state FOR SHARE;
+        END IF;
+        {ROWS}
+    END IF;
+    IF writable THEN
+        PERFORM FROM mb_pruned.mb_cc0_refresh_state FOR SHARE;
+        {PACKED}
+    END IF;
+END
+$load$;
 COMMIT;
 """
 
@@ -127,7 +186,8 @@ def main():
     one.add_argument("out_tsv")
     two = modes.add_parser("load")
     two.add_argument("tsv")
-    two.add_argument("--chunk-rows", type=int, default=20000)
+    # A chunk holds replay's checkpoint, and replay gives up after 15 s. A PS-5 can take 7 ms a row.
+    two.add_argument("--chunk-rows", type=int, default=500)
     two.add_argument("--pause", type=float, default=0.25)
     args = parser.parse_args()
     if args.mode == "extract":
