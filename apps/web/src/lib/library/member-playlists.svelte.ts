@@ -186,7 +186,11 @@ function cachedSessionBinding(gen: string | null): string | null {
 function captureSessionBinding(expectedGen = generation()): Promise<string | null> {
 	if (!expectedGen || typeof window === 'undefined') return Promise.resolve(null);
 	const cached = cachedSessionBinding(expectedGen);
-	if (cached) return Promise.resolve(cached);
+	if (cached) {
+		// Another tab can replace the shared owner before we hear its auth event.
+		sessionBinding = { gen: expectedGen, binding: cached };
+		return Promise.resolve(cached);
+	}
 	if (sessionBindingRead?.gen === expectedGen) return sessionBindingRead.promise;
 	const base = PUBLIC_API_BASE_URL.replace(/\/+$/, '');
 	const run = async (): Promise<string | null> => {
@@ -1019,7 +1023,7 @@ function createMemberPlaylists() {
 		if (at !== epoch || checking) return Promise.reject(new NotSent('No account session'));
 		void registerSignOutWorker();
 		const gen = generation();
-		if (gen && storageOwner()[0] !== gen) void captureSessionBinding(gen);
+		if (gen && (storageOwner()[0] !== gen || cachedSessionBinding(gen))) void captureSessionBinding(gen);
 		const entry: PendingWriteEntry = { at, id, lane, send, started: false };
 		activeWrites.push(entry);
 		pendingWrites += 1;
