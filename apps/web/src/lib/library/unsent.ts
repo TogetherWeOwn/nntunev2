@@ -1,5 +1,4 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError } from '../api/client.js';
+import { type ApiClient, ApiError, accountApi as client } from '../api/client.js';
 import { AUTH_GENERATION_KEY, type AccountSession } from '../auth-fence.js';
 import {
 	browserStorage, LIBRARY_SAVED_KEY, parseLegacy, savedEntries, storageOwner, storedLegacy, UNSENT_KEY, UNSENT_TAB_KEY, unsentTabs, type LegacyPlaylist, type SnapshotStorage
@@ -28,7 +27,6 @@ function requireLocal(): SnapshotStorage {
 }
 
 const names = (prefix: string) => Object.keys(requireLocal()).filter((name) => name.startsWith(`${prefix}.`));
-const client = (owner: AccountSession) => new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 const keyOf = (api: ApiClient, mark: string, nonce?: string) => api.post<{ nonce: string; key: string }>('/v1/me/playlists/import/key', { sign_in: mark, ...(nonce && { nonce }) });
 
 const FIRST = 0x3400, BITS = 15;

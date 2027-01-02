@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import Icon from '#lib/design/Icon.svelte';
-	import { ApiClient, type AdminTrackRequest } from '#lib/api/client.js';
+	import type { ApiClient, AdminTrackRequest } from '#lib/api/client.js';
 	import {
 		MAX_TRACK_BYTES, albumGuidance, assignFiles, atKey, claimDoubt, completeAlbum, completeFailure, identifyAlbum, identifyFailure,
 		judgeClaims, publishedMessage, rankEditions, requestNote, taggedReleases, trackFailure, uploadTrack, wantedOn, type AlbumFile,
@@ -11,8 +10,7 @@
 	import { artUrl } from '#lib/library/art.js';
 	import { wantedLabel } from '#lib/trackRequests.js';
 	import { readFlac, type FlacFile } from './flac.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
 	/** `heard` says the page decoded the file's audio, so the recorded originals were searched for it. */
@@ -24,7 +22,7 @@
 	} = $props();
 
 	const MAX_FILES = 200;
-	const account = observeAccountSession(clear);
+	let activeOwner: Fence | undefined;
 	const unavailable = 'Album upload is unavailable. Reload this page to check access again.';
 	let request = $state<AbortController>();
 	let heading: HTMLHeadingElement;
@@ -67,27 +65,30 @@
 	}
 
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(() => clear());
-		return () => { account.dispose(); unsubscribe(); clear(''); };
+		const unsubscribe = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || retired === activeOwner) clear();
+		});
+		return () => { unsubscribe(); clear(''); };
 	});
 
 	/** Sends one request inside the account fence; undefined means the session ended before it started. */
 	async function send<T>(fence: Fence, attempt: AbortController, work: (client: ApiClient) => Promise<T>) {
-		const sent = await fence.run(() => attempt.signal.aborted ? undefined : {
-			result: work(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: fence } }))
+		const sent = await fence.session.run(() => attempt.signal.aborted ? undefined : {
+			result: work(fence.api)
 		});
-		return sent && await sent.result;
+		const result = sent && await sent.result;
+		return fence.isCurrent() ? result : undefined;
 	}
 
 	async function begin(): Promise<[Fence, AbortController] | undefined> {
-		account.prepare();
 		const attempt = new AbortController();
 		request = attempt;
-		const fence = await account.capture();
-		if (!fence || attempt.signal.aborted) {
+		const fence = await listener.acquire(attempt.signal);
+		if (!fence || (activeOwner && activeOwner !== fence) || attempt.signal.aborted) {
 			if (!attempt.signal.aborted) clear();
 			return;
 		}
+		activeOwner = fence;
 		return [fence, attempt];
 	}
 

@@ -50,27 +50,27 @@ const rows = catalogue.map(([id, title, artist, duration, year], index) => {
 	};
 });
 
-export async function installApprovedDesignFixture(page: Page): Promise<void> {
-	await page.addInitScript((trackId) => {
+export async function installApprovedDesignFixture(page: Page, sessionBinding = 'A'.repeat(43)): Promise<void> {
+	await page.addInitScript(({ trackId, binding }) => {
 		if (matchMedia('(prefers-color-scheme: light)').matches) localStorage.setItem('nntune:appearance:v1', 'system');
 		const context = 'approved-design-fixture';
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
+		sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify([context, binding]));
 		localStorage.setItem(`nntune.library.favorites.v1.${context}`, JSON.stringify([trackId, 'bloom']));
 		localStorage.setItem('nntune:sound-preference:v1', JSON.stringify({ version: 1, volume: .72, muted: false }));
-	}, currentTrackId);
+	}, { trackId: currentTrackId, binding: sessionBinding });
 	await hideNoSongs(page);
-	await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
+	await page.route('**/api/library', (route) => route.fulfill({
+		headers: { 'x-nntune-session-binding': sessionBinding }, json: rows
+	}));
+	await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: sessionBinding } }));
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: { session_binding: sessionBinding, items: [] } }));
 	await page.route('**/v1/me/playlists', (route) => route.fulfill({ json: { folders: [], playlists: [] } }));
 	await page.route('**/v1/releases', (route) => route.fulfill({ json: [{
 		mbid: rows[0].release_mbid, title: 'Catalogue fixture album', release_type: 'Album'
 	}] }));
-	await page.route('**/v1/plays/export', (route) => route.fulfill({ json: {
-		events: ['night', 'velvet', 'glass'].map((track_id, index) => ({
-			track_id, event: 'complete', recorded_at: 1700000000 - index,
-			playback_id: `20000000-0000-4000-8000-00000000000${index + 1}`
-		})),
-		next_cursor: null, retention: 'account_lifetime'
-	} }));
+	await page.route('**/v1/artists', (route) => route.fulfill({ json: [] }));
+	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: [] } }));
 	await page.route(`**/v1/tracks/${currentTrackId}/lyrics`, (route) => route.fulfill({ json: {
 		trackId: currentTrackId, source: 'lrclib', synced: true, instrumental: false, lines: lyrics, plain: null
 	} }));

@@ -262,11 +262,21 @@ export function clearSnapshot(storage: SnapshotStorage | null): void {
 	} catch {}
 }
 
-export function broadcastAuthTransition(storage: SnapshotStorage | null): void {
+export type AuthTransitionKind = 'signout' | 'signin';
+
+export const isAuthTransitionEvent = (
+	event: Pick<StorageEvent, 'key'> & Partial<Pick<StorageEvent, 'oldValue' | 'newValue'>>
+): boolean => event.key === LIBRARY_AUTH_TRANSITION_KEY && !(event.oldValue != null && event.newValue === null);
+
+export const isSignInTransition = (
+	event: Pick<StorageEvent, 'key'> & Partial<Pick<StorageEvent, 'oldValue' | 'newValue'>>
+): boolean => isAuthTransitionEvent(event) && typeof event.newValue === 'string' && event.newValue.startsWith('signin:');
+
+export function broadcastAuthTransition(storage: SnapshotStorage | null, kind: AuthTransitionKind = 'signout'): void {
 	if (!storage) return;
 	try {
 		const transitionId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
-		storage.setItem(LIBRARY_AUTH_TRANSITION_KEY, transitionId);
+		storage.setItem(LIBRARY_AUTH_TRANSITION_KEY, kind === 'signin' ? `signin:${transitionId}` : transitionId);
 		storage.removeItem(LIBRARY_AUTH_TRANSITION_KEY);
 	} catch {}
 }
@@ -380,7 +390,7 @@ export function hasUnsent(): boolean {
 }
 
 /** A 403 leaves the account signed in, so it keeps what the other tabs have. */
-export async function invalidateLibraryCache(status?: number): Promise<void> {
+export async function invalidateLibraryCache(status?: number | AuthTransitionKind): Promise<void> {
 	const session = browserStorage('session');
 	let context: string | null = null;
 	try {
@@ -401,7 +411,7 @@ export async function invalidateLibraryCache(status?: number): Promise<void> {
 	}
 	const purge = local && hearts.size ? Promise.all([...hearts].map((key) => purgeFavorites(session, local, key))) : null;
 	clearUsageWarnings();
-	broadcastAuthTransition(local);
+	broadcastAuthTransition(local, status === 'signin' ? 'signin' : 'signout');
 	if (purge) await Promise.race([purge, new Promise<void>((resolve) => setTimeout(resolve, 500))]);
 }
 

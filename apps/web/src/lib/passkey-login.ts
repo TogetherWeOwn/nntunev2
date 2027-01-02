@@ -49,6 +49,6 @@ export async function signInWithPasskey(email: string, signal: AbortSignal): Pro
 	);
 	if (signal.aborted) return;
 	stashSignedInEmail(email);
-	await invalidateLibraryCache();
+	await invalidateLibraryCache('signin');
 	if (!signal.aborted) window.location.href = next ?? '/library';
 }

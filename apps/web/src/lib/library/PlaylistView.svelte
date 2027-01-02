@@ -5,15 +5,15 @@
 	import { navigating } from '$app/state';
 	import { ApiError } from '../api/client.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
-	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
-	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
-	import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, resumeTrack, shuffled } from '../catalogue/play.js';
+	import { enhanceAction, playlistRadioAction, smartShuffleAction, songRadio } from '../catalogue/radio-actions.js';
+	import { enqueueNext, enqueueTracks, playAll, playCollection, playId, playSong, playTracks, shuffled, type OwnedTrack } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
 	import type { MenuAction } from '../interactions/context-menu.js';
+	import { listener, type ListenerOwner, type Owned } from '../listener/index.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
@@ -23,7 +23,6 @@
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
-	import { songRadio } from '../catalogue/radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type PickedRow, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
@@ -34,21 +33,23 @@
 	import { moved, trackRow, unavailable } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
 
+	const TRACK_CACHE = Symbol('nntune.playlist.tracks');
+	const cacheOf = (scope: ListenerOwner) => scope.store(TRACK_CACHE, () => new Map<string, Owned<CatalogueTrack> | null>());
+
 	let { id }: { id: string } = $props();
-	type Status = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; session: AccountSession } | { kind: 'error'; reference?: string };
+	type Status = { kind: 'loading' | 'ready' | 'signin' | 'missing' } | { kind: 'error'; reference?: string };
 	let status = $state.raw<Status>({ kind: 'loading' });
 	let read = $state.raw<PlaylistRead | null>(null);
-	let resolved = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
+	let loadedOwner = $state.raw<ListenerOwner | null>(null);
+	let resolved = $state.raw<ReadonlyMap<string, Owned<CatalogueTrack> | null>>(new Map());
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
-	let recommended = $state.raw<ListedTrack[]>([]);
+	let recommended = $state.raw<Owned<ListedTrack>[]>([]);
 	let refreshing = $state(false);
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
-	const cache = new Map<string, CatalogueTrack | null>();
-	const account = observeAccountSession(() => { abort?.abort(); read = null; status = { kind: 'signin' }; });
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	onDestroy(() => { abort?.abort(); });
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
@@ -56,11 +57,14 @@
 	const own = $derived(read?.own === true);
 	const playlist = $derived<PlaylistSummary | undefined>(own ? memberPlaylists.get(id) ?? read?.playlist : read?.playlist);
 	const trackIds = $derived((own ? memberPlaylists.tracksOf(id) : read?.playlist.track_mbids) ?? []);
-	const entries = $derived(trackIds.map((mbid) => resolved.get(mbid) ?? unavailable(mbid)));
-	const rows = $derived(entries.map(trackRow));
+	const entries = $derived.by<Owned<CatalogueTrack>[]>(() => {
+		const scope = loadedOwner;
+		return scope ? trackIds.map((mbid) => resolved.get(mbid) ?? unavailable(mbid, scope)) : [];
+	});
+	const rows = $derived(entries.map((track) => trackRow(track)));
 	const arranged = $derived(arrangeRows(rows, { sort, query }));
 	const tracksByKey = $derived(new Map(entries.map((track) => [track.mbid, track])));
-	const shown = $derived<ListedTrack[]>(arranged.map((row) => tracksByKey.get(row.key)!));
+	const shown = $derived<Owned<ListedTrack>[]>(arranged.map((row) => tracksByKey.get(row.key)!));
 	const playable = $derived(shown.filter(preferences.allows).filter((track) => track.available));
 	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
@@ -107,103 +111,128 @@
 			// A newer click can arrive while the original request is still on the wire.
 			return (arrival = Promise.withResolvers<void>()).promise;
 		};
-		void memberPlaylists.load();
-		void tasteExclusions.load();
 		return () => { leaving.wait = undefined; settle(); };
 	});
 
 	$effect(() => {
 		const wanted = id;
 		void attempt;
+		const off = listener.onSwitch((reason, told) => {
+			if (told?.isCurrent()) return;
+			query = '';
+			sort = 'custom';
+			view = 'list';
+			// A generation change ends the old session. Only a completed sign-in or
+			// discovery of a missed switch lets us read this playlist again.
+			if (reason === 'fence' || reason === 'local' || reason === 'transition') {
+				clearPlaylist();
+				status = { kind: 'signin' };
+			} else if (reason !== 'expired' || loadedOwner) {
+				void open(wanted);
+			}
+		});
 		untrack(() => void open(wanted));
+		return off;
 	});
 
 	$effect(() => {
 		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) {
 			// The store can clear before this view receives the same account change.
-			if (status.session.isCurrent()) untrack(() => attempt++);
-			else account.prepare();
+			untrack(() => { if (loadedOwner?.ensureCurrent()) attempt++; });
 		}
 	});
 
 	$effect(() => {
-		const missing = trackIds.filter((mbid) => !cache.has(mbid));
-		if (status.kind === 'ready' && missing.length) untrack(() => void resolve(missing));
+		const scope = loadedOwner;
+		const cache = scope ? cacheOf(scope) : undefined;
+		const missing = cache ? trackIds.filter((mbid) => !cache.has(mbid)) : [];
+		if (scope && cache && status.kind === 'ready' && missing.length) untrack(() => void resolve(scope, cache, missing));
 	});
 
-	async function resolve(wanted: readonly string[]) {
+	async function resolve(scope: ListenerOwner, cache: Map<string, Owned<CatalogueTrack> | null>, wanted: readonly string[]) {
 		try {
 			const { signal } = abort ?? new AbortController();
-			const api = await memberPlaylists.client();
-			await readTracks(api, wanted, signal, cache);
-			if (signal.aborted) return;
+			await readTracks(scope, wanted, signal, cache);
+			if (signal.aborted || !scope.isCurrent()) return;
 			resolved = new Map(cache);
 		} catch {}
 	}
 
-	/** Another tab can change the account while this playlist stays open. The press then plays nothing and opens the playlist for the new listener. */
-	function act(run: (session: AccountSession) => unknown) {
-		if (status.kind !== 'ready') return;
-		if (status.session.isCurrent()) void run(status.session);
-		else attempt++;
+	function clearPlaylist() {
+		abort?.abort();
+		read = null;
+		loadedOwner = null;
+		resolved = new Map();
+		recommended = [];
+		refreshing = false;
 	}
 
 	async function open(wanted: string) {
-		account.prepare();
-		abort?.abort();
+		clearPlaylist();
 		const { signal } = (abort = new AbortController());
 		status = { kind: 'loading' };
-		read = null;
-		recommended = [];
-		refreshing = false;
+		let owner: ListenerOwner | undefined;
 		try {
-			const owner = await account.capture();
+			owner = await listener.acquire(signal);
 			if (signal.aborted) return;
 			if (!owner) return void (status = { kind: 'error' });
+			loadedOwner = owner;
+			void memberPlaylists.load();
+			void tasteExclusions.load();
 			const found = await memberPlaylists.read(wanted, signal);
-			if (signal.aborted) return;
+			if (signal.aborted || !owner.ensureCurrent()) return;
 			if (!found) return void (status = { kind: 'missing' });
+			const cache = cacheOf(owner);
 			read = found;
-			const api = await memberPlaylists.client();
-			await readTracks(api, found.playlist.track_mbids, signal, cache);
-			if (signal.aborted) return;
 			resolved = new Map(cache);
-			status = { kind: 'ready', session: owner };
-			if (found.own) void recommend();
+			await readTracks(owner, found.playlist.track_mbids, signal, cache);
+			if (signal.aborted || !owner.ensureCurrent()) return;
+			resolved = new Map(cache);
+			status = { kind: 'ready' };
+			if (found.own) void recommend(owner);
 		} catch (cause) {
 			if (signal.aborted) return;
+			if (owner && !owner.ensureCurrent()) return;
 			status = cause instanceof ApiError && cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		}
 	}
 
-	async function recommend() {
+	async function recommend(scope = loadedOwner) {
+		if (!scope || !scope.isCurrent()) return;
 		const signal = abort?.signal;
 		refreshing = true;
 		try {
 			const found = await memberPlaylists.recommendations(id, signal);
-			if (!signal?.aborted) recommended = found.filter(({ mbid }) => !trackIds.includes(mbid));
+			if (!signal?.aborted && scope.isCurrent()) recommended = scope.ownAll(found).filter(({ mbid }) => !trackIds.includes(mbid));
 		} catch {} finally {
 			if (!signal?.aborted) refreshing = false;
 		}
 	}
 
-	function addRecommended(track: CatalogueTrack) {
+	function addRecommended(track: OwnedTrack) {
+		const scope = loadedOwner;
+		if (!scope || !scope.ensureCurrent()) return;
+		const cache = cacheOf(scope);
 		cache.set(track.mbid, track);
 		resolved = new Map(cache);
 		recommended = recommended.filter(({ mbid }) => mbid !== track.mbid);
 		void memberPlaylists.add(id, [track.mbid]);
 	}
 
-	const removeFromPlaylist = (mbid: string) => memberPlaylists.removeTrack(id, mbid);
-
-	function move(from: number, to: number) {
-		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to));
+	function removeFromPlaylist(mbid: string) {
+		if (!loadedOwner || !loadedOwner.ensureCurrent()) return;
+		return memberPlaylists.removeTrack(id, mbid);
 	}
 
-	function playFrom(row: PickedRow, session: AccountSession) {
+	function move(from: number, to: number) {
+		if (!loadedOwner || !loadedOwner.ensureCurrent()) return;
+		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to), trackIds);
+	}
+
+	function playFrom(row: PickedRow) {
 		const chosen = tracksByKey.get(row.key)!;
-		const queue = shown.filter((track): track is CatalogueTrack => track === chosen || preferences.allows(track));
-		return playTracks(player, queue, chosen, row.id, session);
+		const queue = shown.filter((track): track is OwnedTrack => track === chosen || preferences.allows(track));
+		return playTracks(player, queue, chosen, row.id);
 	}
 
 	async function copyLink() {
@@ -216,9 +245,8 @@
 	}
 
 	const out = $derived(own && tasteExclusions.has('playlist', id));
-	const radio = $derived<MenuAction[]>(playlist && playable.length && status.kind === 'ready'
-		? [smartShuffleAction(player, playable, status.session), playlistRadioAction(player, playable.map((track) => track.mbid), playlist.name, status.session)]
-			.map(({ label, run }) => ({ label, run: () => act(run) })) : []);
+	const radio = $derived<MenuAction[]>(playlist && status.kind === 'ready' && playable.length
+		? [smartShuffleAction(player, playable), playlistRadioAction(player, playable, playlist.name)] : []);
 	const menu = $derived<MenuAction[]>(playlist && own
 		? [...radio, ...playlistActions(playlist)]
 		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', atOnce: true, run: () => void copyLink() }] : [])]);
@@ -251,7 +279,7 @@
 			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
-			artUrl={headArt} onedit={own ? () => playlistDialogs.edit(id) : undefined}>
+			artUrl={headArt} onedit={own && loadedOwner ? () => playlistDialogs.edit(id, loadedOwner) : undefined}>
 			{#snippet cover()}
 				{#if playlist.cover_url}
 					<Artwork src={playlist.cover_url} alt="" eager class="image" />
@@ -267,18 +295,18 @@
 				<span>{visibility}</span><span>{summary}</span>{#if out}<span>Excluded from your taste profile</span>{/if}
 			{/snippet}
 		</CollectionHeader>
-		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
+		{#snippet enhance()}<button type="button" class="pill" disabled={!loadedOwner || !trackIds.length} onclick={() => loadedOwner && enhanceAction(loadedOwner, id).run?.()}>Enhance</button>{/snippet}
 		<ActionRow {playing} canPlay={status.kind === 'ready' && playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
-			onplay={() => act((session) => (inPlaylist ? resumeTrack(player, session) : playAll(player, playable, undefined, session)))}
+			onplay={() => void playCollection(player, playable, inPlaylist)}
 			onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => act((session) => playAll(player, shuffled(playable), undefined, session))}
+			onshuffle={() => void playAll(player, shuffled(playable))}
 			bind:query bind:sort bind:view sorts={rows.length ? sortChoices(rows) : undefined} />
 		{#if status.kind === 'loading'}
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
-			<TrackTable onradio={(row) => act((session) => songRadio(player, session)(row))} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => act((session) => playFrom(row, session))}
-				onplaynext={(row) => act((session) => enqueueNext(player, [tracksByKey.get(row.key)!], session))}
-				onqueue={(row) => act((session) => enqueueTracks(player, [tracksByKey.get(row.key)!], undefined, session))}
+			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => void playFrom(row)}
+				onplaynext={(row) => void enqueueNext(player, [tracksByKey.get(row.key)!])}
+				onqueue={(row) => void enqueueTracks(player, [tracksByKey.get(row.key)!])}
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
 				onmove={reorderable ? move : undefined}
 				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.mbid ?? row.id) }] : undefined} />
@@ -289,7 +317,7 @@
 		{/if}
 		{#if own && status.kind === 'ready'}
 			<RecommendedSongs tracks={recommended.filter(preferences.allows)} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
-				onplay={(track) => act((session) => playSong(player, track, session))} />
+				onplay={(track) => void playSong(player, track)} />
 		{/if}
 	{:else}
 		<div role="status"><span class="nt-visually-hidden">Loading playlist</span>{#each { length: 3 } as _}<i class="skeleton row"></i>{/each}</div>

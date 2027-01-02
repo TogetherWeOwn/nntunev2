@@ -1,7 +1,7 @@
 import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiError } from '../api/client.js';
 import {
-	PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
+	pendingPlaylistClient, type PlaylistClient, type LocalPlaylist, type PlaylistDetail, type PlaylistFolder, type PlaylistPatch, type PlaylistSummary
 } from '../api/playlist-client.js';
 import {
 	AUTH_GENERATION_KEY, AUTH_LOCK, clearPendingSignOut, generation, heldAccountSession, LIVE_SIGN_OUT_LOCK_PREFIX,
@@ -465,7 +465,7 @@ function createMemberPlaylists() {
 		if (asked && at === epoch && asked !== (owner?.generation ?? generation())) forget();
 		if (!owner || at !== epoch) throw new NotSent('No account session');
 		recall();
-		return new PlaylistClient({
+		return pendingPlaylistClient({
 			baseUrl: PUBLIC_API_BASE_URL,
 			session: { owner },
 			...(entry && { fetchFn: makeWireFetch(at, owner.signal, entry) })
@@ -740,7 +740,7 @@ function createMemberPlaylists() {
 			if (at !== epoch) throw new DOMException('Account session ended', 'AbortError');
 			if (owner) {
 				recall();
-				return new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+				return pendingPlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 			}
 			const after = generation();
 			const busy = !(await authLockFree());
@@ -1300,10 +1300,11 @@ function createMemberPlaylists() {
 			}
 		},
 
-		async enhanceTracks(id: string, suggest: () => Promise<readonly string[]>) {
+		async enhanceTracks(id: string, suggest: () => Promise<readonly string[]>, owner?: AccountSession) {
 			account.prepare();
-			const at = epoch, message = 'We couldn’t enhance this playlist. Try again.';
-			if (gone(id, message)) return;
+			const at = epoch, isCurrent = () => current(at) && (!owner || owner.isCurrent());
+			const message = 'We couldn’t enhance this playlist. Try again.';
+			if (!isCurrent() || gone(id, message)) return;
 			const pending = enhancements.get(id);
 			const batch = pending ?? { key: crypto.randomUUID(), busy: false };
 			if (batch.busy) return;
@@ -1311,7 +1312,7 @@ function createMemberPlaylists() {
 			enhancements.set(id, batch);
 			try {
 				batch.songs ??= await suggest();
-				if (!current(at)) return;
+				if (!isCurrent()) return;
 				if (!batch.songs.length) {
 					enhancements.delete(id);
 					pushToast('We have no new songs to suggest for this playlist yet.');
@@ -1319,23 +1320,29 @@ function createMemberPlaylists() {
 				}
 				const songs = batch.songs;
 				saveEnhancements();
-				const result = await writeBatch((api) => api.enhancePlaylistTracks(id, songs, batch.key), id, at);
-				if (!result || !current(at)) return;
+				const result = await writeBatch((api) => {
+					if (!isCurrent()) throw new NotSent('No account session');
+					return api.enhancePlaylistTracks(id, songs, batch.key);
+				}, id, at);
+				if (!result || !isCurrent()) return;
 				enhancements.delete(id);
 				saveEnhancements();
 				return {
 					added: result.added_mbids,
 					undo: async () => {
-						if (!current(at)) return;
+						if (!isCurrent()) return;
 						try {
-							await writeBatch((api) => api.undoPlaylistEnhance(id, batch.key), id, at);
+							await writeBatch((api) => {
+								if (!isCurrent()) throw new NotSent('No account session');
+								return api.undoPlaylistEnhance(id, batch.key);
+							}, id, at);
 						} catch (cause) {
-							if (current(at)) fail(cause, 'We couldn’t undo Enhance. Try again.');
+							if (isCurrent()) fail(cause, 'We couldn’t undo Enhance. Try again.');
 						}
 					}
 				};
 			} catch (cause) {
-				if (!current(at)) return;
+				if (!isCurrent()) return;
 				// A refused retry can still have an earlier attempt in flight.
 				if (!batch.songs || missing(cause) || (!pending && refused(cause))) {
 					enhancements.delete(id);
@@ -1490,7 +1497,7 @@ async function drainInterruptedWrites(
 				if (hold.holding) requeue.push(item);
 				return;
 			}
-			const freshApi = new PlaylistClient({
+			const freshApi = pendingPlaylistClient({
 				baseUrl: PUBLIC_API_BASE_URL,
 				session: { owner: freshOwner },
 				fetchFn: makeWireFetch(resumedAt, freshOwner.signal, item, binding ?? undefined)

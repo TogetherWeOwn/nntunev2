@@ -2,7 +2,7 @@
 	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { observeAccountSession, signInSettled, subscribeAuthFenceInvalidation } from '#lib/auth-fence.js';
+	import { useListenerLoad } from '#lib/listener/index.svelte.js';
 	import {
 		listSelectablePlans,
 		planFromDTO,
@@ -20,16 +20,22 @@
 	} from '#lib/billing/billingClient.js';
 
 	let plans = $state<Plan[]>(listSelectablePlans());
-	let planLocked = $state(false);
-	const account = observeAccountSession(() => { planLocked = false; });
 	let mounted = $state(false);
 	let checkoutError: string | null = $state(null);
 	let pendingPlan: string | null = $state(null);
 	let alive = true;
 	onDestroy(() => {
 		alive = false;
-		account.dispose();
 	});
+
+	const plansClosed = $derived(mounted && plans.length > 0 && !plans.some((plan) => plan.selectable));
+	const subscription = useListenerLoad(
+		() => plansClosed,
+		(owner) => fetchSubscription(fetch, owner.session, 'silent'),
+		{ skip: (closed) => closed ? false : 'idle' }
+	);
+	const planLocked = $derived(plansClosed && subscription.view.kind === 'ready' &&
+		subscription.view.data.state === 'active' && subscription.view.data.canChangePlan === false);
 
 	onMount(async () => {
 		try {
@@ -42,28 +48,6 @@
 		} catch {} finally {
 			if (alive) mounted = true;
 		}
-	});
-
-	$effect(() => {
-		if (!mounted || !plans.length || plans.some((plan) => plan.selectable)) return;
-		const lifetime = new AbortController();
-		let attempt = 0;
-		async function refresh() {
-			const current = ++attempt;
-			planLocked = false;
-			try {
-				await signInSettled(lifetime.signal);
-				const owner = await account.capture();
-				if (!owner || current !== attempt || lifetime.signal.aborted) return;
-				const subscription = await fetchSubscription(fetch, owner, 'silent');
-				if (!lifetime.signal.aborted && current === attempt && owner.isCurrent()) {
-					planLocked = subscription.state === 'active' && subscription.canChangePlan === false;
-				}
-			} catch {}
-		}
-		subscribeAuthFenceInvalidation(() => queueMicrotask(() => void refresh()), lifetime.signal);
-		void refresh();
-		return () => lifetime.abort();
 	});
 
 	async function choose(planId: string) {

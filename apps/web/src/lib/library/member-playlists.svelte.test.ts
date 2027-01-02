@@ -754,7 +754,7 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 		{ mbid: MBID(4), track_id: MBID(4), title: 'S4', artist: 'A', available: true }
 	];
 	const { enhancePlaylist } = await import('../catalogue/radio.js');
-	const enhancing = enhancePlaylist('a', { isCurrent: () => true } as never);
+	const enhancing = enhancePlaylist((await (await import('../listener/index.svelte.js')).listener.acquire())!, 'a');
 	await vi.waitFor(() => expect(calls().some((call) => call.includes('/v1/radio'))).toBe(true));
 	expect(await store.add('a', [MBID(3)])).toBe(true);
 	songs = [MBID(3), MBID(2), MBID(1)];
@@ -3693,7 +3693,7 @@ it('makes no playlist from a press that a busy page takes before it hears of ano
 it('closes an open playlist dialog when another account signs in', async () => {
 	await loaded();
 	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
-	(await import('./playlist-menu.js')).createFolder();
+	await (await import('./playlist-menu.js')).createFolder();
 	expect(playlistDialogs.request?.kind).toBe('folder');
 	switchAccount();
 	expect(playlistDialogs.request).toBeNull();
@@ -3728,7 +3728,7 @@ it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says no
 	});
 	await store.read('a');
 	await import('../catalogue/radio.js');
-	(await import('../catalogue/radio-actions.js')).enhanceAction('a').run!();
+	(await import('../catalogue/radio-actions.js')).enhanceAction((await (await import('../listener/index.svelte.js')).listener.acquire())!, 'a').run!();
 	const said = async () => (await toasts()).filter(({ message }) => message !== 'Added to Mix');
 	if (moment === 'is done') await vi.waitFor(async () => expect(await said()).toMatchObject([{ message: 'Enhanced with 1 song.' }]));
 	const undo = (await said())[0]?.action;
@@ -4513,6 +4513,53 @@ it('still doubts an unanswered change where nothing can be stored', async () => 
 	await store.update('a', { is_public: true });
 	await store.read('a');
 	expect(says(store)).toBe(UNSURE);
+});
+
+it('preserves folder dialog initial name with empty fallback and enforces owner checks', async () => {
+	await loaded([], [{ id: 'f1', name: 'Road trips' }]);
+	const { playlistDialogs } = await import('./playlist-dialogs.svelte.js');
+	const { listener } = await import('../listener/index.svelte.js');
+	const owner = await listener.acquire();
+	expect(owner).toBeTruthy();
+
+	const submit = vi.fn();
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', title: 'Create folder', label: 'Name', initial: 'New folder', owner });
+
+	playlistDialogs.folder({ title: 'Rename folder', label: 'Name', initial: 'Road trips', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', title: 'Rename folder', initial: 'Road trips', owner });
+
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', owner, submit });
+	expect(playlistDialogs.request).toMatchObject({ kind: 'folder', initial: '', owner });
+
+	listener.reset();
+	expect(playlistDialogs.request).toBeNull();
+
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner, submit });
+	expect(playlistDialogs.request).toBeNull();
+	expect(submit).not.toHaveBeenCalled();
+});
+
+it('createPlaylistAndOpen refuses a stale explicit owner and creates for a fresh top-level press', async () => {
+
+	await loaded([row('a', 'A Secret Mix')]);
+	const { createPlaylistAndOpen } = await import('./playlist-menu.js');
+	const { listener } = await import('../listener/index.svelte.js');
+	const staleOwner = await listener.acquire();
+	expect(staleOwner).toBeTruthy();
+
+	switchAccount();
+	await createPlaylistAndOpen(undefined, staleOwner);
+	expect(calls()).toEqual(['GET /v1/me/playlists']);
+	expect(went).toEqual([]);
+
+	fetchMock
+		.mockResolvedValueOnce(Response.json({ folders: [], playlists: [] }))
+		.mockResolvedValueOnce(Response.json(row('b1', 'My playlist #1'), { status: 201 }));
+	await createPlaylistAndOpen(undefined, null);
+	expect(calls()).toEqual(['GET /v1/me/playlists', 'GET /v1/me/playlists', 'POST /v1/me/playlists']);
+	expect(bodyOf(2)).toEqual({ name: 'My playlist #1' });
+	expect(went).toEqual(['/playlist/b1']);
 });
 
 it('waits for sign-in before capturing a playlist session', async () => {

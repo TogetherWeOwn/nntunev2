@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { listener } from '../listener/index.svelte.js';
 	import CrossfadeSlider from '../settings/CrossfadeSlider.svelte';
 	import EqualizerControls from '../settings/EqualizerControls.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
@@ -14,6 +15,10 @@
 	function close(): void {
 		panel?.hidePopover();
 	}
+
+	$effect(() => listener.onSwitch((reason) => {
+		if (reason !== 'expired' && opened) close();
+	}));
 </script>
 
 {#if !opened}<span class="nt-visually-hidden" aria-live="polite">{$sleepTimer.announcement}</span>{/if}

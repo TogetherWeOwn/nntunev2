@@ -1,3 +1,4 @@
+import { createTestListener } from '../listener/testing.js';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { get } from 'svelte/store';
@@ -87,6 +88,7 @@ const binding = 'A'.repeat(43);
 function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'fixture', signal: lifetime.signal, isCurrent: () => true, run: async (work) => work() };
+	const { owner } = createTestListener({ session: account });
 	const saved = new Map([[LIBRARY_AUTH_CONTEXT_KEY, 'fixture']]);
 	const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value),
 		removeItem: (key: string) => void saved.delete(key) };
@@ -152,7 +154,7 @@ function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 	function playList(rows: CatalogueTrack[]) {
 		const current = currentTrack(player.queue.snapshot)?.id;
 		if (rows.some((track) => track.available && playId(track) === current)) return player.media.playCurrent();
-		return playAll(player as AppPlayer, rows);
+		return playAll(player as AppPlayer, owner.ownAll(rows));
 	}
 	const steps: Record<string, (step: Step) => unknown> = {
 		'play': () => player.media.playCurrent(),
@@ -184,12 +186,12 @@ function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 		'remove': ({ song }) => player.removeQueuedTrack(at(song)),
 		'clear': () => player.clearQueuedTracks(),
 		'play-release': ({ release, from }) => {
-			const rows = named(library.releases, release).songs.map(row);
+			const rows = owner.ownAll(named(library.releases, release).songs.map(row));
 			return from ? playTracks(player as AppPlayer, rows, rows.find(({ track_id }) => track_id === from), from as PickedId) : playList(rows);
 		},
 		'play-playlist': ({ songs }) => playList(songs!.map(row).filter((track) => track.available)),
-		'play-next': ({ songs }) => enqueueNext(player as AppPlayer, songs!.map(row)),
-		'add-to-queue': ({ songs }) => enqueueTracks(player as AppPlayer, songs!.map(row)),
+		'play-next': ({ songs }) => enqueueNext(player as AppPlayer, owner.ownAll(songs!.map(row))),
+		'add-to-queue': ({ songs }) => enqueueTracks(player as AppPlayer, owner.ownAll(songs!.map(row))),
 		'hide': ({ songs }) => {
 			const recordings = songs!.map((id) => row(id).mbid);
 			vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordings.includes(recordingMbid!));

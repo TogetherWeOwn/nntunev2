@@ -5,8 +5,9 @@ import { claimPlay } from '../latest.js';
 import type { AppPlayer } from '../player/appPlayerContext.js';
 import { addTrack, appendTracks, createQueue, currentTrack, selectTrack } from '../player/queue.js';
 import { parseTimestampParam } from '../player/shareTimestamp.js';
-import type { CatalogueTrack } from './client.js';
-import { bindBrowserSession, playSong, queuedTrack, refuse } from './play.js';
+import { ownerOfItem } from '../listener/ownership.js';
+import type { OwnedTrack } from './play.js';
+import { bindBrowserSession, playSong, queuedTrack, refuse, resumeTrack } from './play.js';
 import { libraryItemTrack } from './track-rows.js';
 
 const REOPEN_KEY = 'nntune.shared-time.selected.v1';
@@ -47,7 +48,10 @@ function restoreQueue({ device, queue }: AppPlayer, session: AccountSession) {
  * Selects the song of a link shared at a time, paused there, once the session is known. Once for each history entry, and on a reload while
  * `mayReopen`. The result tries again for a press that plays or changes the queue. False: it was refused, or something newer plays.
  */
-export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, session: AccountSession, signal: AbortSignal) {
+export function openAtSharedTime(player: AppPlayer, track: OwnedTrack, signal: AbortSignal) {
+	const owner = ownerOfItem(track);
+	if (!owner?.ensureCurrent()) return;
+	const session = owner.session;
 	const { pathname, search } = window.location;
 	const seconds = parseTimestampParam(new URLSearchParams(search).get('t'));
 	const { queue, media } = player;
@@ -102,7 +106,7 @@ export function openAtSharedTime(player: AppPlayer, track: CatalogueTrack, sessi
 			if (player.needsBrowserSession) return refuse(session, !press);
 			const opened = select();
 			// The first check that ends opens the link, also for a press that still waits for its own.
-			if (waiting?.()) await (opened ? media.playCurrent() : playSong(player, track, session));
+			if (waiting?.()) await (opened ? resumeTrack(player, session) : playSong(player, track));
 			return turn();
 		} finally {
 			if (waiting === turn) waiting = undefined;

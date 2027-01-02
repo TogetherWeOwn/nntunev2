@@ -22,6 +22,8 @@ import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import { isNativeAudio, type PlaybackElement } from './playbackElement.js';
 
 export type MediaAttachment = { readonly audio: PlaybackElement; playing: boolean; soughtToEnd: boolean | { end: number; seekDuration: number; played: TimeRanges; settled?: number; progressed?: boolean; tailProgress?: boolean } };
+export type GrantGatedTransportElement = Omit<PlaybackElement, 'pause'>;
+type AuthorizedAttachment = Omit<MediaAttachment, 'audio'> & { readonly channel?: AudioChannel; readonly settledSeconds?: number };
 export type PlaybackStatus = 'unavailable' | 'paused' | 'starting' | 'playing' | 'blocked' | 'error' | 'retrying';
 
 type PlayOutcome = 'playing' | 'blocked' | 'error' | undefined;
@@ -94,7 +96,7 @@ function matchesNativeSource(audio: PlaybackElement, source: string): boolean {
  * Starts the element and waits until it plays. WebKit can play on below HAVE_FUTURE_DATA, and a play() called then never
  * settles, so a song that moves on by itself counts as started too.
  */
-async function startElement(audio: PlaybackElement, play: PlaybackElement['play']): Promise<void> {
+async function startElement(audio: GrantGatedTransportElement, play: PlaybackElement['play']): Promise<void> {
 	const watch = new AbortController(), { signal } = watch;
 	const moved = new Promise<void>((resolve) => {
 		let last: number | undefined;
@@ -161,8 +163,8 @@ export function createMediaController(
 		active.abort();
 	}
 
-	function pause(audio: PlaybackElement | undefined): void {
-		if (audio && !audio.paused && !transition.keeps(audio)) audio.pause();
+	function pause(audio: Pick<PlaybackElement, 'pause' | 'paused'> | undefined): void {
+		if (audio && !audio.paused && !transition.keeps(audio as PlaybackElement)) audio.pause();
 	}
 
 	/** The browser shows its system controls only while an element holds a song, so a retired one keeps its song for now. */
@@ -199,7 +201,7 @@ export function createMediaController(
 	}
 
 	function readPlayback(
-		audio: PlaybackElement, matches: () => boolean, active: PlaybackStatus, stopped: PlaybackStatus = 'paused'
+		audio: GrantGatedTransportElement, matches: () => boolean, active: PlaybackStatus, stopped: PlaybackStatus = 'paused'
 	): PlaybackStatus | undefined {
 		const state = audio.error ? 'error' : audio.paused || audio.ended ? stopped : active;
 		if (!matches()) return;
@@ -207,12 +209,12 @@ export function createMediaController(
 		return state;
 	}
 
-	function transportTarget() {
+	function transportTarget(): { audio: GrantGatedTransportElement; attachment: AuthorizedAttachment; matches: (ownsIntent?: () => boolean) => boolean } | undefined {
 		const attachment = current;
 		const source = selectedSource();
 		if (!attachment || !source) return;
-		const { audio } = attachment;
-		const matches = (ownsIntent = () => true) => matchesSource(audio, source, () =>
+		const audio: GrantGatedTransportElement = attachment.audio;
+		const matches = (ownsIntent = () => true) => matchesSource(attachment.audio, source, () =>
 			current === attachment && !destroyed && !queue.purging && selectedSource() === source && ownsIntent());
 		return { audio, attachment, matches };
 	}
@@ -231,7 +233,7 @@ export function createMediaController(
 	const transition = createTransition<EndSuccessor>({
 		outgoing() {
 			const target = transportTarget();
-			return target?.matches() && isNativeAudio(target.audio) ? { audio: target.audio, channel: target.attachment.channel } : undefined;
+			return target?.matches() && current && isNativeAudio(current.audio) ? { audio: current.audio, channel: current.channel } : undefined;
 		},
 		plan() {
 			if (!selection?.prepare || destroyed || queue.purging) return;
@@ -400,6 +402,7 @@ export function createMediaController(
 
 	function pauseCurrent(accepted?: () => void): void {
 		if (destroyed || queue.purging) return;
+		const attachment = current;
 		const target = transportTarget();
 		if (target && !target.matches()) return;
 		accepted?.();
@@ -407,23 +410,20 @@ export function createMediaController(
 		pauses += 1;
 		endGeneration += 1;
 		transition.settle();
-		if (!target) return pauseUnowned();
-		const { audio, attachment, matches } = target;
+		if (!attachment) return;
+		if (!target) {
+			if (get(playbackStatus) === 'unavailable') return;
+			pause(attachment.audio);
+			attachment.playing = false;
+			readPlayback(attachment.audio, () => current === attachment, 'playing');
+			return;
+		}
 		const intent = playIntent;
-		const ownsPause = () => matches(() => playIntent === intent);
-		pause(audio);
-		if (!ownsPause()) return;
-		if (audio.paused || audio.ended) attachment.playing = false;
-		readPlayback(audio, ownsPause, get(playbackStatus));
-	}
-
-	/** A tab that missed an account switch still plays a song whose grant is no longer current. */
-	function pauseUnowned(): void {
-		const attachment = current;
-		if (!attachment || get(playbackStatus) === 'unavailable') return;
+		const ownsPause = () => target.matches(() => playIntent === intent);
 		pause(attachment.audio);
-		attachment.playing = false;
-		readPlayback(attachment.audio, () => current === attachment, 'playing');
+		if (!ownsPause()) return;
+		if (attachment.audio.paused || attachment.audio.ended) attachment.playing = false;
+		readPlayback(attachment.audio, ownsPause, get(playbackStatus));
 	}
 
 	/** Starts what the member picks, or lets Connect do that in its turn. That can take a while, so `again` finds the pick in the queue
@@ -868,7 +868,7 @@ export function createMediaController(
 		});
 	}
 
-	function observeAbsoluteSeek(audio: PlaybackElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): number | undefined {
+	function observeAbsoluteSeek(audio: GrantGatedTransportElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): number | undefined {
 		const attachment = attachmentVersion;
 		const observed = readAbsoluteSeek(audio);
 		if (!observed.enabled) onUnavailable?.();
@@ -903,8 +903,8 @@ export function createMediaController(
 		pendingShare.supersede(track.id, streamFor(track));
 		const isCurrent = (guard = system?.active) => matches(() => positionIntent === intent && sameSelection() && guard?.() !== false);
 		runPosition(() => {
-			if (!isCurrent()) return;
-			const feedback = writeAbsoluteSeek(audio, seconds, isCurrent, system?.unavailable, onSeekLanded(target.attachment, system));
+			if (!isCurrent() || !current) return;
+			const feedback = writeAbsoluteSeek(current.audio, seconds, isCurrent, system?.unavailable, onSeekLanded(current, system));
 			const canReport = () => isCurrent(system?.canReport);
 			if (canReport()) observeAbsoluteSeek(audio, canReport, feedback, replay, false, system?.unavailable);
 		});

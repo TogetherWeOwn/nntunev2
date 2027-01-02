@@ -1,7 +1,7 @@
 import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
 import { ApiClient, ApiError, holdOwner } from '../api/client.js';
-import { isMbid, readAlbum, readTrack, readTracks, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
+import { isMbid, readBoundAlbum as readAlbum, readBoundTrack as readTrack, songKey, type CatalogueTrack, type SavedSong } from '../catalogue/client.js';
 import type { DeviceTrackId, PlayId, RecordingId } from '../catalogue/ids.js';
 import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
@@ -1776,7 +1776,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				release: local.album ?? null, art_url: local.artworkUrl ?? null, duration_ms: local.durationMs ?? null,
 				available: true, release_mbid: null, year: null, medium_no: null, track_no: null
 			};
-			const row = (await readTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording);
+			const row = known.has(recording) ? known.get(recording) : await readTrack(client, recording, lifetime.signal).catch(() => null);
 			return row && row.mbid === recording && (!edition || row.track_id === edition) ? row : null;
 		},
 

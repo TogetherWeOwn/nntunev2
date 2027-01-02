@@ -1,5 +1,7 @@
+import { ownerOf, ownerOfItem, type ListenerOwner, type Owned } from '../listener/ownership.js';
+export type OwnedTrack = Owned<CatalogueTrack>;
 import { holdOwner } from '../api/client.js';
-import { captureAuthFence, currentListener, type AccountSession, type Listener } from '../auth-fence.js';
+import { signingIn, type AccountSession } from '../auth-fence.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { claimPlay, type Claim } from '../latest.js';
@@ -14,41 +16,23 @@ export const playId = (track: CatalogueTrack): PlayId => track.track_id ?? (trac
 
 type Player = ReturnType<typeof getAppPlayer>;
 
-/** The listener at this moment. Read it at the press, before anything waits. */
-export const pressedBy = currentListener;
-
 /** A listener who has gone is told nothing. */
 export function refuse(asker?: AccountSession, quiet = false): false {
 	if (asker?.isCurrent() && !quiet) pushToast('We couldn’t do that. Try again.');
 	return false;
 }
 
-/** False once the listener who pressed has gone. A press made while someone signed in is nobody's, so whoever is there now is told to press again. */
-export async function stays(presser: Pick<Listener, 'isCurrent' | 'interrupted'>, quiet = false): Promise<boolean> {
-	const interrupted = await presser.interrupted;
-	if (presser.isCurrent()) return true;
-	if (interrupted && !quiet) {
-		// A page that finds out about a switch takes back what it has said, so it finds out first.
-		await captureAuthFence();
-		pushToast('We couldn’t do that. Try again.');
-	}
-	return false;
+export async function bindBrowserSession(player: Player, owner: AccountSession, quiet = false): Promise<boolean> {
+	if (!owner.isCurrent()) return false;
+	const binding = player.needsBrowserSession && await readSessionBinding(owner.signal, owner).catch(() => null);
+	const held = await holdOwner(owner, () => {
+		if (binding && owner.isCurrent()) player.bindBrowserPlayback(owner, binding);
+	}, 0);
+	return held ? owner.isCurrent() : refuse(owner, quiet);
 }
 
-/** False if the listener who pressed has gone by the time the session is ready or, for an `asker`, if the browser cannot tell. */
-export async function bindBrowserSession(player: Player, asker?: AccountSession, quiet?: boolean): Promise<boolean> {
-	const presser = asker ?? pressedBy(), needed = player.needsBrowserSession;
-	// During a sign-in there is no session yet, and afterwards it is someone else's.
-	if (!asker && !await stays(presser, quiet)) return false;
-	const owner = asker ?? (needed ? await captureAuthFence() : undefined);
-	const binding = needed && owner && await readSessionBinding(owner.signal, owner).catch(() => null);
-	// Looked at last, because the answer can be about someone who signed in since the press.
-	const held = owner && await holdOwner(owner, () => { if (binding && presser.isCurrent()) player.bindBrowserPlayback(owner, binding); }, 0);
-	return asker && !held ? refuse(asker, quiet) : presser.isCurrent();
-}
-
-/** `asker` is the session that loaded the songs, when the page knows it. */
-const mayQueue = (player: Player, ids: readonly PlayId[], asker?: AccountSession, quiet?: boolean) => !player.needsAdmission || player.admitSongs(asker, ids) || refuse(asker, quiet);
+export const mayQueue = (player: Player, ids: readonly PlayId[], owner: AccountSession, quiet = false) =>
+	!player.needsAdmission || player.admitSongs(owner, ids) || refuse(owner, quiet);
 
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
@@ -57,13 +41,10 @@ const HIDDEN_WAIT_MS = 2_000;
 /** And so does a newer control, sent to another device, that has no answer yet. */
 const CONTROL_WAIT_MS = 2_000;
 
-/** `stays`, which says nothing any more once something newer was chosen. Ask `current` again after it. */
-export const goesOn = async (current: () => boolean, presser: Listener): Promise<boolean> => current() && await stays(presser);
-
 /** For an automatic start that waited: whether to go on. A control pressed since on another device decides it, so this waits for that control's answer. */
-async function mayStart(claim: Claim, presser: Listener): Promise<boolean> {
+async function mayStart(claim: Claim, presser: AccountSession): Promise<boolean> {
 	const answered = await claim.settled(CONTROL_WAIT_MS);
-	if (!await goesOn(claim, presser) || !claim()) return false;
+	if (!presser.isCurrent() || !claim()) return false;
 	if (!answered) pushToast('Your other device didn’t answer, so nothing started here. Try again.');
 	return answered;
 }
@@ -72,12 +53,17 @@ async function mayStart(claim: Claim, presser: Listener): Promise<boolean> {
  * For Play, Shuffle and radio: `start` the first of `songs` that is not hidden, or the first when all of them are. A list that did not load starts nothing.
  * `claim` is the turn of the press, when something else waited on it before this. A button for one song uses `playSong`.
  */
-export async function startFirstOpen<T>(songs: readonly T[], isHidden: (song: T) => boolean, start: (song: T, claim: Claim) => Promise<void>, asker?: AccountSession, claim?: Claim): Promise<void> {
+export async function startFirstOpen<T>(songs: readonly T[], isHidden: (song: T) => boolean, start: (song: T, claim: Claim) => Promise<void>, asker: AccountSession, claim?: Claim): Promise<void> {
 	const [first] = songs;
 	if (first === undefined) return;
-	const presser = asker ?? pressedBy(), isLatest = claim ?? claimPlay();
-	const known = await hidden.known(HIDDEN_WAIT_MS);
-	if (!await mayStart(isLatest, presser)) return;
+	const isLatest = claim ?? claimPlay();
+	// A press during an account change belongs to nobody, even if the hidden list was ready.
+	const [interrupted, known] = await Promise.all([signingIn(), hidden.known(HIDDEN_WAIT_MS)]);
+	if (interrupted) {
+		if (isLatest()) refuse(asker);
+		return;
+	}
+	if (!await mayStart(isLatest, asker)) return;
 	if (!known) return void pushToast(hidden.signedOut ? 'You’re signed out. Sign in to play.' : 'We couldn’t check your hidden songs, so nothing started. Try again.');
 	await start(songs.find((song) => !isHidden(song)) ?? first, isLatest);
 }
@@ -88,7 +74,7 @@ export async function resumeTrack(player: Player, asker?: AccountSession): Promi
 	if (player.needsBrowserSession) {
 		const { queue, media } = player;
 		const entry = queue.entry(), choices = queue.choices, intent = media.playIntent;
-		if (!await bindBrowserSession(player, asker)) return;
+		if (!asker || !await bindBrowserSession(player, asker)) return;
 		// Adding songs can change the queue revision while leaving this entry selected.
 		if (!isLatest() || !entry || entry !== queue.entry() || choices !== queue.choices || intent !== media.playIntent) return;
 		if (player.needsBrowserSession) {
@@ -99,30 +85,38 @@ export async function resumeTrack(player: Player, asker?: AccountSession): Promi
 	return player.media.playCurrent();
 }
 
-/** For Play and Shuffle: queue `tracks` and start on the first one the member has not hidden. */
-export const playAll = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession, claim?: Claim): Promise<void> =>
-	startFirstOpen(tracks.filter((track) => track.available), isHiddenTrack, (chosen, turn) => startOn(player, tracks, chosen, suggestions, asker, turn), asker, claim);
+export async function playCollection(player: Player, tracks: readonly OwnedTrack[], inCollection: boolean): Promise<void> {
+	const owner = ownerOf(tracks);
+	if (!owner?.ensureCurrent()) return;
+	return inCollection ? resumeTrack(player, owner.session) : playAll(player, tracks);
+}
 
-/** Queue `tracks` and start `chosen`, the song a member picked, even a hidden one. A song that `tracks` can't play starts nothing. Play and Shuffle use `playAll`. */
-export const playTracks = (player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, _picked: PickedId, asker?: AccountSession): Promise<void> =>
-	startOn(player, tracks, chosen, undefined, asker);
+export async function playAll(player: Player, tracks: readonly OwnedTrack[], suggestions?: ReadonlyMap<string, Suggestion>, claim?: Claim): Promise<void> {
+	const owner = ownerOf(tracks);
+	if (!owner?.ensureCurrent()) return;
+	await startFirstOpen(tracks.filter((track) => track.available), isHiddenTrack,
+		(chosen, turn) => startOn(player, tracks, chosen, suggestions, turn), owner.session, claim);
+}
 
-/** For a button that names one song: starts it at once, even a hidden one. */
-export const playSong = (player: ReturnType<typeof getAppPlayer>, track: CatalogueTrack, asker?: AccountSession): Promise<void> =>
-	startOn(player, [track], track, undefined, asker);
+export const playTracks = (player: Player, tracks: readonly OwnedTrack[], chosen: OwnedTrack | undefined, _picked: PickedId): Promise<void> =>
+	startOn(player, tracks, chosen);
 
-/** `claim` is an automatic start's own turn. A pick takes a new one and waits for no other device. */
-async function startOn(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], chosen: CatalogueTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, asker?: AccountSession, claim?: Claim): Promise<void> {
+export const playSong = (player: Player, track: OwnedTrack): Promise<void> =>
+	startOn(player, [track], track);
+
+async function startOn(player: Player, tracks: readonly OwnedTrack[], chosen: OwnedTrack | undefined, suggestions?: ReadonlyMap<string, Suggestion>, claim?: Claim): Promise<void> {
+	const owner = ownerOf(tracks);
+	if (!owner?.ensureCurrent() || ownerOfItem(chosen) !== owner) return;
 	const playable = tracks.filter((track) => track.available);
 	if (!chosen?.available) return;
 	// The row itself says which copy of a repeated song was picked.
 	const same = playable.indexOf(chosen), start = same >= 0 ? same : playable.findIndex((track) => playId(track) === playId(chosen));
 	if (start < 0) return;
-	const isLatest = claim ?? claimPlay(), presser = asker ?? pressedBy();
-	if (!await bindBrowserSession(player, asker)) return;
+	const isLatest = claim ?? claimPlay(), presser = owner.session;
+	if (!await bindBrowserSession(player, presser)) return;
 	if (claim && !await mayStart(claim, presser)) return;
 	if (!isLatest()) return;
-	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, asker, isLatest);
+	await playQueue(player, playable.map((track) => suggested(track, suggestions?.get(track.mbid))), start, owner, isLatest);
 }
 
 /** Pair each source-list occurrence with the corresponding queue row at the press. */
@@ -137,8 +131,8 @@ function matchCopies(rows: readonly Track[], inList: readonly Track[]) {
 }
 
 /** Plays `playable` from position `start`; a song listed twice keeps both places. `claim` is the turn of the press, when it has taken one. */
-export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number, asker?: AccountSession, claim?: Claim): Promise<void> {
-	if (!mayQueue(player, playable.map((track) => track.id), asker)) return;
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], start: number, owner: ListenerOwner, claim?: Claim): Promise<void> {
+	if (!owner.ensureCurrent() || !mayQueue(player, playable.map((track) => track.id), owner.session)) return;
 	if (!claim) claimPlay();
 	const startId = playable[start]?.id;
 	if (!startId) return;
@@ -168,8 +162,11 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 const commitEnriched = (player: Player, next: QueueState) =>
 	typeof player.enrichQueue === 'function' ? player.enrichQueue(next) : player.replaceQueue(next);
 
-export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion, asker?: AccountSession): Promise<void> {
-	if (!await bindBrowserSession(player, asker, !!suggestion) || !mayQueue(player, tracks.map(playId), asker, !!suggestion)) return;
+export async function enqueueTracks(player: Player, tracks: readonly OwnedTrack[], suggestion?: Suggestion): Promise<void> {
+	const owner = ownerOf(tracks);
+	if (!owner?.ensureCurrent()) return;
+	const asker = owner.session;
+	if (!await bindBrowserSession(player, asker, !!suggestion) || !owner.isCurrent() || !mayQueue(player, tracks.map(playId), asker, !!suggestion)) return;
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);
 	const before = player.queue.snapshot;
@@ -183,8 +180,11 @@ export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tra
 	player.announceQueue(added === 1 ? `Added ${firstAdded.title} to the queue.` : `Added ${added} songs to the queue.`, true);
 }
 
-export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], asker?: AccountSession): Promise<void> {
-	if (!await bindBrowserSession(player, asker) || !mayQueue(player, tracks.map(playId), asker)) return;
+export async function enqueueNext(player: Player, tracks: readonly OwnedTrack[]): Promise<void> {
+	const owner = ownerOf(tracks);
+	if (!owner?.ensureCurrent()) return;
+	const asker = owner.session;
+	if (!await bindBrowserSession(player, asker) || !owner.isCurrent() || !mayQueue(player, tracks.map(playId), asker)) return;
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));

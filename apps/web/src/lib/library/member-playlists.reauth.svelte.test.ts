@@ -148,7 +148,7 @@ async function open(session = storage()) {
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: local, sessionStorage: (tab = session) }));
 	vi.stubGlobal('sessionStorage', session);
 	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
-	await Promise.all([import('./scope.js'), import('./saved-account.js')]);
+	await import('./scope.js');
 	await store.load();
 	return store;
 }

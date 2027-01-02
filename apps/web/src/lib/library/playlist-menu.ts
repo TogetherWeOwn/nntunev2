@@ -1,3 +1,5 @@
+import { untrack } from 'svelte';
+import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 import { tasteExclusionActions } from './taste-exclusion-menu.js';
 import { goto } from '$app/navigation';
 import type { PlaylistSummary } from '../api/playlist-client.js';
@@ -40,17 +42,52 @@ function view(row: PlaylistSummary) {
 	return { action: { label: 'View', run: () => { if (session?.isCurrent()) open(row); } } };
 }
 
-export const createPlaylistAndOpen = (folder?: string) => memberPlaylists.create({ folder }, openWhenMade());
-
-export async function playlistFromLiked(ids: readonly string[]) {
-	const session = heldAccountSession(), whenMade = openWhenMade();
-	if (session?.isCurrent()) await memberPlaylists.load();
-	if (!session?.isCurrent()) return;
-	await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids }, whenMade);
+function origin() {
+	const owner = untrack(() => listener.current);
+	const held = heldAccountSession();
+	return owner ?? (held && listener.fromSession(held));
 }
 
-export const createFolder = () =>
-	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', submit: (name) => void memberPlaylists.createFolder(name) });
+async function createOwner(owner?: ListenerOwner | null) {
+	if (owner !== null) {
+		const loaded = owner ?? origin();
+		return loaded?.ensureCurrent() ? loaded : undefined;
+	}
+	const previous = untrack(() => listener.current);
+	if (previous && !previous.isCurrent()) previous.ensureCurrent();
+	return listener.forPress();
+}
+
+const creating = new WeakSet<ListenerOwner>();
+
+export async function createPlaylistAndOpen(folder?: string, owner?: ListenerOwner | null) {
+	const done = openWhenMade();
+	const scope = await createOwner(folder && !owner ? undefined : owner);
+	if (!scope?.isCurrent()) return;
+	if (creating.has(scope)) return;
+	creating.add(scope);
+	try {
+		if (owner === null && !folder) {
+			await memberPlaylists.load();
+			if (!scope.isCurrent()) return;
+		}
+		await memberPlaylists.create({ folder }, done);
+	} finally { creating.delete(scope); }
+}
+
+export async function playlistFromLiked(ids: readonly string[], owner?: ListenerOwner | null) {
+	const scope = owner ?? origin(), done = openWhenMade();
+	if (!scope?.ensureCurrent()) return;
+	await memberPlaylists.load();
+	if (!scope.isCurrent()) return;
+	await memberPlaylists.create({ name: memberPlaylists.freeName('Liked Songs'), tracks: ids }, done);
+}
+
+export async function createFolder(owner?: ListenerOwner | null) {
+	const scope = owner === null ? await createOwner(null) : owner ?? origin();
+	if (!scope?.ensureCurrent()) return;
+	playlistDialogs.folder({ title: 'Create folder', label: 'Name', initial: 'New folder', owner: scope, submit: (name) => void memberPlaylists.createFolder(name) });
+}
 
 export function addToPlaylistAction(ids: readonly string[]): MenuAction {
 	void memberPlaylists.load();
@@ -75,7 +112,7 @@ function folderAction(playlist: PlaylistSummary): MenuAction {
 	const move = (folder_id: string | null) => () => void memberPlaylists.update(playlist.id, { folder_id });
 	const fresh: MenuAction = { label: 'New folder', run: () => playlistDialogs.folder({
 		title: 'Create folder', label: 'Name', initial: 'New folder',
-		submit: (name) => void memberPlaylists.createFolder(name).then((folder) => folder && memberPlaylists.update(playlist.id, { folder_id: folder.id }))
+		submit: (name, owner) => void memberPlaylists.createFolder(name).then((folder) => folder && owner.isCurrent() && memberPlaylists.update(playlist.id, { folder_id: folder.id }))
 	}) };
 	const others = memberPlaylists.folders.filter(({ id }) => id !== playlist.folder_id).map(({ id, name }) => ({ label: name, run: move(id) }));
 	const label = playlist.folder_id ? 'Move to folder' : 'Add to folder';

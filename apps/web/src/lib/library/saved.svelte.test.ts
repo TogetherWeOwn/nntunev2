@@ -257,6 +257,17 @@ describe('saved items', () => {
 		expect(saved.items).toEqual([]);
 	});
 
+	it('clears saved albums and purges tab storage on cross-tab sign-out even when sessionStorage held an older context', async () => {
+		saved.upsert(album('1'));
+		expect(saved.items).toHaveLength(1);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`)).toContain('"1"');
+		await invalidateLibraryCache();
+		notifyLocalAuthTransition();
+		expect(saved.items).toEqual([]);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`)).toBeNull();
+		expect(session.getItem(LIBRARY_AUTH_CONTEXT_KEY)).toBeNull();
+	});
+
 	it('reads corrupt, oversized and malformed storage as empty without throwing', () => {
 		const key = `${LIBRARY_SAVED_KEY}.account-a`;
 		for (const raw of ['{nope', '{"a":1}', JSON.stringify(Array.from({ length: MAX_SAVED_ITEMS + 1 }, (_, i) => ({ ...album(`${i}`), savedAt: 1 }))), 'x'.repeat(3 * 1024 * 1024)]) {
@@ -444,6 +455,16 @@ describe('saved items on the account', () => {
 		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(false));
 		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
 	});
+	it('sends a save during the new listener’s first read once, outside the device import', async () => {
+		prove('new-listener');
+		const server = accountServer([], undefined, MINE);
+		saved.reload();
+		saved.toggle(album(uuid(1)));
+		await vi.waitFor(() => expect(server.calls.some(({ method }) => method === 'PUT')).toBe(true));
+		expect(server.calls.map(({ method }) => method)).toEqual(['GET', 'PUT']);
+		expect(server.calls[1]?.path).toBe(`/v1/me/library/album/${uuid(1)}`);
+	});
+
 	it('sends a save only after the account copy has been read', async () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'queued');
 		const server = accountServer([]);

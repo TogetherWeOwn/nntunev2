@@ -13,7 +13,8 @@
 	import { saved } from '#lib/library/saved.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { FILTER_LABELS, groupLibrary, playlistItem, type LibraryItem, type LibraryKind } from '#lib/shell/library-sidebar.js';
-	import { onMount, untrack } from 'svelte';
+	import { listener } from '#lib/listener/index.svelte.js';
+	import { untrack } from 'svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -29,10 +30,12 @@
 	let menu = $state.raw<MenuRequest | null>(null);
 	const openFolders = new SvelteSet<string>();
 
-	onMount(() => {
-		saved.acquire();
-		void likedCount.refresh();
-		void memberPlaylists.load();
+	$effect(() => {
+		void listener.revision;
+		untrack(() => {
+			saved.acquire();
+			void likedCount.refresh();
+		});
 	});
 
 	$effect(() => {
@@ -60,7 +63,22 @@
 	const showLiked = $derived(filter === 'all' || filter === 'playlist');
 	const rootEntries = $derived([...(showLiked ? [likedSongs] : []), ...groups.items.map(entry)]);
 
-	const show = (invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) => (menu = { ...menuAt(invoker, label, actions), ...point });
+	const show = (invoker: HTMLElement, label: string, actions: MenuAction[], point?: { x: number; y: number }) => {
+		const owner = untrack(() => listener.current);
+		if (owner && !owner.ensureCurrent()) return;
+		menu = { ...menuAt(invoker, label, actions), owner, ...point };
+	};
+	const openCreateMenu = (invoker: HTMLElement) => {
+		const current = untrack(() => listener.current);
+		const owner = current && !current.isCurrent() ? (current.ensureCurrent(), null) : current;
+		menu = {
+			...menuAt(invoker, 'Create', [
+				{ label: 'Create a new playlist', run: () => void createPlaylistAndOpen(undefined, owner) },
+				{ label: 'Create a playlist folder', run: () => void createFolder(owner) }
+			]),
+			owner
+		};
+	};
 	const actionsOf = (kind: LibraryKind | null, id: string) => {
 		const playlist = kind === 'playlist' ? memberPlaylists.get(id) : undefined;
 		return playlist && playlistActions(playlist);
@@ -82,10 +100,7 @@
 {#snippet savedLibrary()}
 	<div class="top">
 		<h1 class="nt-workbench-title">Your Library</h1>
-		<button type="button" class="create" aria-haspopup="menu" onclick={(event) => show(event.currentTarget, 'Create', [
-			{ label: 'Create a new playlist', run: () => void createPlaylistAndOpen() },
-			{ label: 'Create a playlist folder', run: createFolder }
-		])}><Icon name="plus" size={18} /> Create</button>
+		<button type="button" class="create" aria-haspopup="menu" onclick={(event) => openCreateMenu(event.currentTarget)}><Icon name="plus" size={18} /> Create</button>
 	</div>
 
 	<div class="controls">

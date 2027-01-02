@@ -1,14 +1,15 @@
 <script module lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
-	const requested = new SvelteSet<string>();
+	import { defineListenerStore } from '../listener/index.svelte.js';
+
+	const requestedStore = defineListenerStore(() => new SvelteSet<string>(), () => new SvelteSet<string>());
 </script>
 
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import Icon from '../design/Icon.svelte';
-	import { ApiClient, ApiError, type TrackRequestKind } from '../api/client.js';
-	import { observeAccountSession } from '../auth-fence.js';
+	import { ApiError, type TrackRequestKind } from '../api/client.js';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { quotaSpent, spentMessage } from '../trackRequests.js';
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
@@ -22,34 +23,51 @@
 	let busy = $state(false);
 	let failure = $state<{ key: string; message: string; reference?: string }>();
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => abort?.abort());
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	let activeOwner: ListenerOwner | undefined;
+	const requested = $derived(requestedStore.current);
+	$effect(() => listener.onSwitch((reason, retired) => {
+		if (reason === 'expired' && (!retired || retired !== activeOwner)) return;
+		abort?.abort();
+		activeOwner = undefined;
+		busy = false;
+		failure = undefined;
+	}));
+	onDestroy(() => { abort?.abort(); });
 
 	async function ask() {
 		if (busy) return;
 		const asked = { key, kind, mbid, release, place };
 		busy = true;
 		failure = undefined;
-		const { signal } = (abort = new AbortController());
+		activeOwner = undefined;
+		const controller = (abort = new AbortController());
+		const { signal } = controller;
 		try {
-			const owner = await account.capture();
+			const owner = await listener.forPress(signal);
+			if (signal.aborted || owner === null) return;
 			if (!owner) return void (failure = { key: asked.key, message: unavailable });
-			const options = { baseUrl: PUBLIC_API_BASE_URL };
-			const binding = await new ApiClient({ ...options, session: { owner } }).readSessionBinding(signal);
-			const client = new ApiClient({ ...options, session: { owner, binding } });
+			activeOwner = owner;
+			const binding = await owner.api.readSessionBinding(signal);
+			const client = owner.boundApi(binding);
 			const summary = await client.readTrackRequests(signal);
+			if (signal.aborted || !owner.isCurrent()) return;
 			if (!summary.eligible) return void (failure = { key: asked.key, message: unavailable });
+			const ownedSet = requestedStore.forOwner(owner);
 			// The summary names no edition or place, so only the request itself can tell this song from its
 			// other editions. The server accepts an exact repeat even when the quota is spent.
 			const open = summary.requests.some((row) => row.status === 'open' && row.kind === asked.kind && row.mbid === asked.mbid.toLowerCase());
-			if (open && !asked.release) return void requested.add(asked.key);
+			if (open && !asked.release) return void ownedSet.add(asked.key);
 			if (!open && quotaSpent(summary.quota)) return void (failure = { key: asked.key, message: spentMessage(summary.quota, nextUtcMonthStart()) });
 			await client.createTrackRequest(asked.kind, asked.mbid, signal, asked.release, asked.place);
-			requested.add(asked.key);
+			if (!signal.aborted && owner.isCurrent()) ownedSet.add(asked.key);
 		} catch (cause) {
 			if (!signal.aborted) failure = { key: asked.key, message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		} finally {
-			busy = false;
+			if (abort === controller) {
+				abort = undefined;
+				activeOwner = undefined;
+				busy = false;
+			}
 		}
 	}
 </script>

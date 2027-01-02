@@ -46,10 +46,9 @@ function mount(
 	const asked: string[][] = [];
 	const editions: string[][] = [];
 	const left = { unmount: () => {}, signOut: () => {} };
-	let disposed = false;
-	const fence = { run: async <T>(work: () => T) => work() };
+	const fence = { session: { run: async <T>(work: () => T) => work() }, api: {}, isCurrent: () => true };
 	const bindings = {
-		...albums, ApiClient: class {}, PUBLIC_API_BASE_URL: '', LIBRARY_AUTH_TRANSITION_KEY: 'k',
+		...albums,
 		readFlac: async ({ name }: Picked) => {
 			await wait('read');
 			return { audio: { sha256: name }, comments: [] };
@@ -70,8 +69,10 @@ function mount(
 			await wait('complete');
 			return { release, tracks: 1, fulfilled: [], open: [] };
 		},
-		observeAccountSession: () => ({ prepare() {}, capture: async () => disposed ? undefined : fence, dispose: () => { disposed = true; } }),
-		subscribeLocalAuthTransition: (signedOut: () => void) => { left.signOut = signedOut; return () => {}; },
+		listener: {
+			acquire: async () => fence,
+			onSwitch: (signedOut: () => void) => { left.signOut = signedOut; return () => {}; }
+		},
 		onMount: (work: () => () => void) => { left.unmount = work(); },
 		document: { activeElement: null },
 		$props: () => props,

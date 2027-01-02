@@ -89,7 +89,7 @@
 					{/each}
 				{:else}
 					{#each releases.slice(0, limit) as album (cardId(album))}
-						<DiscographyRelease {album} act={artist.act} />
+						<DiscographyRelease {album} />
 					{/each}
 					{#if limit < releases.length}
 						{#key limit}

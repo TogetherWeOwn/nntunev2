@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError } from '../api/client.js';
+	import { ownerOfItem, type Owned } from '../listener/ownership.js';
+	import { ApiError } from '../api/client.js';
 	import { artAt } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
@@ -12,20 +12,21 @@
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import { cardId, saveId, saveIds, type artistView } from './artist-view.svelte.js';
-	import { readAlbum, type AlbumDetail, type CatalogueAlbum } from './client.js';
-	import { enqueueNext, enqueueTracks, playAll, playId, playTracks } from './play.js';
+	import { cardId, saveId, saveIds } from './artist-view.svelte.js';
+	import { readAlbum, type OwnedAlbumDetail, type CatalogueAlbum } from './client.js';
+	import { enqueueNext, enqueueTracks, playCollection, playId, playTracks } from './play.js';
+	import { togglePublicSave } from './public-save.js';
 	import { songRadio } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
 	import { albumRows, albumTrackRequest, shareTrack } from './track-rows.js';
 
-	let { album, act }: { album: CatalogueAlbum; act: ReturnType<typeof artistView>['act'] } = $props();
+	let { album }: { album: Owned<CatalogueAlbum> } = $props();
 	const id = $derived(cardId(album));
 	const savedId = $derived(saveId(album));
 	const player = getAppPlayer();
 	const queue = player.queue;
 	const playingId = $derived(currentTrack($queue)?.id);
-	let detail = $state.raw<AlbumDetail>();
+	let detail = $state.raw<OwnedAlbumDetail>();
 	let failure = $state<{ reference?: string }>();
 	let retry = $state(0);
 	const tracks = $derived(detail?.tracks.filter(preferences.allows) ?? []);
@@ -41,12 +42,29 @@
 		const abort = new AbortController();
 		detail = undefined;
 		failure = undefined;
-		readAlbum(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal, !catalogueVisibility.showUnavailable).then(
-			(result) => { if (!abort.signal.aborted) detail = result; },
-			(error) => { if (!abort.signal.aborted) failure = { reference: error instanceof ApiError ? error.requestId : undefined }; }
+		const owner = ownerOfItem(album);
+		if (!owner?.isCurrent()) return;
+		readAlbum(owner, id, abort.signal, !catalogueVisibility.showUnavailable).then(
+			(result) => { if (!abort.signal.aborted && owner.isCurrent()) detail = result; },
+			(error) => { if (!abort.signal.aborted && owner.isCurrent()) failure = { reference: error instanceof ApiError ? error.requestId : undefined }; }
 		);
 		return () => abort.abort();
 	});
+
+	function toggleSave() {
+		const release = id, ids = saveIds(album);
+		void togglePublicSave({
+			owner: ownerOfItem(album),
+			wasSaved: saved.has('album', savedId),
+			target: { kind: 'album', ...ids, title: album.title, subtitle: album.artist ?? '', artPath: cover },
+			revalidate: async (nextOwner) => {
+				const playableOnly = await catalogueVisibility.playableOnly();
+				if (!nextOwner.isCurrent()) return null;
+				const { album: fresh } = await readAlbum(nextOwner, release, nextOwner.signal, playableOnly);
+				return { kind: 'album', ...ids, title: fresh.title, subtitle: fresh.artist ?? '', artPath: fresh.art_url };
+			}
+		});
+	}
 </script>
 
 <article>
@@ -59,12 +77,12 @@
 			<p>{[album.type, album.year, count === undefined ? null : `${count} ${count === 1 ? 'song' : 'songs'}`].filter(Boolean).join(' · ')}</p>
 			{#if detail}
 				<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${album.title}`}
-					onplay={() => act((session) => (active ? player.media.playCurrent() : playAll(player, tracks, undefined, session)))}
+					onplay={() => void playCollection(player, tracks, active)}
 					onpause={() => player.media.pauseCurrent()}
 					saved={saved.has('album', savedId)} saveLabel={`Save ${album.title}`}
-					onsave={() => saved.toggle({ kind: 'album', ...saveIds(album), title: album.title, subtitle: album.artist ?? '', artPath: cover })}
+					onsave={toggleSave}
 					menu={[
-						...(playable.length ? [{ label: 'Add to queue', run: () => act((session) => enqueueTracks(player, playable, undefined, session)) }] : []),
+						...(playable.length ? [{ label: 'Add to queue', run: () => void enqueueTracks(player, playable) }] : []),
 						shareMenuAction({ kind: 'album', id, title: album.title })
 					]} />
 			{/if}
@@ -77,10 +95,10 @@
 	{:else if !detail}
 		<div class="loading" role="status">Loading songs…</div>
 	{:else if rows.length}
-		<TrackTable {rows} showArt={false} label={`${album.title} tracks`} {playingId} {playing} onradio={(row) => act((session) => songRadio(player, session)(row))}
-			onplay={(row) => act((session) => playTracks(player, tracks, tracks[rows.indexOf(row)], row.id, session))}
-			onplaynext={(row) => act((session) => enqueueNext(player, [tracks[rows.indexOf(row)]!], session))}
-			onqueue={(row) => act((session) => enqueueTracks(player, [tracks[rows.indexOf(row)]!], undefined, session))}
+		<TrackTable {rows} showArt={false} label={`${album.title} tracks`} {playingId} {playing} onradio={(row) => songRadio(player)(row)}
+			onplay={(row) => void playTracks(player, tracks, tracks[rows.indexOf(row)], row.id)}
+			onplaynext={(row) => void enqueueNext(player, [tracks[rows.indexOf(row)]!])}
+			onqueue={(row) => void enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])}>
 			{#snippet request(row)}
 				{@const track = tracks[rows.indexOf(row)]}

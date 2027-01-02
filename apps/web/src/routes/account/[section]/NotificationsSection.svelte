@@ -1,18 +1,29 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
 	import { ApiError, needsReload, type MemberSettings } from '#lib/api/client.js';
+	import { listener } from '#lib/listener/index.svelte.js';
 	import { memberSettings } from '#lib/settings/member-settings.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	let settled = $state(false);
 	let failure = $state<{ reference?: string; reload: boolean } | null>(null);
-	onMount(() => void memberSettings.load().then(() => (settled = true)));
+	$effect(() => {
+		const revision = listener.revision;
+		settled = false;
+		// A refused press can itself reveal a switch. Keep its retry message while settings reload.
+		if (untrack(() => failure?.reference)) failure = null;
+		void untrack(() => memberSettings.load()).then(() => { if (listener.revision === revision) settled = true; });
+	});
 
 	async function toggle(key: 'email_news' | 'email_new_music') {
+		const at = listener.revision;
 		failure = null;
 		await memberSettings.update({ [key]: !memberSettings.value[key] } satisfies Partial<MemberSettings>).catch((cause: unknown) => {
-			failure = { reload: needsReload(cause), reference: cause instanceof ApiError ? cause.requestId : undefined };
+			failure = {
+				reload: needsReload(cause),
+				reference: listener.revision === at && cause instanceof ApiError ? cause.requestId : undefined
+			};
 		});
 	}
 </script>

@@ -1,3 +1,4 @@
+import { createTestListener } from '../listener/testing.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryItem } from '../library/cache.js';
 import { createQueue } from '../player/queue.js';
@@ -17,7 +18,7 @@ async function starts(first: LibraryItem, hide?: string, pick = false): Promise<
 	vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid, artistMbid }) => !!hide && [recordingMbid, artistMbid].includes(hide));
 	const playSelected = vi.fn().mockResolvedValue(undefined);
 	const player = { queue: createQueueController(createQueue([])), media: { playSelected } } as never;
-	const tracks = [first, next].map(libraryItemTrack);
+	const tracks = createTestListener().owner.ownAll([first, next].map(libraryItemTrack));
 	const picked = first.id as PickedId;
 	await (pick ? playTracks(player, tracks, tracks[0], picked) : playAll(player, tracks));
 	const [queue, index] = playSelected.mock.calls[0]!;

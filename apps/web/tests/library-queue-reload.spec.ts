@@ -47,7 +47,7 @@ async function pauseVerification(page: Page) {
 
 async function addTracks(page: Page) {
 	await page.goto('/library/tracks');
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	for (const { id } of catalogue) await queueSong(libraryRow(page, id));
 	await expect(queueRows(page)).toHaveCount(3);
 }
@@ -83,7 +83,7 @@ test('Library restores arranged order and selection only after authorization', a
 	} finally {
 		release();
 	}
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await openQueue(page);
 	await expect(queueRows(page)).toHaveText([/Second Song/]);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
@@ -96,7 +96,7 @@ test('Library restores arranged order and selection only after authorization', a
 	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
 	expect(await storedQueue(page)).toEqual([{ orderIds: [], currentId: null }]);
 	await page.reload();
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await expect(nowPlaying(page)).toHaveCount(0);
 });
 
@@ -184,12 +184,18 @@ async function checkShareReload(page: Page, timing: 'normal' | 'pending', direct
 			await expect(listings(page)).toHaveCount(catalogue.length);
 		}
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
-		if (timing === 'pending') await loadingLibrary.promise;
+		if (timing === 'pending') {
+			await loadingLibrary.promise;
+		} else {
+			// The player persists across pages, so wait for the listings to confirm history restoration.
+			await expect(listings(page)).toHaveCount(catalogue.length);
+			await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
+		}
 		await page.reload();
 	} finally {
 		releaseLibrary.resolve();
 	}
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await openQueue(page);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['first', 'third'], currentId: 'third' }]);
@@ -217,7 +223,7 @@ test('Library discards saved IDs on an account replacement with overlapping trac
 	await expect(page.getByRole('alert')).toContainText('Your session changed');
 	expect(await storedQueue(page)).toEqual([]);
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await expect(nowPlaying(page)).toHaveCount(0);
 	await queueSong(libraryRow(page, 'second'));
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['second'], currentId: 'second' }]);
@@ -251,7 +257,7 @@ test('logout clears queues in both tabs while a Library reload is pending', asyn
 		release.resolve();
 	}
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await expect(nowPlaying(page)).toHaveCount(0);
 	expect(await storedQueue(page)).toEqual([]);
 });
@@ -265,7 +271,7 @@ test('a cross-tab auth generation change invalidates a saved queue', async ({ pa
 	await other.evaluate(() => localStorage.setItem('nntune.auth.generation.v1', crypto.randomUUID()));
 	await expect.poll(() => storedQueue(page)).toEqual([]);
 	await page.reload();
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await expect(nowPlaying(page)).toHaveCount(0);
 });
 
@@ -278,7 +284,7 @@ test('Library restores the selected copy of a repeated song', async ({ page }) =
 		sessionStorage.setItem(key, JSON.stringify(saved));
 	}, { prefix: queuePrefix, saved });
 	await page.reload();
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await openQueue(page);
 	await expect(queueRows(page)).toHaveText([/First Song/]);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
@@ -300,7 +306,7 @@ for (const [kind, raw] of [
 			sessionStorage.setItem(key, raw);
 		}, { prefix: queuePrefix, raw });
 		await page.reload();
-		await expect(listings(page)).toHaveCount(3);
+		await expect(listings(page)).toHaveCount(catalogue.length);
 		await expect(nowPlaying(page)).toHaveCount(0);
 		expect(await storedQueue(page)).toEqual([]);
 		await queueSong(libraryRow(page, 'second'));
@@ -324,7 +330,7 @@ test('a refused storage write keeps the live queue usable and preserves the last
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
 	expect(await storedQueue(page)).toEqual(lastSavedQueue);
 	await page.reload();
-	await expect(listings(page)).toHaveCount(3);
+	await expect(listings(page)).toHaveCount(catalogue.length);
 	await openQueue(page);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
 	await expect(queueRows(page)).toHaveText([/First Song/, /Second Song/, /Third Song/]);

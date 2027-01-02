@@ -1,3 +1,4 @@
+import { createTestListener } from '../listener/testing.js';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { compileModule } from 'svelte/compiler';
 import { fromStore } from 'svelte/store';
@@ -18,6 +19,7 @@ import { binding, initial, receipt, setup } from './fixtures/browserPlayback.js'
 import { playQueue } from '../catalogue/play.js';
 
 type Fixture = ReturnType<typeof setup>;
+const { owner: musicOwner } = createTestListener();
 const addThird = ({ player, queue }: Fixture) => {
 	queue.adoptCatalogueTracks(['third']);
 	expect(player.replaceQueue(insertTracks(queue.snapshot, [{ id: 'third', title: 'third', artist: '', streamUrl: '' }]))).toBe(true);
@@ -329,7 +331,7 @@ for (const [name, list, edit, edited] of [
 		fixture.queue.adoptCatalogueTracks([three.id]);
 		fixture.player.replaceQueue({ tracks: [one, two, three, two], currentIndex: 0 });
 		const grant = fixture.delayGrant();
-		const picked = playQueue(fixture.player as never, list, 1);
+		const picked = playQueue(fixture.player as never, list, 1, musicOwner);
 		await grant.started;
 		edit(fixture);
 		grant.reply(undefined);
@@ -343,9 +345,9 @@ for (const [name, list, edit, edited] of [
 
 test('opening an album again that is in the queue keeps a move that comes while it opens', async () => {
 	const fixture = setup(), repeated = { ...three, id: 'repeated' as Track['id'] }, list = [repeated, { ...repeated }, one, two];
-	await playQueue(fixture.player as never, list, 1);
+	await playQueue(fixture.player as never, list, 1, musicOwner);
 	const grant = fixture.delayGrant();
-	const picked = playQueue(fixture.player as never, list, 1);
+	const picked = playQueue(fixture.player as never, list, 1, musicOwner);
 	await grant.started;
 	expect(fixture.player.moveQueuedTrack(3, 2)).toBe(true);
 	grant.reply(undefined);

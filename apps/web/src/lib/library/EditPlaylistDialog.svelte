@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import Icon from '../design/Icon.svelte';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import CoverCropper from './CoverCropper.svelte';
 	import './dialog.css';
 	import { MAX_PLAYLIST_DESCRIPTION, MAX_PLAYLIST_NAME, memberPlaylists } from './member-playlists.svelte.js';
 
-	let { id, onclose }: { id: string; onclose: () => void } = $props();
+	let { id, owner, onclose }: { id: string; owner: ListenerOwner; onclose: () => void } = $props();
 
 	const MAX_PHOTO_BYTES = 20_000_000;
 	// svelte-ignore state_referenced_locally
@@ -23,7 +24,18 @@
 	let cover = $state.raw<{ blob: Blob; url: string } | 'remove' | undefined>(unsaved.cover === null ? 'remove' : unsaved.cover && chosen(unsaved.cover));
 	const shown = $derived(cover === 'remove' ? null : cover?.url ?? playlist?.cover_url ?? null);
 
-	onMount(() => dialog?.showModal());
+	onMount(() => {
+		if (!owner.isCurrent()) {
+			onclose();
+			return;
+		}
+		dialog?.showModal();
+		return () => { if (dialog?.open) dialog.close(); };
+	});
+	$effect(() => {
+		void listener.revision;
+		if (!owner.isCurrent() && dialog?.open) dialog.close();
+	});
 	$effect(() => () => { if (cover && cover !== 'remove') URL.revokeObjectURL(cover.url); });
 
 	function choose(event: Event & { currentTarget: HTMLInputElement }) {
@@ -43,7 +55,9 @@
 
 	function save(event: SubmitEvent) {
 		event.preventDefault();
+		const activeOwner = owner;
 		dialog?.close();
+		if (!activeOwner.ensureCurrent()) return;
 		// The page can already show text that was not saved, so that counts as changed too. It is asked for now because an earlier save can have failed since this opened.
 		const typed = { name: name.trim(), description: description.trim() }, failed = memberPlaylists.unsavedDetails(id);
 		memberPlaylists.saveDetails(id, {

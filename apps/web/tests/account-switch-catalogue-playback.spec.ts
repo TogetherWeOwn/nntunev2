@@ -393,13 +393,12 @@ async function openAcrossMissedSwitch(context: BrowserContext, page: Page, origi
 
 	const clickPlay = () => main(page).getByRole('button', { name: label, exact: true }).click();
 	const pickSecond = () => rows(page).nth(1).dblclick();
-	/** A press on the page A left open plays nothing and loads it for B, whose own press then counts. */
 	const refreshStalePage = async (press: () => Promise<void>) => {
 		const reads = { album: `/v1/release-groups/${album}`, playlist: '/v1/me/playlists/synthetic', 'Recently played': '/v1/me/history' } as const;
 		const loaded = answered(page, reads[name], 'B');
 		await press();
 		await loaded;
-		if (name !== 'Recently played') await expect(main(page)).toHaveAttribute('aria-busy', 'false');
+		await expect(main(page)).toHaveAttribute('aria-busy', 'false');
 		await expect(rows(page).first()).toContainText(listed(name, 'B')[0]!.title);
 		await page.waitForTimeout(500);
 		expect(await waitingPlays()).toBe(0);
@@ -1426,14 +1425,18 @@ test('an account setting: after the cookie alone changed, the earlier listener�
 });
 
 /** Opens Search with a song's menu on Hide, while the three choices are answered as `read` says. */
-async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>, verifySession = false) {
+async function openHide(context: BrowserContext, page: Page, origin: string, read: (path: string) => Promise<'down' | 'unnamed' | void>, verifySession?: 'search' | 'library') {
 	await serve(context, origin);
 	const answers: Parameters<typeof storeChoices>[2] = {}, choices = await storeChoices(context, origin, answers);
+	const libraryHidden = verifySession === 'library'
+		? page.waitForResponse((response) => response.url() === origin + '/v1/me/hidden' && response.ok())
+		: undefined;
 	await signIn(page, origin, 'A');
+	if (libraryHidden) await Promise.all([library(page, true), libraryHidden]);
+	if (verifySession === 'search') await library(page, false);
 	answers.read = read;
-	if (verifySession) await library(page, false);
 	const [named] = await Promise.all([
-		verifySession && page.waitForResponse((response) => response.url().endsWith(SESSION) && response.ok()),
+		verifySession === 'search' && page.waitForResponse((response) => response.url().endsWith(SESSION) && response.ok()),
 		page.goto(origin + openPages.search[0])
 	]);
 	if (named) expect(await named.json()).toMatchObject({ session_binding: binding('A') });
@@ -1442,7 +1445,7 @@ async function openHide(context: BrowserContext, page: Page, origin: string, rea
 }
 
 test(`${HIDE}: a page that loaded none of its choices stores nothing for the next listener after the cookie alone changed`, async ({ context, page, origin }) => {
-	const { own, answers } = await openHide(context, page, origin, async () => 'down', true);
+	const { own, answers } = await openHide(context, page, origin, async () => 'down', 'search');
 	await rows(page).first().click({ button: 'right' });
 	await expect(menuItem(page, HIDE)).toBeVisible();
 	await onlyTheCookie(context, origin);
@@ -1490,11 +1493,12 @@ for (const checked of [true, false]) test(`${HIDE}: pressed after no read had wo
 for (const how of ['is slow', 'failed once'] as const) test(`${HIDE}: stored once for the listener who pressed when the hidden list ${how}`, async ({ context, page, origin }) => {
 	const { promise, resolve } = Promise.withResolvers<void>();
 	let lists = 0;
+	// Exercise a failed list for a listener whose session Library has verified.
 	const { own, refused } = await openHide(context, page, origin, async (path) => {
 		if (path !== '/v1/me/hidden' || lists++) return;
 		if (how === 'failed once') return 'down';
 		await promise;
-	});
+	}, how === 'failed once' ? 'library' : undefined);
 	await expect.poll(() => lists).toBe(1);
 	await pressMenu(page, 0, HIDE);
 	resolve();
@@ -1585,4 +1589,64 @@ test('after the cookie alone changed, a Hide that is refused also ends what anot
 	await expect(other.getByText('A Search Song')).toHaveCount(0);
 	expect(await other.evaluate(() => [...document.querySelectorAll('audio')].some((audio) => !audio.paused))).toBe(false);
 	expect([own.A.hidden, own.B.hidden]).toEqual([[], []]);
+});
+
+test('Home Save during another tab’s sign-in sends nothing and the next press saves once', async ({ context, page, origin }) => {
+	const { hold } = await serve(context, origin, 'populated');
+	const { stored } = await keepAlbums(context, origin);
+	await context.route('**/v1/releases', (route) => route.fulfill({ json: [
+		{ ...albumCard, mbid: id('A', 8, 2), release_type: 'Album', release_group_mbid: album }
+	] }));
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(origin + '/home');
+	const save = page.getByRole('region', { name: 'Albums in your library' }).getByRole('button', { name: 'Save Synthetic album' });
+	await expect(save).toHaveAttribute('aria-pressed', 'false');
+	const release = hold(FINISH, 'B'), other = await readyToSignIn(context, origin, 'B'), asked = other.asked();
+	await page.bringToFront();
+	await other.go();
+	await asked;
+	try {
+		await save.click();
+		expect(stored).toEqual([]);
+	} finally { release(); }
+	await other.done();
+	const retry = page.getByText('We couldn’t do that. Try again.');
+	await expect.poll(async () => stored.length > 0 || await retry.isVisible()).toBe(true);
+	expect(stored).toEqual([]);
+	await expect(retry).toBeVisible();
+	await save.click();
+	await expect.poll(() => stored).toEqual([`B saves ${album}`]);
+	await expect(save).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('search results stay when another tab of the same listener is refused the library', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	await refuseLibrary(context, 'A');
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/search?q=synthetic`);
+	const song = main(page).getByText('A Search Song 1').first();
+	await expect(song).toBeVisible();
+	const heard = page.evaluate(() => new Promise<void>((resolve) => addEventListener('storage', ({ key, newValue }) => { if (key === 'nntune.library.auth-transition.v1' && newValue) resolve(); })));
+	await (await context.newPage()).goto(`${origin}/search`);
+	await heard;
+	await page.waitForTimeout(500);
+	await expect(song).toBeVisible();
+	await expect(main(page)).not.toContainText('Searching for');
+});
+
+test('Save in a discography left open across a missed switch saves once for the new listener on the first press', async ({ context, page, origin }) => {
+	await serve(context, origin);
+	const { stored, answer } = await keepAlbums(context, origin);
+	answer();
+	await missSwitches(page);
+	await signIn(page, origin, 'A');
+	await page.goto(`${origin}/artist/${artist('A')}/discography`);
+	const save = main(page).getByRole('button', { name: 'Save Synthetic album', exact: true });
+	await expect(save).toHaveAttribute('aria-pressed', 'false');
+	await switchToB(context, origin);
+	await save.click();
+	await expect.poll(() => stored).toEqual([`B saves ${album}`]);
+	await expect(save).toHaveAttribute('aria-pressed', 'true');
+	expect(stored).toEqual([`B saves ${album}`]);
 });

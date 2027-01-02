@@ -1,3 +1,4 @@
+import { createTestListener } from '../listener/testing.js';
 import { onMount } from 'svelte';
 import { render } from 'svelte/server';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -100,7 +101,7 @@ async function refreshShare(scenario?: 'play coral' | 'resume coral' | 'seek cor
 				accountSession, sessionBinding: binding
 			};
 			onStateChange?.(loads[0]!, receipt);
-			if (scenario === 'play coral') void playRows(getAppPlayer(), rowsFromLibrary(loads[0]!.items), 'share-coral' as PickedId);
+			if (scenario === 'play coral') void playRows(getAppPlayer(), rowsFromLibrary(createTestListener().owner.ownAll(loads[0]!.items)), 'share-coral' as PickedId);
 			if (waiting) {
 				const audio = Object.assign(new EventTarget(), {
 					selfRendered: true as const, isConnected: true, paused: true, ended: false, error: null, readyState: 4,

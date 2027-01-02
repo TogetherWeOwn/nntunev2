@@ -8,15 +8,14 @@ import type { PickedId } from './ids.js';
 import { claimPlay } from '../latest.js';
 import { clearToasts, readToasts } from '../shell/toasts.js';
 import { playTracks } from './play.js';
+import { createTestListener } from '../listener/testing.js';
 import { ApiClient } from '../api/client.js';
 import { readRadio, smartShuffle, startRadio, weave } from './radio.js';
 
 const radioReply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve({ items: [] }) }));
-vi.mock('../library/member-playlists.svelte.js', () => ({
-	memberPlaylists: { client: async () => ({ get: () => radioReply.next() }) }
-}));
+const { owner } = createTestListener({ get: () => radioReply.next() });
 
-const song = (mbid: string): CatalogueTrack => ({
+const song = (mbid: string) => owner.own<CatalogueTrack>({
 	mbid, title: mbid, artist: null, artist_mbid: null, release_mbid: null, release: null, year: null, duration_ms: null,
 	medium_no: null, track_no: null, art_url: null, available: true
 });
@@ -55,7 +54,7 @@ describe('readRadio', () => {
 		const [clean, marked] = ['10000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000002'];
 		preferences.set({ explicit: allow });
 		radioReply.next = () => Promise.resolve({ items: [{ ...song(clean), track_id: clean }, { ...song(marked), track_id: marked, explicit: true }] });
-		const songs = await readRadio([{ kind: 'track', mbid: clean }]);
+		const songs = await readRadio(owner, [{ kind: 'track', mbid: clean }]);
 		expect(songs.map((track) => track.mbid)).toEqual([clean, marked].slice(0, kept));
 	});
 });
@@ -73,7 +72,7 @@ describe('a radio that answers after the member chose another song', () => {
 	};
 
 	it.each([
-		['radio', (p: never) => startRadio(p, [{ kind: 'track', mbid: MBID }], 'Test')],
+		['radio', (p: never) => startRadio(p, [owner.own({ kind: 'track' as const, mbid: MBID })], 'Test')],
 		['Smart Shuffle', (p: never) => smartShuffle(p, [song('own')])]
 	])('drops the %s answer instead of replacing the newer song', async (_name, start) => {
 		const { player: fake, playSelected } = player();
@@ -91,11 +90,10 @@ describe('a radio that answers after the member chose another song', () => {
 		const { player: fake, playSelected } = player();
 		const reply = late();
 		const get = vi.spyOn(ApiClient.prototype, 'get').mockImplementation(() => reply.promise as never);
-		let current = true;
-		const asker = { signal: new AbortController().signal, isCurrent: () => current, run: async (work: () => unknown) => work() } as never;
-		const started = startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test', asker);
+		const previous = createTestListener();
+		const started = startRadio(fake, [previous.owner.own({ kind: 'track' as const, mbid: MBID })], 'Test');
 		await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
-		current = false;
+		previous.leave();
 		reply.resolve({ items: [{ ...song('late'), mbid: MBID }] });
 		await started;
 		expect(playSelected).not.toHaveBeenCalled();
@@ -103,7 +101,7 @@ describe('a radio that answers after the member chose another song', () => {
 	});
 
 	it.each([
-		['radio', (p: never) => startRadio(p, [{ kind: 'track', mbid: MBID }], 'Test')],
+		['radio', (p: never) => startRadio(p, [owner.own({ kind: 'track' as const, mbid: MBID })], 'Test')],
 		['Smart Shuffle', (p: never) => smartShuffle(p, [song('own'), song('two')])]
 	])('says nothing about a %s that fails after a newer control', async (_name, start) => {
 		const { player: fake, playSelected } = player();
@@ -123,7 +121,7 @@ describe('a radio that answers after the member chose another song', () => {
 		radioReply.next = read;
 		const pressed = claimPlay();
 		claimPlay();
-		await startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test', undefined, undefined, pressed);
+		await startRadio(fake, [owner.own({ kind: 'track' as const, mbid: MBID })], 'Test', pressed);
 		expect(read).not.toHaveBeenCalled();
 		expect(playSelected).not.toHaveBeenCalled();
 	});
@@ -132,7 +130,7 @@ describe('a radio that answers after the member chose another song', () => {
 		vi.spyOn(hidden, 'known').mockResolvedValue(true);
 		const { player: fake, playSelected } = player();
 		radioReply.next = () => Promise.resolve({ items: [{ ...song('x'), mbid: MBID }] });
-		await startRadio(fake, [{ kind: 'track', mbid: MBID }], 'Test');
+		await startRadio(fake, [owner.own({ kind: 'track' as const, mbid: MBID })], 'Test');
 		expect(playSelected).toHaveBeenCalledOnce();
 	});
 });
@@ -148,7 +146,7 @@ describe('startRadio', () => {
 		vi.spyOn(hidden, 'isBlocked').mockImplementation(({ recordingMbid }) => recordingMbid === blocked);
 		const playSelected = vi.fn().mockResolvedValue(undefined);
 		const player = { queue: createQueueController(createQueue([])), media: { playSelected }, announceQueue: () => {} };
-		await startRadio(player as never, [{ kind: 'track', mbid: allowed }], 'Test');
+		await startRadio(player as never, [owner.own({ kind: 'track' as const, mbid: allowed })], 'Test');
 		const [base, index] = playSelected.mock.calls[0]!;
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual([blocked, allowed]);
 		expect(base.tracks[index].id).toBe(allowed);

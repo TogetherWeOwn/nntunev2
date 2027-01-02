@@ -11,7 +11,11 @@ vi.mock('../auth-fence.js', async (original) => ({
 	}
 }));
 
-import type { AccountSession } from '../auth-fence.js';
+import { listener } from '../listener/index.svelte.js';
+const resetListener = () => {
+	listener.reset();
+	return listener.fromSession(listener.fixtureOwner()!.session);
+};
 import type { CatalogueTrack } from '../catalogue/client.js';
 import type { PickedId } from '../catalogue/ids.js';
 import { enqueueNext, enqueueTracks, playId, playTracks } from '../catalogue/play.js';
@@ -31,12 +35,16 @@ const albumSong = (name: string, mbid: string, artist: string, by: string): Cata
 	mbid, track_id: name, title: name, artist: by, artist_mbid: BAND, artists: [{ mbid: artist, name: by, join_phrase: '' }], artist_credit: by,
 	release_mbid: null, release: null, year: null, duration_ms: null, medium_no: null, track_no: null, art_url: null, available: true
 });
-const ALBUM = [albumSong('song', SONG, GUEST, 'Guest'), albumSong('same', id(4, 2), BAND, 'Band'), albumSong('last', id(4, 3), id(1, 3), 'Other')];
+const songs = [albumSong('song', SONG, GUEST, 'Guest'), albumSong('same', id(4, 2), BAND, 'Band'), albumSong('last', id(4, 3), id(1, 3), 'Other')];
+let ALBUM: ReturnType<typeof albumTracks>;
+const albumTracks = () => listener.current!.ownAll(songs);
 const LIBRARY = { 'nothing': {}, 'no artist': { recording_mbids: [SONG], artist_mbid: null }, "the release's artist": { recording_mbids: [SONG], artist: 'Band', artist_mbid: BAND } };
 
 beforeEach(() => {
 	for (const clear of observers) clear();
 	vi.stubGlobal('fetch', async (_: string, init?: RequestInit) => Response.json(init?.method ? { hidden: true } : { tracks: [], artists: [] }));
+	resetListener();
+	ALBUM = albumTracks();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -45,7 +53,7 @@ const settle = async () => { for (let turn = 0; turn < 20; turn++) await new Pro
 
 type Known = keyof typeof LIBRARY;
 /** The Library page's rows. Of `song`, it knows only what `knows` says. */
-const libraryRows = (ids: string[], knows: Known = 'nothing') => rowsFromLibrary(ids.map((name) => ({ id: name, ...(name === 'song' && LIBRARY[knows]) })));
+const libraryRows = (ids: string[], knows: Known = 'nothing') => rowsFromLibrary(listener.current!.ownAll(ids.map((name) => ({ id: name, ...(name === 'song' && LIBRARY[knows]) }))));
 
 /** Plays the first of `ids`, all queued from the Library. */
 async function listen(ids: string[], knows?: Known) {
@@ -53,7 +61,7 @@ async function listen(ids: string[], knows?: Known) {
 	const asked: string[] = [], started: string[] = [];
 	let gate: { asked: () => void; reply: Promise<boolean> } | undefined;
 	const binding = 'A'.repeat(43);
-	const owner: AccountSession = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work) => work() };
+	const owner = listener.current!.session;
 	const fetchFn: typeof fetch = async (_, init) => {
 		const { session_id, track_id } = JSON.parse(String(init?.body));
 		const held = gate;

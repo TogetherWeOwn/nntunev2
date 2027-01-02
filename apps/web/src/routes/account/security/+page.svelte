@@ -4,7 +4,8 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { PageProps } from './$types';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
-	import { captureAuthFence, generation } from '#lib/auth-fence.js';
+	import { listener } from '#lib/listener/index.svelte.js';
+	import { generation } from '#lib/auth-fence.js';
 	import { notifyLocalAuthTransition } from '#lib/auth-transition.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
 	import { invalidateLibraryCache } from '#lib/library/cache.js';
@@ -101,8 +102,8 @@
 		waitingForEdits = false;
 		try {
 			try {
-				const [loaded, owner] = await Promise.all([playlists(), captureAuthFence()]);
-				if (!alive) return;
+				const [loaded, owner] = await Promise.all([playlists(), listener.forPress()]);
+				if (!alive || owner === null) return;
 				if (!owner) throw new Error('No account session');
 				if (!alive || !window.confirm('Sign out on every device?')) return;
 				actionError = null;
@@ -111,7 +112,7 @@
 				const run = (send?: typeof fetch, isCurrent?: () => boolean) =>
 					client(send).revokeAllSessions(() => (isCurrent ? isCurrent() : owner.isCurrent())).then((done) => !!done);
 				const revoked = await (loaded
-					? loaded.afterEdits('/v1/session/revoke-all', run, owner.generation, () => {
+					? loaded.afterEdits('/v1/session/revoke-all', run, owner.session.generation, () => {
 						waitingForEdits = true;
 					})
 					: run());

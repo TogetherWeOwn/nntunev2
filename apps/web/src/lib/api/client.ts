@@ -1527,9 +1527,12 @@ export async function holdOwner<T>(owner: AccountSession, write: () => T | Promi
 	return sent;
 }
 
+export const accountApi = (owner: AccountSession) =>
+	new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+
 /** Sends one request as `owner`. */
 export async function asOwner<T>(owner: AccountSession, send: (api: ApiClient, owner: AccountSession) => Promise<T>): Promise<T> {
-	const sent = await holdOwner(owner, () => send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), owner), 0);
+	const sent = await holdOwner(owner, () => send(accountApi(owner), owner), 0);
 	if (!sent) throw new Error('Account changed');
 	return sent.reply;
 }

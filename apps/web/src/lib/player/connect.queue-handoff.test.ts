@@ -1,3 +1,4 @@
+import { createTestListener } from '../listener/testing.js';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../api/client.js';
 import { createDevicesApi, type DeviceCommand, type DeviceState, type MemberDevice } from './devicesApi.js';
@@ -14,6 +15,7 @@ import { handleAppShortcut } from './appShortcuts.js';
 import type { AppPlayer } from './appPlayerContext.js';
 
 // Synthetic catalogue: 25 recordings, and recording 05 again later in the queue as its second edition.
+const { owner: musicOwner } = createTestListener();
 const mbid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const edition = (n: number, e = 'a') => `ed${String(n).padStart(2, '0')}${e}`;
 const entry = (n: number, e = 'a'): Track => ({ id: edition(n, e), recordingMbid: mbid(n), title: `Song ${n}${e}`, artist: 'Fixture Band', streamUrl: '' });
@@ -1293,7 +1295,7 @@ function owned(more = 0) {
 }
 
 // A row in any list, exactly as every table and shelf plays it.
-const pick = (device: ReturnType<typeof devices>['computer'], index: number) => void playQueue(device.player as unknown as Parameters<typeof playQueue>[0], QUEUE, index);
+const pick = (device: ReturnType<typeof devices>['computer'], index: number) => void playQueue(device.player as unknown as Parameters<typeof playQueue>[0], QUEUE, index, musicOwner);
 const approvals = (device: ReturnType<typeof devices>['computer']) => device.requests().filter((body) => !body.play_id).length;
 
 for (const reverse of [false, true]) for (const times of [1, 3]) {
@@ -3994,7 +3996,7 @@ for (const away of [false, true]) {
 	});
 }
 
-const catalogued = (n: number) => ({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}`, artist: 'Fixture Band', available: true }) as CatalogueTrack;
+const catalogued = (n: number) => musicOwner.own({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}`, artist: 'Fixture Band', available: true } as CatalogueTrack);
 const queueOf = (device: ReturnType<typeof devices>['computer']) => device.queue.snapshot.tracks.map(({ id }) => id);
 const place = (device: ReturnType<typeof devices>['computer'], id: string) => queueOf(device).indexOf(id);
 /** Two devices play, the plan has room for one by now, and `press` on the computer waits. Its own song goes on until then. */
@@ -4012,7 +4014,7 @@ async function waitingPick(press: (computer: ReturnType<typeof devices>['compute
 for (const [press, act, song] of [
 	['a row of the queue', (d) => d.player.playQueued(20), 21],
 	['a row of the list that plays', (d) => pick(d, 20), 21],
-	['a row of another list', (d) => void playQueue(d.player as unknown as Parameters<typeof playQueue>[0], [40, 41, 8, 42].map((n) => entry(n)), 1), 41],
+	['a row of another list', (d) => void playQueue(d.player as unknown as Parameters<typeof playQueue>[0], [40, 41, 8, 42].map((n) => entry(n)), 1, musicOwner), 41],
 	['Next', (d) => d.media.nextFromQueue(), 6],
 	['Previous', (d) => d.media.previousFromTransport(), 4]
 ] as [string, (d: ReturnType<typeof devices>['computer']) => void, number][]) for (const change of ['a song is added', 'songs are moved and removed']) {
@@ -4157,7 +4159,7 @@ for (const source of ['queue', 'catalogue']) for (const edit of ['keep another c
 			player.replaceQueue({ ...state, tracks });
 		}
 		server.offline.add(phone.id);
-		if (source === 'queue') void playQueue(player, [entry(6), entry(21), entry(22)], 1);
+		if (source === 'queue') void playQueue(player, [entry(6), entry(21), entry(22)], 1, musicOwner);
 		else {
 			const rows = [catalogued(21), catalogued(6)];
 			void playTracks(player, rows, rows[0], edition(21) as PickedId);
@@ -4182,7 +4184,7 @@ test.each(['queue', 'list'])('removing a waiting pick from the %s does not start
 	computer.player.replaceQueue({ ...state, tracks: [...state.tracks, entry(21)] });
 	server.offline.add(phone.id);
 	if (source === 'queue') computer.player.playQueued(20);
-	else void playQueue(computer.player as unknown as Parameters<typeof playQueue>[0], computer.queue.snapshot.tracks, 20);
+	else void playQueue(computer.player as unknown as Parameters<typeof playQueue>[0], computer.queue.snapshot.tracks, 20, musicOwner);
 	await wait(3_000);
 	const started = approvals(computer);
 	computer.player.removeQueuedTrack(20);
@@ -4771,7 +4773,7 @@ test('two undelivered starts do not replace the original play with an older paus
 });
 
 // A song as a list on the page has it, for a member who queues it on that device.
-const listed = (n: number): CatalogueTrack => ({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}a`, artist: 'Fixture Band', artist_mbid: null,
+const listed = (n: number) => musicOwner.own<CatalogueTrack>({ mbid: mbid(n), track_id: edition(n), title: `Song ${n}a`, artist: 'Fixture Band', artist_mbid: null,
 	release_mbid: null, release: null, year: null, duration_ms: 200_000, medium_no: null, track_no: null, art_url: null, available: true });
 
 /** A queue that has moved to the phone and plays there, with everything after its fourth song still loading. */
@@ -4815,7 +4817,7 @@ test('removing every song that has loaded keeps those that still load', async ()
 
 test('a song picked from a list keeps the songs that still load', async () => {
 	const { phone, tick, finish } = await pendingMove();
-	void playQueue(phone.player as unknown as Parameters<typeof playQueue>[0], [entry(30)], 0);
+	void playQueue(phone.player as unknown as Parameters<typeof playQueue>[0], [entry(30)], 0, musicOwner);
 	await tick(2_000);
 	await finish();
 	expect(phone.queue.snapshot.tracks.map(({ id }) => id)).toEqual([edition(1), edition(30), ...QUEUE.slice(1).map(({ id }) => id)]);
