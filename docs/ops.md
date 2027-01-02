@@ -1713,6 +1713,12 @@ When MusicBrainz merges or replaces a recording, the mirror drops its old id. A 
 
 Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Reordering a playlist counts as an edit. Rollback preserves the order and can leave entries pointing to the new recording while the audio is back on the old one. To line them up again, take a fresh dry run and apply its plan with a new receipt. Receipts hold account ids, so delete them when they are no longer needed.
 
+To undo successive corrections, pass all their receipts to one command in newest-first order,
+for example `--rollback NEWEST OLDEST`. The command commits the entire rollback together and
+can be retried with the same files after an interruption. Use the group before running any
+of its rollbacks individually. Only the oldest receipt can come from a script version that
+did not record prior row versions. Keep the receipts until the rollback is confirmed.
+
 The receipt is written just before the commit, so an apply that was stopped can leave one that looks valid. Roll back only with the receipt of the apply that printed `applied`. After an apply that did not finish, start a new dry run. If it still lists the same corrections, nothing was applied: delete that receipt. If it no longer lists them, the commit went through and only its answer was lost: keep that receipt, because it is the one that undoes the apply.
 
 After an apply, run a dry run with `--receipt FILE` using that apply's receipt on the same app database. `late_saves` lists saved entries that still reference the receipt's old IDs for tracks still on their new recordings, including saves made from a page that was open during the apply. Each result names the table, both recording IDs and the entry's identifying keys. Treat this report like the receipt because it can contain account IDs. These entries are for operator review. The report does not change saves or add them to the apply plan.
