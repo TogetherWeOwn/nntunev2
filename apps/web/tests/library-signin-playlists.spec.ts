@@ -269,7 +269,8 @@ test('Firefox only shows empty library after an empty answer, and reports loadin
 
 		mode = 'auth';
 		await page.getByRole('main').getByRole('button', { name: 'Try again' }).click();
-		await expect(page.getByRole('main').getByRole('alert')).toContainText('Sign in to see your playlists');
+		await expect(page.getByRole('main').getByText('Sign in to see your playlists.')).toBeVisible();
+		await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
 		await expect(page.getByRole('main').getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
 	} finally {
 		await context.close();
