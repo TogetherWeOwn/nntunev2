@@ -67,7 +67,7 @@ test('the Daylist asks for the local UTC offset, lists its songs and saves them 
 	await expect(page.getByRole('button', { name: 'Play Wednesday morning' })).toBeEnabled();
 	const saved = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith(`/v1/me/playlists?daylist=${daylist.slot}`));
 	await page.getByRole('button', { name: 'Save as playlist' }).click();
-	expect((await saved).postDataJSON().track_mbids).toEqual(daylist.tracks.map(({ mbid }) => mbid));
+	expect((await saved).postDataJSON().tracks.map(({ track_mbid }: { track_mbid: string }) => track_mbid)).toEqual(daylist.tracks.map(({ mbid }) => mbid));
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', /^\/playlist\/p\d+$/);
 	await expect(page.getByRole('button', { name: 'Save as playlist' })).toHaveCount(0);

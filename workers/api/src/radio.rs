@@ -291,8 +291,10 @@ pub fn items(shortlist: &[&Candidate], playable: &Playable, limit: usize) -> Vec
         .take(limit)
         .map(|c| {
             let mut track = track_response(&c.track, true);
-            track.track_id =
-                playable.track_id(&c.track.recording_mbid, Some(&c.track.release_mbid));
+            if let Some(copy) = playable.audio(&c.track.recording_mbid, Some(&c.track.release_mbid))
+            {
+                track.show_playing(copy);
+            }
             track
         })
         .collect()

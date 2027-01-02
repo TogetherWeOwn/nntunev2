@@ -99,7 +99,7 @@ fn new_playlist(name: &str, tracks: Vec<String>) -> Command<'_> {
         name: name.into(),
         description: String::new(),
         folder_id: None,
-        tracks,
+        tracks: songs(tracks),
         daylist: None,
     }
 }
@@ -109,7 +109,7 @@ fn saved_daylist(name: &str, tracks: Vec<String>, slot: &str) -> Command<'static
         name: name.into(),
         description: String::new(),
         folder_id: None,
-        tracks,
+        tracks: songs(tracks),
         daylist: Some(slot.into()),
     }
 }
@@ -123,6 +123,10 @@ fn change<'a>(id: &'a str, name: Option<&str>, is_public: Option<bool>) -> Comma
         folder_id: None,
         session_id: "",
     }
+}
+
+fn songs(tracks: Vec<String>) -> Vec<NewSong> {
+    tracks.into_iter().map(NewSong::from).collect()
 }
 
 fn jpeg(side: u8) -> Vec<u8> {
@@ -165,7 +169,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         name: "Mix".into(),
         description: "d".into(),
         folder_id: Some(folder_id.clone()),
-        tracks: vec![a.clone(), b.clone(), c.clone(), a.clone()],
+        tracks: songs(vec![a.clone(), b.clone(), c.clone(), a.clone()]),
         daylist: None,
     };
     let mix = done(&mut db, &alice, create).await;
@@ -200,7 +204,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     done(
         &mut db,
         &alice,
-        Command::AddTracks(&id, vec![c.clone(), d.clone()]),
+        Command::AddTracks(&id, songs(vec![c.clone(), d.clone()])),
     )
     .await;
     done(&mut db, &alice, Command::RemoveTrack(&id, b.clone())).await;
@@ -286,7 +290,7 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         },
         Command::Delete(&id),
         Command::Duplicate(&id),
-        Command::AddTracks(&id, vec![a.clone()]),
+        Command::AddTracks(&id, songs(vec![a.clone()])),
         Command::RemoveTrack(&id, a.clone()),
         Command::Reorder(&id, vec![d.clone(), a.clone(), c.clone()], None),
         Command::SetCover(&id, image.clone()),
@@ -327,7 +331,12 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     let full = done(&mut db, &alice, full).await;
     let full_id = full["id"].as_str().unwrap().to_owned();
     assert!(is(
-        run(&mut db, &alice, Command::AddTracks(&full_id, vec![mbid(1)])).await,
+        run(
+            &mut db,
+            &alice,
+            Command::AddTracks(&full_id, songs(vec![mbid(1)]))
+        )
+        .await,
         "invalid"
     ));
     assert!(is(
@@ -901,14 +910,17 @@ async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
     let key = "00000000-0000-4000-8000-000000000001";
 
     // Another device adds one suggestion while Enhance is held.
-    done(&mut db, &user, Command::AddTracks(id, vec![mbid(12)])).await;
-    let first = done(
+    done(
         &mut db,
         &user,
-        Command::Enhance(id, key.into(), mbids(12..22)),
+        Command::AddTracks(id, vec![mbid(12).into()]),
     )
     .await;
+    let mut batch = songs(mbids(12..22));
+    batch[1].release_mbid = Some(mbid(100));
+    let first = done(&mut db, &user, Command::Enhance(id, key.into(), batch)).await;
     assert_eq!(tracks(&first).len(), 22);
+    assert_eq!(first["entries"][13]["release_mbid"], mbid(100));
     let inserted: Vec<String> = serde_json::from_value(first["added_mbids"].clone()).unwrap();
     assert_eq!(inserted.len(), 9);
     assert!(!inserted.contains(&mbid(12)));
@@ -917,7 +929,7 @@ async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
     let retry = done(
         &mut db,
         &user,
-        Command::Enhance(id, key.into(), mbids(22..32)),
+        Command::Enhance(id, key.into(), songs(mbids(22..32))),
     )
     .await;
     assert_eq!(tracks(&retry), tracks(&first));
@@ -925,7 +937,12 @@ async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
 
     // Removing and manually re-adding a batch song creates a new insertion.
     done(&mut db, &user, Command::RemoveTrack(id, mbid(13))).await;
-    done(&mut db, &user, Command::AddTracks(id, vec![mbid(13)])).await;
+    done(
+        &mut db,
+        &user,
+        Command::AddTracks(id, vec![mbid(13).into()]),
+    )
+    .await;
     let undone = done(&mut db, &user, Command::UndoEnhance(id, key.into())).await;
     let after = done(&mut db, &user, Command::Read(id)).await;
     assert_eq!(undone, after);
@@ -934,7 +951,7 @@ async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
     let late = done(
         &mut db,
         &user,
-        Command::Enhance(id, key.into(), mbids(12..22)),
+        Command::Enhance(id, key.into(), songs(mbids(12..22))),
     )
     .await;
     assert_eq!(tracks(&late), tracks(&after));
@@ -951,7 +968,7 @@ async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
         run(
             &mut db,
             &other_user,
-            Command::Enhance(id, key.into(), mbids(22..32))
+            Command::Enhance(id, key.into(), songs(mbids(22..32)))
         )
         .await,
         "not_found"
@@ -961,7 +978,7 @@ async fn enhance_retries_and_undo_only_affect_the_batch_insertions() {
     let new = done(
         &mut db,
         &user,
-        Command::Enhance(other_id, key.into(), mbids(22..32)),
+        Command::Enhance(other_id, key.into(), songs(mbids(22..32))),
     )
     .await;
     assert_eq!(tracks(&new).len(), 10);

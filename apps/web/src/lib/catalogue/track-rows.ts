@@ -40,12 +40,13 @@ export function albumTrackRequest({ album, versions }: AlbumDetail, track: Catal
 		: { kind: 'recording' as const, mbid: track.mbid, title: track.title };
 }
 
-export function albumRows(tracks: readonly Owned<CatalogueTrack>[]): Owned<TrackRow>[];
-export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[];
-export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[] {
+export function albumRows(tracks: readonly Owned<CatalogueTrack>[], release?: string | null): Owned<TrackRow>[];
+export function albumRows(tracks: readonly CatalogueTrack[], release?: string | null): TrackRow[];
+export function albumRows(tracks: readonly CatalogueTrack[], release?: string | null): TrackRow[] {
 	const multiDisc = new Set(tracks.map((track) => track.medium_no)).size > 1;
 	return tracks.map((track, index) => ({
 		...catalogueRow(track, index, { album: false }),
+		...(!track.release_mbid && release && { releaseMbid: release }),
 		...(multiDisc && { group: `Disc ${track.medium_no ?? 1}` }),
 		...(track.track_no && { number: track.track_no })
 	}));

@@ -7,7 +7,7 @@
 	import { openCredits } from '../catalogue/openCredits.js';
 	import { identifyQueued } from '../library/identify-queued.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
-	import { recordingIds } from '../library/playlist-rows.js';
+	import { recordingIds, savedSongs } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
 	import { listener, ownerOfItem, type ListenerOwner } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
@@ -88,7 +88,7 @@
 	function actionsFor(row: Row, owner: ListenerOwner | null): MenuAction[] {
 		const heart = likes?.(row);
 		const songs = recordingIds([row]);
-		const add = row.playable && songs.length ? [addToPlaylistAction(songs)] : [];
+		const add = songs.length ? [addToPlaylistAction(savedSongs([row]))] : [];
 		return [
 			...(onplaynext && row.playable ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
 			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
@@ -120,6 +120,7 @@
 	let status = $state('');
 	let dragFrom = $state<number | null>(null);
 	let dropAt = $state<number | null>(null);
+	let dragKeys: string[] = [];
 	let pointerY = 0;
 	let frame = 0;
 
@@ -159,6 +160,7 @@
 	function gripDown(event: PointerEvent, index: number) {
 		if (!event.isPrimary || event.button !== 0 || dragFrom !== null) return;
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		dragKeys = rows.map((row) => row.key);
 		dragFrom = dropAt = index;
 		pointerY = event.clientY;
 		document.documentElement.dataset.rowDragging = '';
@@ -173,11 +175,18 @@
 
 	function gripEnd(commit: boolean) {
 		const from = dragFrom, at = dropAt;
+		dragKeys = [];
 		dragFrom = dropAt = null;
 		cancelAnimationFrame(frame);
 		delete document.documentElement.dataset.rowDragging;
 		if (commit && from !== null && at !== null) move(from, at > from ? at - 1 : at, true);
 	}
+	// A background refresh can keep the grip mounted while invalidating both drag indices.
+	$effect(() => {
+		if (dragFrom === null) return;
+		if (!onmove || rows.length !== dragKeys.length || rows.some((row, i) => row.key !== dragKeys[i])) gripEnd(false);
+	});
+
 	// A grip that leaves the page gets no event, so a list that goes away mid-drag would keep scrolling the page.
 	$effect(() => () => gripEnd(false));
 

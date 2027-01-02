@@ -191,10 +191,17 @@ pub fn build(data: &AccountExportData, now: u64) -> Result<Vec<u8>, TooLarge> {
     let sign_in_methods = data.sign_in_methods.iter().map(|m| {
         json!({"cred_id": m.cred_id, "registered_at": iso(m.registered_at), "sign_count": m.sign_count})
     });
-    let likes = data
-        .likes
-        .iter()
-        .map(|l| json!({"kind": l.kind, "target_id": l.target_id, "added_at": iso(l.created_at)}));
+    let likes = data.likes.iter().map(|l| {
+        let mut like =
+            json!({"kind": l.kind, "target_id": l.target_id, "added_at": iso(l.created_at)});
+        if let Some(release) = &l.release_mbid {
+            like["release_mbid"] = json!(release);
+        }
+        if let Some(place) = &l.place {
+            like["place"] = json!(place);
+        }
+        like
+    });
     let listens = data.listens.iter().map(|l| {
         json!({"track_id": l.track_id, "event": l.event, "recorded_at": iso(l.recorded_at), "playback_id": l.playback_id})
     });
@@ -336,6 +343,11 @@ mod tests {
                 created_at: 1_700_000_200,
                 kind: "track".into(),
                 target_id: "=HYPERLINK(\"x\")".into(),
+                release_mbid: Some("33333333-3333-4333-8333-333333333333".into()),
+                place: Some(crate::member_playlists::Place {
+                    medium_no: 1,
+                    track_no: 3,
+                }),
             }],
             listens: vec![ExportListen {
                 playback_id: "00000000-0000-4000-8000-000000000001".into(),
@@ -433,6 +445,11 @@ mod tests {
         assert_eq!(json["generated_at"], "2023-11-14T22:30:00.000000Z");
         assert_eq!(json["account"]["email"], "member@example.test");
         assert_eq!(json["sign_in_methods"]["rows"][0]["cred_id"], "cred-a");
+        assert_eq!(
+            json["likes"]["rows"][0],
+            json!({"kind": "track", "target_id": "=HYPERLINK(\"x\")", "added_at": "2023-11-14T22:16:40.000000Z",
+                "release_mbid": "33333333-3333-4333-8333-333333333333", "place": {"medium_no": 1, "track_no": 3}})
+        );
         assert_eq!(json["settings"]["rows"][0]["streaming_quality"], "auto");
         assert_eq!(json["taste_exclusions"]["rows"][0]["target_id"], "pl-1");
         assert_eq!(

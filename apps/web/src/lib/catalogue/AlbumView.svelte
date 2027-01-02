@@ -5,6 +5,7 @@
 	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { listener, ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
+	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
@@ -55,6 +56,7 @@
 		},
 		{ missingOn404: true, skip: ({ id }) => (!isMbid(id) ? 'missing' : false) }
 	);
+	const songLikes = createSongLikes();
 
 	$effect(() => {
 		void mbid;
@@ -72,7 +74,7 @@
 	const data = $derived(view.kind === 'ready' ? view.data : null);
 	const tracks = $derived(data?.tracks.filter(preferences.allows) ?? []);
 	const open = $derived(tracks.filter((track) => track.available));
-	const rows = $derived(albumRows(tracks));
+	const rows = $derived(albumRows(tracks, data?.album.release_mbid));
 	const trackOf = $derived(new Map(rows.map((row, index) => [row.key, tracks[index]!])));
 	const sorts = $derived(sortChoices(rows).filter((id) => id !== 'album'));
 	const shown = $derived(arrangeRows(rows, { sort, query }));
@@ -161,6 +163,7 @@
 			{#if shown.length || !query}
 				<TrackTable onradio={songRadio(player)}
 					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
+					likes={(row) => (row.playable ? songLikes.controls(row.recordingMbid, row.id) : undefined)}
 					onplay={(row) => void playTracks(player, order, trackOf.get(row.key), row.id)}
 					onplaynext={(row) => void enqueueNext(player, [trackOf.get(row.key)!])}
 					onqueue={(row) => void enqueueTracks(player, [trackOf.get(row.key)!])}

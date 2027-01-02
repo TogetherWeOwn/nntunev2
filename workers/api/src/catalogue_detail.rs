@@ -145,7 +145,8 @@ const PLAYLIST_ARTISTS_SQL: &str = "SELECT r.artist_mbid::text AS mbid FROM mb_t
      WHERE t.recording_mbid = ANY($1::text[]::uuid[]) AND r.artist_mbid IS NOT NULL \
        AND r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' \
      GROUP BY r.artist_mbid ORDER BY count(DISTINCT t.recording_mbid) DESC, r.artist_mbid LIMIT 5";
-// A song is titled as its first position on the release prints it.
+// A song is titled as its first position on the release prints it, or by its recording when the
+// catalogue has no row for the release its copy names.
 const TITLES_SQL: &str = concat!(
     "SELECT split_part(w.k, ' ', 1) AS mbid, ",
     track_title!(),
@@ -158,7 +159,7 @@ const TITLES_SQL: &str = concat!(
     display_title_join!()
 );
 
-/// A song's title, length and the title of its release, if the mirror knows the release.
+/// Each song's title, length and release title, which is `None` for an unknown release.
 pub type Titles = HashMap<String, (String, Option<i32>, Option<String>)>;
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
@@ -343,15 +344,7 @@ impl ArtistPage {
 
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
-        for track in &mut tracks {
-            track.set_playable(available);
-            let playing = available.audio(&track.mbid, track.release_mbid.as_deref());
-            if let Some(release) = playing.and_then(|a| a.release.clone()) {
-                track.position = playing.and_then(|a| a.position);
-                track.art_url = release_art_path(&release);
-                track.release_mbid = Some(release);
-            }
-        }
+        tracks.iter_mut().for_each(|t| t.show_playing(available));
         let mut tracks = playable_first(tracks);
         tracks.truncate(TOP_TRACKS);
         tracks
@@ -661,16 +654,7 @@ impl Page {
                 let credit = Credit::single(Some(&page.artist.mbid), Some(&page.artist.name));
                 for track in &mut tracks {
                     track.set_credit(credit.clone());
-                    if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
-                        track.title.clone_from(title);
-                        track.duration_ms = *duration_ms;
-                        track.release.clone_from(release);
-                        if release.is_none() {
-                            // A copy can be on a release the mirror doesn't know, which has no page or cover.
-                            (track.release_mbid, track.art_url, track.position) =
-                                (None, None, None);
-                        }
-                    }
+                    track.set_title(titles);
                 }
                 tracks.retain(|t| !t.title.is_empty());
                 credits.apply(&mut tracks);

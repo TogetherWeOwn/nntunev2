@@ -1,5 +1,5 @@
-import type { CatalogueTrack } from '../catalogue/client.js';
-import { playId } from '../catalogue/play.js';
+import type { CatalogueTrack, SavedSong } from '../catalogue/client.js';
+import { rowSelection } from './playlist-rows.js';
 import { preserveOwner, type Owned } from '../listener/ownership.js';
 import { libraryArt } from './art.js';
 import { libraryItemKey, type LibraryItem } from './cache.js';
@@ -10,16 +10,18 @@ import type { TrackRow } from '../ui/track-table.js';
 const MBID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const href = (route: string, mbid: unknown) => (typeof mbid === 'string' && MBID.test(mbid) ? `/${route}/${mbid.toLowerCase()}` : undefined);
 
-export function rowFromCatalogue(target: string, track: Owned<CatalogueTrack>): Owned<TrackRow>;
-export function rowFromCatalogue(target: string, track: CatalogueTrack): TrackRow;
-export function rowFromCatalogue(target: string, track: CatalogueTrack): TrackRow {
+export function rowFromCatalogue(target: string, track: Owned<CatalogueTrack>, saved?: SavedSong): Owned<TrackRow>;
+export function rowFromCatalogue(target: string, track: CatalogueTrack, saved?: SavedSong): TrackRow;
+export function rowFromCatalogue(target: string, track: CatalogueTrack, saved?: SavedSong): TrackRow {
+	const { mbid, ...selection } = rowSelection(track, saved);
 	const artistHref = href('artist', track.artist_mbid);
 	const albumHref = track.release ? href('album', track.release_mbid) : undefined;
 	const row: TrackRow = {
-		key: target, id: playId(track), title: track.title, artist: track.artist,
+		key: target, ...selection, title: track.title, artist: track.artist,
 		...(artistHref && { artistHref }), album: track.release, ...(albumHref && { albumHref }),
 		artUrl: track.art_url, durationMs: track.duration_ms, likeTargetId: target, playable: track.available,
-		recordingMbid: track.mbid, ...(track.artist_mbid && { artistMbid: track.artist_mbid }),
+		recordingMbid: mbid,
+		...(track.artist_mbid && { artistMbid: track.artist_mbid }),
 		unlinkable: true
 	};
 	return preserveOwner(track, row);

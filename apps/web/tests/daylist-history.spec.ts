@@ -46,6 +46,17 @@ async function failedSave(page: Page) {
 	return { api, network };
 }
 
+test('Save as playlist keeps the edition and copy each song plays', async ({ page }) => {
+	await installHomeMocks(page);
+	await installPlaylistMocks(page);
+	const played = daylist.tracks.map((track) => ({ ...track, track_id: track.mbid.replace(/^./, '9') }));
+	await page.route((url) => url.pathname === '/v1/me/daylist', (route) => route.fulfill({ json: { ...daylist, tracks: played } }));
+	await page.goto('/daylist');
+	const [save] = await Promise.all([page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/v1/me/playlists'), saveButton(page).click()]);
+	expect(save.postDataJSON().tracks).toEqual(played.map(({ mbid, track_id, release_mbid }) => ({ track_mbid: mbid, track_id, ...(release_mbid && { release_mbid }) })));
+	await expect(view(page)).toBeVisible();
+});
+
 test('a save that could not be checked no longer says it failed once its playlist is opened from the history', async ({ page }) => {
 	const { api } = await failedSave(page);
 	await page.goForward();

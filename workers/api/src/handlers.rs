@@ -2062,6 +2062,17 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
+    /// Likes a track on the published copy `copy` names, keeping its release and place; `None`
+    /// when that copy is not of this track. With no copy the like keeps its edition, or none.
+    fn like_track(
+        &self,
+        _user_id: &str,
+        _target: &str,
+        _copy: Option<&str>,
+        _now: u64,
+    ) -> impl Future<Output = Result<Option<i64>, StoreError>> {
+        async { Err(StoreError) }
+    }
     fn like_delete(
         &self,
         _user_id: &str,
@@ -2997,6 +3008,7 @@ where
 
 async fn me_like_track<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
     target: &str,
     claims: SessionClaims,
 ) -> Response
@@ -3006,11 +3018,24 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    use crate::target_identity::{valid_target_id, TargetKind};
-    use crate::taste_signal::TasteSignal;
+    use crate::target_identity::valid_target_id;
+
+    /// `track_id` is the published copy the member heard: the like keeps its edition. Anything
+    /// else in the body is ignored, as it always was.
+    #[derive(Default, Deserialize)]
+    struct Body {
+        track_id: Option<String>,
+    }
 
     if !valid_target_id(target) {
         return not_found();
+    }
+    let copy = parse_body::<Body>(req).unwrap_or_default().track_id;
+    if copy
+        .as_deref()
+        .is_some_and(|copy| !crate::catalogue::is_catalogue_mbid(copy))
+    {
+        return validation_failed("invalid like request");
     }
     let target = match ctx
         .store
@@ -3023,21 +3048,15 @@ where
     };
     match ctx
         .store
-        .taste_upsert(
-            &claims.user_id,
-            TargetKind::Track,
-            &target,
-            TasteSignal::Love,
-            None,
-            ctx.now,
-        )
+        .like_track(&claims.user_id, &target, copy.as_deref(), ctx.now)
         .await
     {
-        Ok(row) => json_response(
+        Ok(Some(liked_at)) => json_response(
             200,
-            serde_json::json!({"target_id": target, "liked_at": row.created_at}),
+            serde_json::json!({"target_id": target, "liked_at": liked_at}),
         ),
-        Err(_) => unavailable(),
+        Ok(None) if copy.is_some() => not_found(),
+        Ok(None) | Err(_) => unavailable(),
     }
 }
 
@@ -5880,7 +5899,8 @@ where
         )
         .await;
         let tracks = tracks?;
-        Ok::<_, StoreError>(release?.and_then(|r| edition.track(&r, &tracks, ids)))
+        // `None` is a release the catalogue does not know, `Some(None)` one without the song.
+        Ok::<_, StoreError>(release?.map(|r| edition.track(&r, &tracks, ids)))
     };
     match playable {
         Ok(Some(found)) => {
@@ -5895,7 +5915,7 @@ where
                     place: copy.position,
                 };
                 let at = track.medium_no.zip(track.track_no);
-                (edition.release != track.release_mbid
+                (Some(&edition.release) != track.release_mbid.as_ref()
                     || edition.place.is_some_and(|p| Some(p) != at))
                 .then_some(edition)
             });
@@ -5904,20 +5924,36 @@ where
                 let Ok(on) = on_edition(edition).await else {
                     return unavailable();
                 };
-                if let Some(on) = on {
-                    track = on;
-                    if saved_on.is_some() {
-                        let (release, place) = (&edition.release, edition.place);
-                        copy = match place {
-                            Some(at) => ids.iter().flat_map(|id| found.copies(id)).find(|a| {
-                                a.release.as_ref() == Some(release) && a.position == Some(at)
-                            }),
-                            None => (found.on_release(&saved, release))
-                                .or_else(|| found.on_release(&lower, release)),
-                        };
+                if saved_on.is_some() && !matches!(on, Some(None)) {
+                    let (release, place) = (&edition.release, edition.place);
+                    let copy_at = |at| {
+                        ids.iter()
+                            .flat_map(|id| found.copies(id))
+                            .find(|a| a.release.as_ref() == Some(release) && a.position == Some(at))
+                    };
+                    // Renumbering moves the listing and not the copy, so a song listed once
+                    // plays its release's copy from any place.
+                    let any = match &on {
+                        Some(on) => matches!(on, Some((_, None))),
+                        None => place.is_none(),
+                    };
+                    copy = match place.and_then(copy_at) {
+                        None if any => (found.on_release(&saved, release))
+                            .or_else(|| found.on_release(&lower, release)),
+                        exact => exact,
+                    };
+                }
+                match on {
+                    Some(Some((on, _))) => track = on,
+                    // The copy still plays, so the song shows without an album, cover or place.
+                    None if copy.is_some() => {
+                        (track.release_mbid, track.release, track.art_url) = (None, None, None);
+                        (track.medium_no, track.track_no) = (None, None);
                     }
-                } else if saved_on.as_ref().is_some_and(|e| e.place.is_some()) {
-                    return not_found();
+                    _ if saved_on.as_ref().is_some_and(|e| e.place.is_some()) => {
+                        return not_found();
+                    }
+                    _ => {}
                 }
             }
             track.track_id = copy.and_then(|a| a.track_id.clone());
@@ -5927,14 +5963,14 @@ where
             // Without a browser playback index the recording row can still name
             // another edition. Resolve a placed link even on a catalogue-only site.
             if let Some(edition) = saved_on.filter(|e| e.place.is_some()) {
-                let mut on = match on_edition(&edition).await {
-                    Ok(Some(on)) => on,
-                    Ok(None) => return not_found(),
+                let (mut on, apart) = match on_edition(&edition).await {
+                    Ok(Some(Some(on))) => on,
+                    Ok(_) => return not_found(),
                     Err(_) => return unavailable(),
                 };
                 on.available = track.available
-                    && track.release_mbid == edition.release
-                    && track.medium_no.zip(track.track_no) == edition.place;
+                    && track.release_mbid.as_ref() == Some(&edition.release)
+                    && (apart.is_none() || track.medium_no.zip(track.track_no) == apart);
                 track = on;
             }
         }
@@ -6043,6 +6079,14 @@ where
         found.albums.truncate(parsed.limit);
         found.artists.truncate(parsed.limit);
     }
+    // A search for a release shows the one it asked for, whichever copy plays.
+    if !parsed.filters.names_release()
+        && show_copies(ctx.store, &available, found.tracks.iter_mut())
+            .await
+            .is_err()
+    {
+        return unavailable();
+    }
     let covers = match holders {
         Some(holders) => holders.covers,
         None => {
@@ -6104,9 +6148,12 @@ where
     };
     let flags = explicit_flags(ctx.store, &mbids).await;
     found.iter_mut().for_each(|hit| {
-        hit.track.set_playable(&available);
         hit.track.explicit = crate::explicit_flag::mark(&flags, &hit.track.mbid);
     });
+    let songs = found.iter_mut().map(|hit| &mut hit.track);
+    if show_copies(ctx.store, &available, songs).await.is_err() {
+        return unavailable();
+    }
     catalogue_response(&serde_json::json!({ "items": found }))
 }
 
@@ -6154,6 +6201,9 @@ where
         Err(_) => return unavailable(),
     };
     let mut items = crate::radio::items(&shortlist, &playable, parsed.limit);
+    if name_releases(ctx.store, &mut items).await.is_err() {
+        return unavailable();
+    }
     let shown: Vec<&str> = items.iter().map(|t| t.mbid.as_str()).collect();
     let flags = explicit_flags(ctx.store, &shown).await;
     items
@@ -6376,7 +6426,7 @@ where
             Err(_) => return unavailable(),
         }
     } else {
-        let Ok(found) = ctx.store.chart_tracks(chart, ctx.now).await else {
+        let Ok(mut found) = ctx.store.chart_tracks(chart, ctx.now).await else {
             return unavailable();
         };
         let recordings = found.recordings();
@@ -6386,7 +6436,13 @@ where
         )
         .await;
         match available {
-            Ok(available) => charts::tracks_response(chart, found, &available, &flags),
+            Ok(available) => {
+                let songs = found.entries.iter_mut().map(|entry| &mut entry.hit);
+                if show_copies(ctx.store, &available, songs).await.is_err() {
+                    return unavailable();
+                }
+                charts::tracks_response(chart, found, &available, &flags)
+            }
             Err(_) => return unavailable(),
         }
     };
@@ -6704,6 +6760,45 @@ pub(crate) async fn available_recordings(
         .filter(|state| state.available)
         .map(|state| (state.mbid, None))
         .collect())
+}
+
+/// Shows each song as the copy that plays. One that plays from another release than it was found
+/// on takes its titles from there.
+async fn show_copies<'a>(
+    store: &impl Store,
+    playable: &crate::catalogue::Playable,
+    songs: impl Iterator<Item = &'a mut crate::catalogue_search::TrackHit>,
+) -> Result<(), StoreError> {
+    let mut moved: Vec<_> = songs
+        .filter_map(|song| {
+            song.show_playing(playable);
+            (song.available && song.release.is_none()).then_some(song)
+        })
+        .collect();
+    let wanted: Vec<String> = (moved.iter())
+        .filter_map(|t| Some(format!("{} {}", t.mbid, t.release_mbid.as_ref()?)))
+        .collect();
+    if !wanted.is_empty() {
+        let titles = store.catalogue_titles(&wanted).await?;
+        moved.iter_mut().for_each(|t| t.set_title(&titles));
+    }
+    Ok(())
+}
+
+/// As [`show_copies`], for songs that already show the copy that plays.
+async fn name_releases(
+    store: &impl Store,
+    songs: &mut [crate::catalogue::TrackResponse],
+) -> Result<(), StoreError> {
+    let wanted: Vec<String> = (songs.iter())
+        .filter(|t| t.release.is_none())
+        .filter_map(|t| Some(format!("{} {}", t.mbid, t.release_mbid.as_ref()?)))
+        .collect();
+    if !wanted.is_empty() {
+        let titles = store.catalogue_titles(&wanted).await?;
+        songs.iter_mut().for_each(|t| t.set_title(&titles));
+    }
+    Ok(())
 }
 
 const SHOWN_COVER_GROUPS: usize = 100;
@@ -11034,7 +11129,7 @@ where
             Ok(items) => me_likes_import(ctx, claims, items).await,
             Err(resp) => resp,
         },
-        LikeTrack(target) => me_like_track(ctx, target, claims).await,
+        LikeTrack(target) => me_like_track(ctx, req, target, claims).await,
         UnlikeTrack(target) => me_unlike_track(ctx, target, claims).await,
         TasteList { .. } => me_taste_list(ctx, claims, binding).await,
         TastePut { .. } => me_taste_put(ctx, req, claims, binding).await,
@@ -11703,6 +11798,7 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     struct FakeStore {
+        like_editions: RefCell<HashMap<(String, String), crate::catalogue::Audio>>,
         taste_rows: RefCell<HashMap<(String, String, String), crate::preference_rows::TasteDbRow>>,
         taste_write_attempts: std::cell::Cell<usize>,
         preference_failure: std::cell::Cell<Option<(PreferenceFailure, &'static str)>>,
@@ -14325,6 +14421,40 @@ pub(crate) mod tests {
             rows.truncate(500);
             Ok(rows)
         }
+        async fn like_track(
+            &self,
+            user_id: &str,
+            target: &str,
+            copy: Option<&str>,
+            now: u64,
+        ) -> Result<Option<i64>, StoreError> {
+            use crate::target_identity::TargetKind::Track;
+            let found = copy.map(|copy| {
+                (self.browser_playable.borrow().iter())
+                    .find(|(mbid, a)| mbid == target && a.track_id.as_deref() == Some(copy))
+                    .map(|(_, audio)| audio.clone())
+            });
+            if found.as_ref().is_some_and(Option::is_none) {
+                return Ok(None);
+            }
+            let key = (user_id.to_string(), target.to_string());
+            let had = (self.taste_rows.borrow()).contains_key(&(
+                user_id.into(),
+                "track".into(),
+                target.into(),
+            ));
+            let love = crate::taste_signal::TasteSignal::Love;
+            let row = self
+                .taste_upsert(user_id, Track, target, love, None, now)
+                .await?;
+            let mut editions = self.like_editions.borrow_mut();
+            match found.flatten() {
+                Some(audio) => _ = editions.insert(key, audio),
+                None if !had => _ = editions.remove(&key),
+                None => {}
+            }
+            Ok(Some(row.created_at))
+        }
         async fn likes_list(
             &self,
             user_id: &str,
@@ -14332,15 +14462,26 @@ pub(crate) mod tests {
             if *self.fail_taste_read.borrow() {
                 return Err(StoreError);
             }
+            let editions = self.like_editions.borrow();
             let mut rows: Vec<_> = self
                 .taste_rows
                 .borrow()
                 .iter()
                 .filter(|((owner, _, _), row)| owner == user_id && row.signal == "love")
-                .map(|(_, row)| crate::preference_rows::LikeRow {
-                    created_at: row.created_at,
-                    kind: row.kind.clone(),
-                    target_id: row.target_id.clone(),
+                .map(|(_, row)| {
+                    let edition = editions.get(&(user_id.into(), row.target_id.clone()));
+                    crate::preference_rows::LikeRow {
+                        created_at: row.created_at,
+                        kind: row.kind.clone(),
+                        target_id: row.target_id.clone(),
+                        release_mbid: edition.and_then(|a| a.release.clone()),
+                        place: edition
+                            .and_then(|a| a.position)
+                            .map(|(medium_no, track_no)| crate::member_playlists::Place {
+                                medium_no,
+                                track_no,
+                            }),
+                    }
                 })
                 .collect();
             rows.sort_by_key(|row| std::cmp::Reverse(row.created_at));
@@ -25475,6 +25616,8 @@ pub(crate) mod tests {
     include!("search_playable_postgres_tests.rs");
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
     include!("plan_streams_postgres_tests.rs");
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    include!("song_likes_postgres_tests.rs");
 
     fn assert_play_bearer_refused(
         h: &Harness,
@@ -35126,6 +35269,57 @@ pub(crate) mod tests {
         assert_eq!(resp.status, 200, "{}", resp.body);
         let item: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
         assert_eq!(item["track_id"], "track-first");
+    }
+
+    #[test]
+    fn a_renumbered_song_stays_available_without_a_playback_index_unless_listed_twice() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        let (release, recording) = paged_ids(0xe1);
+        own_paged_track(&h, "u1", &release, &recording, 1, 9);
+        (h.store.catalogue_releases.borrow_mut()).push(crate::catalogue::ReleaseWithGroup {
+            row: crate::catalogue::ReleaseDbRow {
+                mbid: release.clone(),
+                title: "Paged".into(),
+                release_type: None,
+                year: None,
+                artist_mbid: None,
+                artist_name: None,
+            },
+            release_group_mbid: None,
+        });
+        let list = |numbers: &[i16]| {
+            let listed = numbers.iter().map(|n| crate::catalogue::ReleaseTrackDbRow {
+                recording_mbid: recording.clone(),
+                title: format!("Listed at {n}"),
+                duration_ms: None,
+                medium_no: Some(1),
+                track_no: Some(*n),
+                artist_mbid: None,
+                artist_name: None,
+            });
+            (h.store.catalogue_release_tracks.borrow_mut())
+                .insert(release.clone(), listed.collect());
+        };
+        let read = |number: i16| {
+            let path = format!("/v1/tracks/{recording}?release={release}&disc=1&track={number}");
+            let resp = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+            let song: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            (
+                resp.status,
+                song["title"].clone(),
+                song["available"].clone(),
+            )
+        };
+        // Saved at 1.2, and the release lists the song once, at 1.9.
+        list(&[9]);
+        assert_eq!(read(2), (200, "Listed at 9".into(), true.into()));
+        // Listed twice, the number says which one was saved.
+        list(&[4, 9]);
+        assert_eq!(read(9), (200, "Listed at 9".into(), true.into()));
+        assert_eq!(read(4), (200, "Listed at 4".into(), false.into()));
+        assert_eq!(read(2).0, 404);
     }
 
     #[test]
