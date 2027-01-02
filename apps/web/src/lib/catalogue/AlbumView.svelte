@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { openedBy } from '../interactions/opened-by.js';
 	import { artAt, artUrl } from '../library/art.js';
+	import { rowSelection } from '../library/playlist-rows.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { listener, ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
 	import { createSongLikes } from '../library/song-likes.svelte.js';
@@ -157,7 +158,11 @@
 		/>
 		{#snippet request(row: TrackRow)}
 			{@const track = trackOf.get(row.key)}
-			{#if track}<RequestButton {...albumTrackRequest(data, track)} />{/if}
+			{#if track}
+				{@const song = rowSelection({ ...track, release_mbid: track.release_mbid ?? album.release_mbid })}
+				{@const target = albumTrackRequest(data, track)}
+				<RequestButton {...target} {...(target.kind === 'recording' ? { mbid: song.mbid, release: song.releaseMbid, place: song.place } : {})} />
+			{/if}
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}

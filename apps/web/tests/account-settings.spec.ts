@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 async function mockAccount(page: Page) {
 	const settings: Record<string, unknown> = {
-		show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
+		show_unavailable: true, tailored_recommendations: true, mono_audio: false,
 		country: null, birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true
 	};
 	const puts: unknown[] = [];
@@ -67,19 +67,18 @@ test('notification choices and tailored recommendations persist, and the export 
 	await expect(page.getByText(/delete account/i)).toHaveCount(0);
 });
 
-test('audio settings save the quality and mono choices', async ({ page }) => {
+test('audio settings offer FLAC only and save the mono choice', async ({ page }) => {
 	const puts = await mockAccount(page);
 	await page.goto('/settings');
 	const audio = page.getByTestId('settings-audio');
-	await expect(audio.getByRole('radio', { name: /Data saver/ })).toBeEnabled();
-	await audio.getByRole('radio', { name: /Data saver/ }).check();
-	await expect.poll(() => puts.length).toBe(1);
+	await expect(audio).toContainText('Every song plays as lossless FLAC.');
+	await expect(audio.getByRole('radio')).toHaveCount(0);
+	await expect(page.getByText(/Data saver|Streaming quality/)).toHaveCount(0);
 	await audio.getByRole('switch', { name: 'Mono audio' }).click();
-	await expect.poll(() => puts.length).toBe(2);
+	await expect.poll(() => puts.length).toBe(1);
 	await page.reload();
-	await expect(audio.getByRole('radio', { name: /Data saver/ })).toBeChecked();
 	await expect(audio.getByRole('switch', { name: 'Mono audio' })).toHaveAttribute('aria-checked', 'true');
-	expect(puts).toEqual([{ streaming_quality: 'data_saver' }, { mono_audio: true }]);
+	expect(puts).toEqual([{ mono_audio: true }]);
 });
 
 for (const width of [360, 700, 1280]) {

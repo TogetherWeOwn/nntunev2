@@ -2,6 +2,8 @@
 	import '../design/signed-in.css';
 	import { goto } from '$app/navigation';
 	import { ownerOfItem, useListenerLoad } from '../listener/index.svelte.js';
+	import { rowSelection } from '../library/playlist-rows.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import { createSongLikes } from '../library/song-likes.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
@@ -22,11 +24,14 @@
 
 	let { mbid }: { mbid: string } = $props();
 	const trackLoad = useListenerLoad(() => mbid, async (owner, id, signal) => {
-		const track = await readTrack(owner, id, signal);
+		const [track] = await Promise.all([readTrack(owner, id, signal), catalogueVisibility.playableOnly()]);
 		if (!signal.aborted && owner.ensureCurrent()) openShared = track ? openAtSharedTime(player, track, signal) : undefined;
 		return track;
 	}, { missingOnNull: true });
-	const view = $derived(trackLoad.view);
+	const view = $derived.by(() => {
+		const current = trackLoad.view;
+		return current.kind === 'ready' && !current.data.available && !catalogueVisibility.showUnavailable ? { kind: 'hidden' as const } : current;
+	});
 	const songLikes = createSongLikes();
 
 	const player = getAppPlayer();
@@ -61,10 +66,11 @@
 			{#if track.year}<span>{track.year}</span>{/if}
 			{#if track.duration_ms}<span>{formatTrackDuration(track.duration_ms)}</span>{/if}
 		{/snippet}
-		{#snippet requestSong()}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/snippet}
+		{@const song = rowSelection(track)}
+		{#snippet requestSong()}<RequestButton kind="recording" mbid={song.mbid} release={song.releaseMbid} place={song.place} title={track.title} />{/snippet}
 		<CollectionHeader eyebrow="Song" title={track.title} artUrl={track.art_url} {meta} />
 		<ActionRow
-			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
+			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={track.available ? `Play ${track.title}` : 'Nothing to play yet'}
 			lead={track.available ? undefined : requestSong}
 			onplay={() => void play(track, current)} onpause={() => player.media.pauseCurrent()}
 			menu={[
@@ -96,6 +102,9 @@
 			{:else if view.kind === 'missing'}
 				<h1>We couldn’t find that song</h1>
 				<p>It may have moved, or the link is out of date. <a href="/home">Back to home</a></p>
+			{:else if view.kind === 'hidden'}
+				<h1>This song isn’t on NNTune yet</h1>
+				<p>You’ve chosen to hide songs we don’t have. <a href="/settings">Change this in Settings</a></p>
 			{:else if view.kind === 'error'}
 				<h1>This song didn’t load</h1>
 				<p>Something went wrong on our side.</p>
