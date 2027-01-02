@@ -135,7 +135,7 @@ export function createMediaController(
 	};
 	const starts = (done: Promise<void>) => press.done = done;
 	/** `awaited`: this start is still coming, also when it has to begin again for an edited queue. */
-	let pendingGrant: { trackId: string; retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; position: number; version: number; choices: QueueAuthority['choices']; awaited: () => boolean; atEnd?: () => boolean; edited?: Edited; stepped?: boolean; fromPlay: boolean } | undefined;
+	let pendingGrant: { trackId: string; retry: boolean; advisory: boolean; autoAdvance: boolean; intent: number; position: number; version: number; choices: QueueAuthority['choices']; awaited: () => boolean; atEnd?: () => boolean; edited?: Edited; stepped?: boolean; approved?: boolean; replayPick?: () => Promise<void>; fromPlay: boolean } | undefined;
 	/** Takes down the song whose play the API has replaced with one that an edit left unused. It waits for the start that follows the edit. */
 	let retireReplaced: (() => void) | undefined;
 	let pendingPlay: { result: Promise<PlayOutcome>; finish: (outcome: PlayOutcome) => void } | undefined;
@@ -366,6 +366,13 @@ export function createMediaController(
 	 */
 	function playCurrent(refused?: () => Promise<void> | undefined, allowOffline = !refused, accepted?: () => void): Promise<void> {
 		if (selection?.prepare) {
+			// A Pause invalidates the approval, but a subsequent Play still belongs to the pending pick.
+			const pick = pendingGrant;
+			if (accepted && !press.plays && pick?.replayPick && !pick.approved && pick.choices === queue.choices &&
+				pick.version === attachmentVersion && pick.position === positionIntent && !pick.stepped) {
+				accepted();
+				return pick.replayPick();
+			}
 			if (current?.audio.paused || hasEnded()) settleReplaced();
 			const base = queue.snapshot;
 			const id = currentTrack(base)?.id;
@@ -386,7 +393,7 @@ export function createMediaController(
 				}
 				const target = transportTarget();
 				if (target && (target.audio.paused || target.audio.ended) && !target.audio.error) {
-					if (grantBusy()) return Promise.resolve();
+					if (opening()) return Promise.resolve();
 					accepted?.();
 					const done = preparePlay(id, target.matches, () => startCurrent(false), {
 						onSuperseded: () => reopenSuperseded(target, undefined, refused),
@@ -442,9 +449,17 @@ export function createMediaController(
 			const next = pick(), target = next && currentTrack(next);
 			const evidence = next === chosen && source.isCurrent() ? source
 				: target && queue.sourceForQueuedPlay(target.id, resolveStreamUrl(target) || undefined);
-			return next && evidence ? () => start(next, evidence, brings ? undefined : startNow) : undefined;
+			return next && evidence ? () => begin(next, evidence) : undefined;
 		};
-		return selection?.reclaim?.('pick', async () => { await startNow()?.(); }, pick) ?? starts(start(chosen, source, brings ? undefined : startNow));
+		const begin = (next: QueueState, evidence: QueuedPlaySource) => {
+			const before = pendingGrant;
+			const done = start(next, evidence, brings ? undefined : startNow);
+			if (kind === 'pick' && pendingGrant && pendingGrant !== before) pendingGrant.replayPick = replay;
+			return done;
+		};
+		const resume = async () => { await startNow()?.(); };
+		const replay = () => selection?.reclaim?.('pick', resume, pick) ?? starts(resume());
+		return selection?.reclaim?.('pick', resume, pick) ?? starts(begin(chosen, source));
 	}
 
 	/** Play was pressed, or the song before has ended, and the start that this asked for has no answer yet. */
@@ -479,7 +494,8 @@ export function createMediaController(
 		const transport = selection.prepare && transportTarget();
 		if (transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
 			transport.matches(() => queue.snapshot === base)) {
-			if (grantBusy()) return;
+			// Keep reporting the start to Connect while native play() settles, but let Next supersede it.
+			if (grantBusy() && !pendingGrant?.approved) return;
 			const target = currentTrack(next);
 			const source = target && queue.sourceForQueuedPlay(target.id);
 			if (!source?.isCurrent()) return;
@@ -671,6 +687,7 @@ export function createMediaController(
 		pendingGrant = request;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => {
+				request.approved = true;
 				// The resume grant is complete. Native play() can still be pending at
 				// ended, when the next track needs its own grant.
 				if (retry && pendingGrant === request) pendingGrant = undefined;

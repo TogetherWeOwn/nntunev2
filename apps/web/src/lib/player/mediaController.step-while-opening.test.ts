@@ -172,3 +172,64 @@ test.each(['pause', 'pick', 'clear', 'account switch'] as const)('%s wins over P
 	expect([opened(fixture), fixture.sounded]).toEqual([['first', ...picked], picked]);
 	if (interruption === 'pause') expect(selected(fixture)).toBe('second');
 });
+
+test.each([false, true])('Play after Pause supersedes a pending resume (Next: %s)', async (next) => {
+	const fixture = selectedSong();
+	const { media } = fixture;
+	await media.playCurrent();
+	media.pauseCurrent();
+	const grant = fixture.delayGrant();
+	const resume = media.playCurrent();
+	await grant.started;
+	media.pauseCurrent();
+	const replay = media.playCurrent();
+	if (next) media.nextFromQueue('system');
+	grant.reply(undefined);
+	await Promise.all([resume, replay]);
+	const wanted = next ? 'second' : 'first';
+	await vi.waitFor(() => expect(fixture.sounded).toEqual(['first', wanted]));
+	expect(selected(fixture)).toBe(wanted);
+	expect(media.audio?.paused).toBe(false);
+});
+
+test('Next while native play is settling after approval starts the next song', async () => {
+	const fixture = selectedSong();
+	const { media } = fixture;
+	const attach = media.attach;
+	const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+	media.attach = (audio) => {
+		const detach = attach(audio);
+		const play = audio.play.bind(audio);
+		audio.play = async () => {
+			await play();
+			started.resolve();
+			await finish.promise;
+		};
+		return detach;
+	};
+	const opening = media.playCurrent();
+	await started.promise;
+	media.nextFromQueue('system');
+	finish.resolve();
+	await opening;
+	await vi.waitFor(() => expect(fixture.sounded).toEqual(['first', 'second']));
+	expect(selected(fixture)).toBe('second');
+	expect(media.audio?.paused).toBe(false);
+});
+
+test('Play after pausing a pending pick', async () => {
+	const fixture = selectedSong();
+	const { media, player } = fixture;
+	await media.playCurrent();
+	const grant = fixture.delayGrant();
+	player.playQueued(1);
+	await grant.started;
+	media.pauseCurrent();
+	const replay = media.playCurrent();
+	grant.reply(undefined);
+	await replay;
+	await settled();
+	expect(fixture.sounded).toEqual(['first', 'second']);
+	expect(selected(fixture)).toBe('second');
+	expect(media.audio?.paused).toBe(false);
+});
