@@ -1,6 +1,6 @@
 import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
-import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { createBrowserPlaybackGrant, receiptFor, type BrowserPlaybackSource, type GrantOpenHooks } from './browserPlaybackGrant.js';
 import { protectedPlayerAllowed } from './protected/capability.js';
 import { parseSolo, type SoloDevice, type UnsyncedDevice } from './devicesApi.js';
 
@@ -16,13 +16,19 @@ export function createBrowserPlaybackSession(
 	const api = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
 	const protectedStarter = protectedPlayerAllowed(binding)
 		? import('./protected/start.js').then(({ createProtectedStarter }) =>
-			createProtectedStarter((...args) => api.fetchPlayPiece(...args))).catch(() => undefined)
+			createProtectedStarter((...args) => api.fetchPlayPiece(...args), releaseWhenIdle, () => opens > 0)).catch(() => undefined)
 		: undefined;
+	let opens = 0, releasing: ReturnType<typeof setTimeout> | undefined;
+	/** After the caller has reported the failure or begun its next start, because the pause that follows cancels both. */
+	function releaseWhenIdle() {
+		clearTimeout(releasing);
+		if (protectedStarter) releasing = setTimeout(() => { if (!opens) void protectedStarter.then((starter) => starter?.release()); });
+	}
 	// The next song's play is opened before the current one ends, and from then on the API knows only that one.
 	let newest: { trackId: string; playId: string } | undefined;
 	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance, beside }, signal) => {
-		const post = (clientPub?: string) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
-			auto_advance: autoAdvance, ...(beside && { beside: true as const }), ...(clientPub && { client_pub: clientPub }) }, signal);
+		const post = (clientPub?: string, protocol?: number) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
+			auto_advance: autoAdvance, ...(beside && { beside: true as const }), ...(clientPub && { client_pub: clientPub, protocol }) }, signal);
 		const starter = protectedStarter && await protectedStarter;
 		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
 		const { status, data } = started?.reply ?? await post();
@@ -102,12 +108,30 @@ export function createBrowserPlaybackSession(
 				}
 			});
 		},
-		open(trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void, playId?: string,
-			onDiscarded?: () => void, autoAdvance?: boolean, onMissing?: () => void, beside?: boolean, onOffline?: () => void) {
+		open(
+			trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void,
+			{ playId, autoAdvance, beside, onDispatched, onIssued, onDiscarded, onMissing, onOffline }:
+				{ playId?: string; autoAdvance?: boolean; beside?: boolean } & GrantOpenHooks = {}
+		) {
+			opens += 1;
+			clearTimeout(releasing);
+			let under = true;
+			const settle = () => { if (under) opens -= 1; under = false; };
 			return serialize(() => grant.open({ trackId, playId, autoAdvance, beside }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
-			}, publish, onDiscarded, onMissing, onOffline));
+			}, (source) => {
+				settle();
+				publish(source);
+			}, { onDispatched, onIssued, onDiscarded, onMissing, onOffline })).then((published) => {
+				settle();
+				if (!published) releaseWhenIdle();
+				return published;
+			}, (error) => {
+				settle();
+				releaseWhenIdle();
+				throw error;
+			});
 		},
 		/**
 		 * Whether the API would start this track here now, or with `playId` let that play go on. It changes nothing there.

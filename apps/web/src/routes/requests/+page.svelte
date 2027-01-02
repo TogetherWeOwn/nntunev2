@@ -15,7 +15,7 @@
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
 		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel, createdNotice, REQUEST_COST_NOTE,
-		requestArt, requestChip, requestLibraryHref
+		requestArt, requestChip, requestAlbumHref
 	} from '#lib/trackRequests.js';
 
 	const account = observeAccountSession(clear);
@@ -282,7 +282,7 @@
 	{@const hint = trackRequestHint(state)}
 	{@const tone = primary ? 'nt-button' : 'nt-button nt-button--ghost'}
 	{#if next === 'available'}
-		<a class={tone} href="/library" aria-label={`Play ${title} from your library`}>Play</a>
+		<a class={tone} href={kind === 'release' ? `/album/${mbid}` : '/library'} aria-label={`Play ${title} from your library`}>Play</a>
 	{:else if next === 'requested'}
 		<span class="request">
 			{#if hint}<span class="hint">{hint}</span>{/if}
@@ -433,7 +433,7 @@
 						<tbody>
 							{#each summary.requests as row (row.id)}
 								{@const chip = requestChip(row)}
-								{@const href = requestLibraryHref(row)}
+								{@const href = requestAlbumHref(row)}
 								<tr>
 									<th scope="row">
 										<div class="who">

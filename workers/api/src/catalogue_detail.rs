@@ -14,11 +14,13 @@ use tokio_postgres::{
 };
 
 use crate::{
-    catalogue::{display_title_join, release_art_path, track_title, Audio, Playable},
+    catalogue::{
+        display_title_join, release_art_path, track_title, Audio, Playable, ReleasePosition,
+    },
     catalogue_credit::{Credit, Credited, Credits},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 const TOP_TRACKS: usize = 10;
@@ -183,16 +185,20 @@ const GROUP_EDITIONS_SQL: &str = concat!(
     display_title_join!(),
     " ORDER BY kept.year ASC NULLS LAST, kept.mbid::text, t.medium_no, t.track_no"
 );
+// A group asks for its editions in display order. A release asks for its own edition only.
 const GROUPS_EDITIONS_SQL: &str = "WITH rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.year, \
          array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings, \
          array_agg(t.medium_no ORDER BY t.medium_no, t.track_no) AS media, \
          array_agg(t.track_no ORDER BY t.medium_no, t.track_no) AS numbers \
        FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-       WHERE r.release_group_mbid = ANY($1::text[]::uuid[]) GROUP BY r.release_group_mbid, r.mbid, r.year), \
+       WHERE r.release_group_mbid = ANY(ARRAY(SELECT unnest($1::text[]::uuid[]) UNION ALL \
+         SELECT release_group_mbid FROM mb_release WHERE mbid = ANY($1::text[]::uuid[]))) \
+       GROUP BY r.release_group_mbid, r.mbid, r.year), \
      ed AS (SELECT rel.*, cardinality(recordings) AS n, row_number() OVER (PARTITION BY gid \
            ORDER BY year ASC NULLS LAST, cardinality(recordings), mbid::text) AS k FROM rel), \
      kept AS (SELECT * FROM (SELECT ed.*, sum(n) OVER (PARTITION BY gid ORDER BY k) AS upto FROM ed) e \
-       WHERE k = 1 OR (k <= 200 AND upto <= 6000)) \
+       WHERE (gid = ANY($1::text[]::uuid[]) AND (k = 1 OR (k <= 200 AND upto <= 6000))) \
+          OR mbid = ANY($1::text[]::uuid[])) \
      SELECT kept.gid::text AS gid, kept.mbid::text AS release, kept.year, \
        kept.recordings::text[] AS recordings, kept.media, kept.numbers \
      FROM kept ORDER BY kept.gid, kept.year ASC NULLS LAST, kept.mbid::text";
@@ -413,21 +419,32 @@ pub struct AlbumPage {
 impl Edition {
     /// The copy this release plays for `track`.
     pub fn audio<'a>(&self, available: &'a Playable, track: &AlbumTrack) -> Option<&'a Audio> {
-        let repeated = self.tracks.iter().filter(|t| t.mbid == track.mbid).nth(1);
-        let position = (repeated.is_some() && track.medium_no > 0)
-            .then_some((track.medium_no, track.track_no));
-        available.exact(&track.mbid, &self.release, position)
+        ReleasePosition {
+            release: &self.release,
+            recording: &track.mbid,
+            medium_no: track.medium_no,
+            track_no: track.track_no,
+        }
+        .audio(available)
     }
 }
 
 impl AlbumPage {
-    pub fn playable_tracks(self, available: &Playable) -> HashSet<String> {
-        let (_, tracks, _) = self.resolve(available);
-        tracks
-            .into_iter()
-            .filter(|t| t.available)
-            .map(|t| t.mbid)
-            .collect()
+    /// The positions of `release` that its own page can't play, or `None` without such an edition.
+    pub(crate) fn unplayable(
+        &self,
+        release: &str,
+        available: &Playable,
+    ) -> Option<Vec<&AlbumTrack>> {
+        let edition =
+            (self.editions.iter()).find(|e| !e.tracks.is_empty() && e.release == release)?;
+        let silent = |t: &&AlbumTrack| edition.audio(available, t).is_none();
+        Some(edition.tracks.iter().filter(silent).collect())
+    }
+
+    /// Whether some edition here plays one of its songs.
+    pub(crate) fn plays(&self, available: &Playable) -> bool {
+        (self.editions.iter()).any(|e| (e.tracks.iter()).any(|t| e.audio(available, t).is_some()))
     }
 
     fn track_mbids(&self) -> impl Iterator<Item = &str> {
@@ -703,7 +720,9 @@ pub(crate) fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
 pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Titles, Error> {
     static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let sql = (crate::catalogue::track_titles(db).await).shown(&RECORDED, TITLES_SQL);
-    let rows = db.query_typed(sql, &[(&wanted, Type::TEXT_ARRAY)]).await?;
+    let rows = db
+        .query_with_overlays(sql, &[(&wanted, Type::TEXT_ARRAY)])
+        .await?;
     rows.iter()
         .map(|row| {
             Ok((
@@ -952,7 +971,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
     static RECORDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let sql = (crate::catalogue::track_titles(db).await).shown(&RECORDED, GROUP_EDITIONS_SQL);
     let rows = db
-        .query_typed(sql, &[param(&hit.mbid.as_str()), param(mbid)])
+        .query_with_overlays(sql, &[param(&hit.mbid.as_str()), param(mbid)])
         .await?;
     let mut editions: Vec<Edition> = Vec::new();
     for row in &rows {
@@ -1250,7 +1269,7 @@ mod tests {
             Audio {
                 release: Some(FIRST.into()),
                 track_id: None,
-                position: None,
+                position: Some((1, 1)),
             },
         )]
         .into_iter()
@@ -1346,7 +1365,7 @@ mod tests {
                     let audio = Audio {
                         release: Some((*release).into()),
                         track_id: None,
-                        position: None,
+                        position: Some((1, 1)),
                     };
                     ((*recording).into(), audio)
                 })

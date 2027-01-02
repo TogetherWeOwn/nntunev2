@@ -1,5 +1,5 @@
 import { SECURITY_HEADERS } from '../security/headers.js';
-import { rayReference, REQUEST_ID_HEADER } from '../shell/toasts.js';
+import { rayReference, REQUEST_ID_HEADER } from '../api/errors.js';
 
 export function startWebRequest(request: Request, start = Date.now()) {
 	const ray = rayReference(request.headers.get('cf-ray'));

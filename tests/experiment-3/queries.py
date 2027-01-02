@@ -4,6 +4,7 @@ Names come from the made-up catalogue, so most searches have many equally good a
 word, a few letters, a title that a hundred songs share.
 """
 import random
+from collections.abc import Iterator
 from urllib.parse import urlencode
 
 from catalog import COMMON, MADE_UP, OTHER, artist_name, words
@@ -11,7 +12,7 @@ from catalog import COMMON, MADE_UP, OTHER, artist_name, words
 rng = random.Random(2026)
 
 
-def title(n=None):
+def title(n: int | None = None):
     return words(rng, n or rng.choice((1, 2, 2, 3, 3, 4)), 0.8).lower()
 
 
@@ -19,12 +20,12 @@ def artist():
     return artist_name(int(1_200_000 * (0.02 + 0.98 * rng.random()) ** 3)).lower()
 
 
-def typo(text):
+def typo(text: str):
     i = rng.randrange(1, len(text) - 1)
     return text[:i] + rng.choice(("", text[i + 1] + text[i], "e")) + text[i + rng.choice((1, 2)):]
 
 
-def made():
+def made() -> Iterator[tuple[str, str]]:
     yield from (("letters", w[:2]) for w in COMMON[:120:4])
     yield from (("letters", t) for w in COMMON[:40:2] for t in (w[:3], w + " ") if len(t.strip()) > 1)
     yield from (("letters", f"the {c}") for c in "abdlsw")
@@ -62,7 +63,8 @@ def main():
     for n, (kind, q) in enumerate(made()):
         if not 2 <= len(" ".join(q.split())) <= 100:
             continue
-        extra = ({}, {}, {}, {"type": ("track", "album", "artist")[n // 5 % 3], "limit": 25}, {"playable": 1})[n % 5]
+        options: tuple[dict[str, str | int], ...] = ({}, {}, {}, {"type": ("track", "album", "artist")[n // 5 % 3], "limit": 25}, {"playable": 1})
+        extra = options[n % 5]
         print(f"{kind}\t{urlencode({'q': q, **extra})}")
 
 

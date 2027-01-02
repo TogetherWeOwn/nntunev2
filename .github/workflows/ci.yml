@@ -255,6 +255,8 @@ jobs:
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test the public edge TTFB probe offline
         run: python3 scripts/test_public_edge_ttfb.py
+      - name: Test which recording corrections are left for review
+        run: python3 scripts/test_metadata_correction.py
       - name: Test the Boat kit offline
         run: python3 scripts/test_boat_kit.py
       - name: Test bounded process-group cleanup
@@ -368,6 +370,7 @@ jobs:
           python3 .github/scripts/test_migrations_gate_manifest_shape.py
           python3 .github/scripts/test_migrations_gate_renamed_from.py
           python3 .github/scripts/test_migrations_gate_root_traversal.py
+          python3 -I -B -m unittest discover -s .github/scripts -p test_sql_lex.py
           python3 .github/scripts/test_migrations_rename_check.py
           python3 .github/scripts/test_migration_snapshot.py
           python3 .github/scripts/test_apply_migration.py
@@ -407,6 +410,8 @@ jobs:
         run: python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref "$MIGRATIONS_BASE_REF"
       - name: Test the check
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_migration_rollback_safe.py
+      - name: Test the production and mirror migration checks
+        run: python3 -I -B -m unittest discover -s .github/scripts -p 'test_*_live_check.py'
 
   billing-pool-fixture:
     name: billing-pool-fixture
@@ -658,6 +663,8 @@ jobs:
         run: python3 -I containers/genre-mirror/tests/test_rollup.py
       - name: Run inert synthetic genre refresh SQL tests
         run: python3 -I containers/genre-mirror/tests/test_refresh_synthetic.py
+      - name: Run offline genre input boundary tests
+        run: python3 -I containers/genre-mirror/tests/test_offline_boundaries.py
       - name: Run MB release-search bench plan-check tests
         run: python3 -I workers/mb/bench/test_search_bench.py
 
@@ -805,6 +812,13 @@ jobs:
           python3 workers/api/tests/test_check_runtime_privileges.py
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
+      - name: Check the API's mirror SQL on large tables and a compilation album
+        if: matrix.leg == 'schema'
+        run: |
+          python3 workers/api/tests/check_mirror_statements.py
+          python3 workers/api/tests/test_check_mirror_statements.py
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
       - name: Rehearse private trial role isolation on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_role_preflight.py
@@ -816,6 +830,9 @@ jobs:
       - name: Qualify the dormant stock PostgreSQL trial target
         if: matrix.leg == 'schema'
         run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing --ecr-public
+      - name: Rehearse recovery from an interrupted private trial setup
+        if: matrix.leg == 'schema'
+        run: python3 -B workers/api/tests/fixtures/test_private_trial_setup_recovery.py
       - name: Install Rust
         uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -876,6 +893,12 @@ jobs:
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::mirror_postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::position_postgres_tests::
           python3 workers/api/tests/run_postgres_tests.py request_fulfilment::release_postgres_tests::
+      - name: Exercise ingest checkpoints on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        env:
+          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
+        run: |
+          python3 workers/api/tests/run_postgres_tests.py --crate ingest checkpoint::
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -903,7 +926,8 @@ jobs:
         run: |
           set -euo pipefail
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_search_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_metadata_ci TEMPLATE nntune_ci'
           python3 workers/api/tests/run_postgres_tests.py handlers::tests::search_playable::
       - name: Exercise the streams of a plan and of a service account on disposable PostgreSQL
         if: matrix.leg == 'retry'
@@ -1006,7 +1030,9 @@ jobs:
             '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
-        run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+        run: |
+          env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
+          python3 workers/api/tests/run_postgres_tests.py --check mb
       - name: Execute atomic registration PostgreSQL acceptance
         if: matrix.leg == 'retry'
         run: |
@@ -1034,6 +1060,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --manifest-path workers/mb/Cargo.toml --all-targets
       - run: cargo clippy --locked --manifest-path workers/mb/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path workers/mb/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
 
@@ -1078,6 +1105,7 @@ jobs:
       - name: Every PostgreSQL test has a CI step that runs it
         run: python3 workers/api/tests/run_postgres_tests.py --check ingest
       - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
       - run: cargo fmt --manifest-path workers/ingest/Cargo.toml -- --check
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
 
@@ -1246,6 +1274,17 @@ jobs:
           docker run --pull=never --rm --network none
           -v "$GITHUB_WORKSPACE:/src:ro"
           mb-import:ci bash /src/containers/mb-import/tests/test_readiness.sh
+      # Both start their own primaries. The first takes a network namespace that holds only loopback, as `isolated` says.
+      - name: Prove the placement coordinator and its claim binding on disposable primaries
+        run: |
+          placement() { docker run --pull=never --rm --network none -v "$GITHUB_WORKSPACE:/src:ro" mb-import:ci "$@"; }
+          placement bash /src/containers/mb-import/tests/test_placement_primary.sh isolated
+          placement bash /src/containers/mb-import/tests/test_placement_claim_binding.sh
+      - name: Prove placement coordinator grants on a disposable primary and standby
+        run: >-
+          docker run --pull=never --rm --network none
+          -v "$GITHUB_WORKSPACE:/src:ro"
+          mb-import:ci bash /src/containers/mb-import/tests/test_placement_coordinator.sh
       - name: Prove atomic CC0 refresh on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
@@ -1306,8 +1345,12 @@ jobs:
           python3 -B /src/containers/mb-import/tests/test_live_replay.py -v
           ReplayTest.test_postgres_waits_for_publication_and_blocks_new_admission
           ReplayTest.test_postgres_rollback_retry_and_replay_noop
+          ReplayTest.test_postgres_compact_replay_shows_what_changed
           ReplayTest.test_postgres_recheck_requires_a_matching_publication
           ReplayTest.test_postgres_replay_keeps_each_release_disambiguation
+          ReplayTest.test_postgres_compact_link_backfill_invalidates_build
+          ReplayTest.test_postgres_compact_rebuild_after_title_clear
+          ReplayTest.test_postgres_compact_clear_withdraws_active_titles
           ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
           ReplayTest.test_postgres_titles_reach_a_store_seeded_without_names
           ReplayTest.test_postgres_replay_stops_only_while_the_mirror_may_hold_unconfirmed_titles
@@ -1362,6 +1405,8 @@ jobs:
           node --check .github/scripts/test_site_app.mjs
           node --check e2e/scripts/preview-signed-in-shots.mjs
           node --test e2e/scripts/preview-signed-in-shots.test.mjs
+      - name: Unit-test the library likes verification (offline)
+        run: node --test verification/library/model.test.ts verification/library/benchmark.test.mjs
       - name: Unit-test the production secret-shape guard
         run: node --test ci/test-check-production-secrets-shape.mjs
       - name: Run the production secret-shape gate on the committed config

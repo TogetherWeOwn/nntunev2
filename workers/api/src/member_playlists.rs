@@ -49,6 +49,8 @@ pub enum Command<'a> {
     Delete(&'a str),
     Duplicate(&'a str),
     AddTracks(&'a str, Vec<String>),
+    Enhance(&'a str, String, Vec<String>),
+    UndoEnhance(&'a str, String),
     RemoveTrack(&'a str, String),
     /// The new order, and the hash of the order it changes. If another device has saved a different one since, nothing changes.
     Reorder(&'a str, Vec<String>, Option<String>),
@@ -59,6 +61,8 @@ pub enum Command<'a> {
     RenameFolder(&'a str, String),
     DeleteFolder(&'a str),
     Import(Vec<ImportRow>),
+    /// A create or duplicate that answers with the playlist it already made when its key is sent again.
+    Once(Vec<u8>, Box<Command<'a>>),
 }
 
 pub enum Outcome {
@@ -106,6 +110,7 @@ macro_rules! summary {
          'track_count', (SELECT count(*) FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), \
          'cover_url', CASE WHEN p.cover IS NULL THEN NULL \
            ELSE '/v1/playlist-covers/' || p.id || '/' || p.cover_version END, \
+         'cover_version', p.cover_version, \
          'daylist', CASE WHEN starts_with(p.import_key, ' daylist:') THEN substr(p.import_key, 10) END, \
          'updated_at', p.updated_at)"
     };
@@ -145,7 +150,7 @@ const SAVED_DAYLIST: &str = concat!(
 const READ_PUBLIC: &str = concat!(
     "SELECT ((",
     summary!(),
-    " - 'folder_id' - 'daylist') || ",
+    " - 'folder_id' - 'daylist' - 'cover_version') || ",
     track_list!(),
     ")::text FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.id = $1 AND p.is_public AND u.deleting_at IS NULL"
@@ -154,7 +159,7 @@ const SEARCH_PUBLIC: &str = concat!(
     "SELECT COALESCE(jsonb_agg(s.summary ORDER BY s.prefix DESC, s.updated_at DESC, s.id), '[]'::jsonb)::text \
      FROM (SELECT p.id, p.updated_at, starts_with(lower(p.name), $2) AS prefix, (",
     summary!(),
-    " - 'folder_id' - 'daylist') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
+    " - 'folder_id' - 'daylist' - 'cover_version') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.is_public AND u.deleting_at IS NULL \
        AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE position(w IN lower(p.name)) = 0) \
      ORDER BY prefix DESC, p.updated_at DESC, p.id LIMIT $3) s"
@@ -196,6 +201,15 @@ const DUPLICATE: &str = "INSERT INTO public.member_playlists \
 const COPY_TRACKS: &str =
     "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
     SELECT $2, track_mbid, position, $3 FROM public.member_playlist_tracks WHERE playlist_id = $1";
+const MADE_BY: &str = concat!(
+    "SELECT ",
+    summary!(),
+    "::text FROM public.member_playlist_requests r \
+     JOIN public.member_playlists p ON p.id = r.playlist_id AND p.user_id = r.user_id \
+     WHERE r.user_id = $1 AND r.request_key = $2"
+);
+const KEEP_REQUEST: &str =
+    "INSERT INTO public.member_playlist_requests (user_id, playlist_id, request_key) VALUES ($1, $2, $3)";
 const APPEND: &str =
     "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
     SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
@@ -204,6 +218,22 @@ const APPEND: &str =
       FROM unnest($2::text[]) WITH ORDINALITY AS u(mbid, ord) ORDER BY u.mbid, u.ord) m \
     WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks t \
       WHERE t.playlist_id = $1 AND t.track_mbid = m.mbid)";
+// The account fence serializes all writes before these statements run.
+const CLAIM_BATCH: &str = "INSERT INTO public.member_playlist_batches (playlist_id, request_key) \
+    VALUES ($1, $2) ON CONFLICT DO NOTHING";
+const BATCH_TRACKS: &str = "SELECT jsonb_build_object('added_mbids', ARRAY(SELECT track_mbid \
+    FROM public.member_playlist_tracks WHERE playlist_id = $1 AND enhance_key = $2 ORDER BY position))::text";
+const ENHANCE: &str = "INSERT INTO public.member_playlist_tracks \
+    (playlist_id, track_mbid, position, added_at, enhance_key) \
+    SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
+      WHERE playlist_id = $1) + row_number() OVER (ORDER BY m.ord) - 1, $3, $4 \
+    FROM (SELECT DISTINCT ON (u.mbid) u.mbid, u.ord \
+      FROM unnest($2::text[]) WITH ORDINALITY AS u(mbid, ord) ORDER BY u.mbid, u.ord) m \
+    WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks t \
+      WHERE t.playlist_id = $1 AND t.track_mbid = m.mbid)";
+const UNDO_ENHANCE: &str = "DELETE FROM public.member_playlist_tracks \
+    WHERE playlist_id = $1 AND enhance_key = $2";
+
 const REMOVE: &str =
     "DELETE FROM public.member_playlist_tracks WHERE playlist_id = $1 AND track_mbid = $2";
 const IS_PERMUTATION: &str = "SELECT (SELECT count(*) FROM unnest($2::text[])) \
@@ -389,7 +419,10 @@ pub async fn execute(
     if account.map_err(|_| StoreError)?.is_none() {
         return Ok(Outcome::NotFound);
     }
-    let outcome = write(&tx, user, now, cmd).await?;
+    let outcome = match cmd {
+        Command::Once(key, cmd) => once(&tx, user, now, &key, *cmd).await?,
+        cmd => write(&tx, user, now, cmd).await?,
+    };
     if matches!(outcome, Outcome::Done(_)) {
         tx.commit().await.map_err(|_| StoreError)?;
     }
@@ -533,6 +566,51 @@ async fn write(
             }
             return playlist(tx, user, id).await;
         }
+        Command::Enhance(id, key, tracks) => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            let args = [text(&id), text(&key)];
+            // A consumed key stays consumed even after Undo or individual removals.
+            if changed(tx, CLAIM_BATCH, &args).await? {
+                tx.execute_typed(
+                    ENHANCE,
+                    &[
+                        text(&id),
+                        (&tracks, Type::TEXT_ARRAY),
+                        (&now, Type::INT8),
+                        text(&key),
+                    ],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                if count(tx, COUNT_TRACKS, id).await? > MAX_TRACKS as i64 {
+                    return Ok(Outcome::Invalid("playlist is full"));
+                }
+                if let Some(why) = over_track_limit(tx, user).await? {
+                    return Ok(Outcome::Invalid(why));
+                }
+            }
+            let mut body = document(tx, READ, &[text(&user), text(&id)])
+                .await?
+                .ok_or(StoreError)?;
+            body["added_mbids"] =
+                document(tx, BATCH_TRACKS, &args).await?.ok_or(StoreError)?["added_mbids"].clone();
+            Outcome::Done(body)
+        }
+        Command::UndoEnhance(id, key) => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            tx.execute_typed(UNDO_ENHANCE, &[text(&id), text(&key)])
+                .await
+                .map_err(|_| StoreError)?;
+            Outcome::Done(
+                document(tx, READ, &[text(&user), text(&id)])
+                    .await?
+                    .ok_or(StoreError)?,
+            )
+        }
         Command::RemoveTrack(id, mbid) => {
             if !touch(tx, user, id, now).await? {
                 return Ok(Outcome::NotFound);
@@ -641,8 +719,32 @@ async fn write(
         | Command::Read(_)
         | Command::ReadPublic(_)
         | Command::SearchPublic { .. }
-        | Command::ReadCover(_) => return Err(StoreError),
+        | Command::ReadCover(_)
+        | Command::Once(..) => return Err(StoreError),
     })
+}
+
+/// The caller holds the account's row lock, so two sends of one request cannot both miss.
+async fn once(
+    tx: &impl PgQuery,
+    user: &str,
+    now: i64,
+    key: &[u8],
+    cmd: Command<'_>,
+) -> Result<Outcome, StoreError> {
+    let args = [text(&user), (&key, Type::BYTEA)];
+    if let Some(made) = document(tx, MADE_BY, &args).await? {
+        return Ok(Outcome::Done(made));
+    }
+    let outcome = write(tx, user, now, cmd).await?;
+    if let Outcome::Done(made) = &outcome {
+        let id = made["id"].as_str().ok_or(StoreError)?;
+        let args = [text(&user), text(&id), (&key, Type::BYTEA)];
+        if !changed(tx, KEEP_REQUEST, &args).await? {
+            return Err(StoreError);
+        }
+    }
+    Ok(outcome)
 }
 
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]

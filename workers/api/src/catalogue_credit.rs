@@ -3,12 +3,17 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Type;
 
-use crate::{handlers::StoreError, postgres::PgQuery};
+use crate::{
+    handlers::StoreError,
+    postgres::{MirrorQuery, PgQuery},
+};
 
 const CREDITS_SQL: &str = "SELECT recording_mbid::text AS recording, artist_mbid::text AS mbid, \
      credited_name AS name, join_phrase \
      FROM public.mb_recording_credit \
      WHERE recording_mbid = ANY($1::text[]::uuid[]) ORDER BY recording_mbid, position";
+
+const PACKED_CREDITS_SQL: &str = include_str!("compact_credits.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreditedArtist {
@@ -85,7 +90,11 @@ impl Credits {
             return Ok(Self::default());
         }
         let rows = db
-            .query_typed(CREDITS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
+            .query_mirror(
+                CREDITS_SQL,
+                PACKED_CREDITS_SQL,
+                &[(&recordings, Type::TEXT_ARRAY)],
+            )
             .await
             .map_err(|_| StoreError)?;
         rows.iter()

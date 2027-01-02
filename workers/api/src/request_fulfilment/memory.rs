@@ -54,15 +54,25 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// `track` under its own barcode, as `id@upc/disc`.
+fn barcode_key(track: &SourceTrack) -> Option<String> {
+    let upc = track.upc.as_ref()?.as_str();
+    let disc = track.disc_number.unwrap_or(0);
+    Some(format!("{}@{upc}/{disc}", track.source_id))
+}
+
 #[derive(Default)]
 pub struct MemoryMirror {
     /// Set to answer as one connection does. Otherwise every ask is answered at once.
     pub connection: Option<Connection>,
     pub hints: BTreeMap<String, TargetHints>,
+    /// By source id, or by `id@upc/disc`. As in `match_track`, only a barcode
+    /// gives a [`MatchOutcome::Match`], so one under a bare id is ignored.
     pub outcomes: BTreeMap<String, MatchOutcome>,
     pub reject_albums: bool,
     pub album_edition: Option<super::AlbumMatch>,
     pub carriers: Vec<String>,
+    /// By `id@upc/disc`.
     pub barcodes: BTreeMap<String, MatchOutcome>,
     pub albums: BTreeMap<String, MatchOutcome>,
     pub other_editions: BTreeSet<String>,
@@ -90,13 +100,10 @@ impl Mirror for MemoryMirror {
         let fallback = MatchOutcome::NeedsReview {
             reasons: vec![ReviewReason::NoCandidate],
         };
-        let id = track.source_id.as_str();
-        let disc = track.disc_number.unwrap_or(0);
-        let upc = track.upc.as_ref().map(|u| u.as_str());
-        let with_upc = upc.map(|u| format!("{id}@{u}/{disc}"));
-        let found = with_upc.and_then(|k| self.outcomes.get(&k));
-        let found = found.or(self.outcomes.get(id));
-        Ok(found.cloned().unwrap_or(fallback))
+        let by_barcode = barcode_key(track).and_then(|k| self.outcomes.get(&k));
+        let by_id = self.outcomes.get(track.source_id.as_str());
+        let by_id = by_id.filter(|m| !matches!(m, MatchOutcome::Match { .. }));
+        Ok(by_barcode.or(by_id).cloned().unwrap_or(fallback))
     }
 
     async fn target_carries(
@@ -123,7 +130,7 @@ impl Mirror for MemoryMirror {
         track: &SourceTrack,
     ) -> Result<Option<MatchOutcome>, StoreError> {
         self.ask().await;
-        Ok(self.barcodes.get(track.source_id.as_str()).cloned())
+        Ok(barcode_key(track).and_then(|k| self.barcodes.get(&k).cloned()))
     }
 
     async fn other_edition(&self, _: &Target, track: &SourceTrack) -> Result<bool, StoreError> {
@@ -214,7 +221,7 @@ impl FulfilmentStore for MemoryStore {
         let auto = job.origin == Origin::AutoPopular;
         if jobs.contains_key(id)
             || joined.values().flatten().any(|r| r == id)
-            || (auto && jobs.values().any(same))
+            || (auto && !super::is_edition_repair(job) && jobs.values().any(same))
         {
             return Ok(false);
         }
@@ -222,6 +229,9 @@ impl FulfilmentStore for MemoryStore {
             .values_mut()
             .find(|j| same(j) && !matches!(j.state, State::Playable | State::Failed { .. }));
         if let Some(live) = live {
+            if auto {
+                return Ok(false);
+            }
             live.origin = Origin::Human;
             live.priority = live.priority.max(job.priority);
             let unreserved = live.state.as_str() == "fetching" && !live.state.holds_source_slot();
@@ -410,6 +420,8 @@ pub struct FakeIngest {
     pub broken: Vec<String>,
     pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
+    pub audio_error: std::cell::Cell<Option<HandoffError>>,
+    pub approval_error: std::cell::Cell<Option<HandoffError>>,
     pub reserved: RefCell<Vec<String>>,
     pub checked: RefCell<Vec<String>>,
     pub invalid: Vec<String>,
@@ -492,10 +504,16 @@ impl IngestHandoff for FakeIngest {
         &self,
         release_mbid: &str,
     ) -> Result<Vec<super::placement::Reference>, HandoffError> {
+        if let Some(error) = self.approval_error.take() {
+            return Err(error);
+        }
         Ok(self.approved.get(release_mbid).cloned().unwrap_or_default())
     }
 
     async fn audio(&self, ticket_id: &str) -> Result<Option<super::import::Decoded>, HandoffError> {
+        if let Some(error) = self.audio_error.take() {
+            return Err(error);
+        }
         let submitted = self.submitted.borrow();
         let published = (submitted.iter()).find(|f| ticket(f) == ticket_id);
         let held = self.held.iter().find(|(_, t)| *t == ticket_id);
@@ -614,6 +632,7 @@ pub struct MemorySource {
     pub jobs: RefCell<BTreeMap<String, FetchJob>>,
     pub errors: RefCell<Vec<MusicSourceError>>,
     pub start_errors: RefCell<Vec<MusicSourceError>>,
+    pub status_errors: RefCell<Vec<MusicSourceError>>,
     pub crash_after_start: std::cell::Cell<bool>,
     pub link_errors: RefCell<BTreeMap<String, MusicSourceError>>,
     pub links: RefCell<Vec<(String, u64)>>,
@@ -658,6 +677,9 @@ impl MusicSource for MemorySource {
     }
 
     async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError> {
+        if let Some(e) = self.status_errors.borrow_mut().pop() {
+            return Err(e);
+        }
         let jobs = self.jobs.borrow();
         jobs.get(job.as_str())
             .cloned()

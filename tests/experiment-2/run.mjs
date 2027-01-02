@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
@@ -11,6 +12,7 @@ import { Server } from './server.mjs';
 
 const { values: args } = parseArgs({ options: {
 	candidate: { type: 'boolean', default: false },
+	'check-speed': { type: 'boolean', default: false },
 	cache: { type: 'string', default: join(tmpdir(), 'nntune-experiment-2') },
 	seeks: { type: 'string', default: '40' },
 	'first-byte-ms': { type: 'string', default: '120' },
@@ -160,18 +162,21 @@ const host = new Host(join(web, 'static/player-engine'));
 const { loadEngine, createProtectedPlay, EngineAudio } = await loadPlayer(args.candidate);
 let plays = 0;
 
-async function open(engine, track) {
+async function open(engine, track, speed) {
 	const id = `play-${++plays}`;
-	const server = new Server(track, id);
+	const server = new Server(track, id, engine.protocol);
 	const log = [];
 	const errors = [];
 	const { clientPub } = await host.until(engine.begin());
 	const playback = await host.until(engine.open({ trackId: 'track', playId: id, serverPub: server.agree(clientPub),
-		durationMs: track.durationMs, fetchPiece: connect(host, server, log), protocol: 2 }));
+		durationMs: track.durationMs, fetchPiece: connect(host, server, log), protocol: engine.protocol }));
 	playback.addEventListener('error', (event) => errors.push(event.detail));
+	if (speed !== undefined) playback.setRate(speed);
 	await host.until(playback.play());
-	await host.run(1000);
-	log.length = 0;
+	if (speed === undefined) {
+		await host.run(1000);
+		log.length = 0;
+	}
 	return { playback, log, errors, id, close: async () => {
 		playback.close();
 		await host.run(20);
@@ -234,6 +239,46 @@ async function drag(engine, track, fromMs, toMs) {
 	engine.context.recording = null;
 	await close();
 	return { ...result, worstSilentMs: longestSilence([hear(recording, track, toMs)]) };
+}
+
+async function checkSpeed(engine, track, speed) {
+	const recording = engine.context.record();
+	const { playback, log, errors, close } = await open(engine, track, speed);
+	await host.run(track.durationMs / speed + 2000);
+	engine.context.recording = null;
+	const label = `${track.name} at ${speed}x`;
+	assert.equal(log.filter(({ kind }) => kind === 'budget').length, 0, `${label}: clock refusals`);
+	assert.deepEqual(errors, [], `${label}: playback errors`);
+	assert.equal(playback.state, 'ended', `${label}: finished within the expected time`);
+
+	// Count silent stretches between audible blocks, ignoring startup and the tail.
+	let heard = false;
+	let quietBlocks = 0;
+	let longestGap = 0;
+	for (const [i, left] of recording.left.entries()) {
+		const silent = left.every((sample) => sample === 0)
+			&& recording.right[i].every((sample) => sample === 0);
+		if (silent) quietBlocks++;
+		else {
+			if (heard) longestGap = Math.max(longestGap, quietBlocks);
+			heard = true;
+			quietBlocks = 0;
+		}
+	}
+	assert.ok(heard, `${label}: audible output`);
+	assert.ok(longestGap * 128 / track.rate < 0.01, `${label}: silence during playback`);
+	await close();
+	console.log(`${label}: completed without stalls or clock refusals`);
+}
+
+if (args['check-speed']) {
+	for (const spec of TRACKS.filter(({ rate }) => rate === 44_100)) {
+		const track = loadTrack(spec, args.cache);
+		const engine = await host.until(loadEngine({ context: new AudioContext({ sampleRate: track.rate }) }));
+		for (const speed of [1.5, 2]) await checkSpeed(engine, track, speed);
+		engine.dispose();
+	}
+	process.exit(0);
 }
 
 const report = [];

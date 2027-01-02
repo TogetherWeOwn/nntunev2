@@ -7,7 +7,7 @@ Without `load` it prints the searches: each phrase alone and with every tag that
 """
 import random
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from urllib.parse import urlencode
 
 from catalog import COMMON, copy, key, psql
@@ -25,7 +25,7 @@ def crowds():
         sides = (("loose", " ".join(["live", *phrase[:2], "bonus", "reprise", *phrase[2:]]),
                   loose, min(loose, rng.choice((1, 10, 24, 40, 900))), "1980"),
                  ("close", " ".join(["live", *phrase]),
-                  *[rng.choice((10, 24, 25, 40, 290, 320, 600))] * 2, str(date.today().year)))
+                  *[rng.choice((10, 24, 25, 40, 290, 320, 600))] * 2, str(datetime.now(UTC).year)))
         yield i, phrase, ("loose first", "close first", "mixed")[i % 3], sides
 
 
@@ -34,19 +34,19 @@ def load():
         alike = [float(psql(f"SELECT word_similarity('{' '.join(phrase)}', '{title}')")[0]) for _, title, *_ in sides]
         assert 0.6 <= alike[0] < 0.8 <= alike[1], (phrase, alike)
     rng = random.Random(12)
-    rows = {t: [] for t in ("artist", "genre", "artist_genre", "label", "release_group", "release", "release_label",
+    rows: dict[str, list[tuple[str, ...]]] = {t: [] for t in ("artist", "genre", "artist_genre", "label", "release_group", "release", "release_label",
                             "recording", "track")}
     for kind in "loose", "close":
         rows["genre"].append((key("crowd genre", kind), f"zq{kind}"))
     for i, _, order, sides in crowds():
-        tracks = []
+        tracks: list[tuple[str, ...]] = []
         for kind, title, releases, songs, year in sides:
             name = f"{kind}{i}"
             artist, label = key("crowd artist", name), key("crowd label", name)
             rows["artist"].append((artist, f"Zq{name}"))
             rows["artist_genre"].append((artist, key("crowd genre", kind)))
             rows["label"].append((label, f"Zq{name}"))
-            left = 0
+            group, left = "", 0
             for n in range(releases):
                 # Search holds the songs of an album with five releases or more; more of them rank higher.
                 if not left:
@@ -84,7 +84,8 @@ def main():
                 ("no tag", ""), ("year", " year:2000-2099"), ("new", " tag:new"), ("genre", " genre:zqclose"),
                 ("label", f" label:zqclose{i}"), ("artist", f" artist:zqclose{i}"), ("album", f" album:zqclose{i}"),
                 ("track", f' track:"{phrase[1]} {phrase[2]}"'))):
-            extra = ({"type": "track", "limit": 25}, {}, {"playable": 1})[(i + n) % 3]
+            options: tuple[dict[str, str | int], ...] = ({"type": "track", "limit": 25}, {}, {"playable": 1})
+            extra = options[(i + n) % 3]
             print(f"{tag}\t{urlencode({'q': text + value, **extra})}")
 
 

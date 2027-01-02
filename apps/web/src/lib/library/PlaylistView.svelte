@@ -2,13 +2,14 @@
 	import '../design/signed-in.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { navigating } from '$app/state';
 	import { ApiError } from '../api/client.js';
 	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack, type ListedTrack } from '../catalogue/client.js';
 	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
-	import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, shuffled } from '../catalogue/play.js';
+	import { enqueueNext, enqueueTracks, playAll, playId, playSong, playTracks, resumeTrack, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
 	import Icon from '../design/Icon.svelte';
@@ -16,6 +17,7 @@
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
+	import SignInPrompt from '../ui/SignInPrompt.svelte';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
@@ -66,12 +68,49 @@
 	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
-	let ended = () => {};
-	const settle = () => { ended(); leaving.page = undefined; };
-	beforeNavigate(({ willUnload }) => { if (!willUnload) leaving.page = new Promise((resolve) => (ended = resolve)); });
+	let arrival: PromiseWithResolvers<void> | undefined;
+	let stoppedNavigation: Promise<void> | null;
+	const settle = () => { arrival?.resolve(); arrival = undefined; };
+	const stopped = () => {
+		// If a full page load is dismissed, SvelteKit keeps its navigation pending.
+		stoppedNavigation = navigating.complete;
+		settle();
+	};
+	let linkDispatch: Promise<void> | undefined;
+	function followLink(event: MouseEvent) {
+		if (!event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+		const link = (event.target as Element | null)?.closest<HTMLAnchorElement>('a[href]');
+		if (!link || link.origin !== location.origin || link.pathname === location.pathname || link.download
+			|| (link.target && link.target !== '_self')) return;
+
+		// SvelteKit defers link navigation until after paint, with a 100 ms fallback.
+		// Give it that turn to publish a navigation even if hover preloading already requested the page.
+		const dispatch = new Promise<void>((resolve) => {
+			const frame = requestAnimationFrame(() => { setTimeout(resolve, 0); });
+			setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 100);
+		});
+		linkDispatch = dispatch;
+		void dispatch.then(() => { if (linkDispatch === dispatch) linkDispatch = undefined; });
+	}
+	beforeNavigate(({ complete }) => {
+		void complete.catch(() => {
+			if (!navigating.complete || navigating.complete === complete) settle();
+		});
+	});
 	afterNavigate(settle);
-	onDestroy(settle);
-	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
+	onMount(() => {
+		leaving.wait = async () => {
+			if (linkDispatch) await linkDispatch;
+			const pending = navigating.complete;
+			if (arrival) return arrival.promise;
+			if (!pending || pending === stoppedNavigation) return;
+			// A newer click can arrive while the original request is still on the wire.
+			return (arrival = Promise.withResolvers<void>()).promise;
+		};
+		void memberPlaylists.load();
+		void tasteExclusions.load();
+		return () => { leaving.wait = undefined; settle(); };
+	});
 
 	$effect(() => {
 		const wanted = id;
@@ -80,7 +119,11 @@
 	});
 
 	$effect(() => {
-		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) untrack(() => attempt++);
+		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) {
+			// The store can clear before this view receives the same account change.
+			if (status.session.isCurrent()) untrack(() => attempt++);
+			else account.prepare();
+		}
 	});
 
 	$effect(() => {
@@ -184,6 +227,7 @@
 	const visibility = $derived(own ? playlist?.pending ?? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
+<svelte:window onclick={followLink} onbeforeunload={stopped} />
 <svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
 
 <main class="nt-workbench-page nt-signed-page playlist" id="main-content" aria-busy={status.kind === 'loading'}>
@@ -194,7 +238,7 @@
 		</section>
 	{:else if status.kind === 'signin'}
 		<section class="notice">
-			<p>Sign in to see this playlist. <a href="/login">Sign in</a> and we will bring you back.</p>
+			<p>Sign in to see this playlist. <SignInPrompt /></p>
 		</section>
 	{:else if status.kind === 'error'}
 		<section class="notice" role="alert">
@@ -225,7 +269,7 @@
 		</CollectionHeader>
 		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
 		<ActionRow {playing} canPlay={status.kind === 'ready' && playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
-			onplay={() => act((session) => (inPlaylist ? player.media.playCurrent() : playAll(player, playable, undefined, session)))}
+			onplay={() => act((session) => (inPlaylist ? resumeTrack(player, session) : playAll(player, playable, undefined, session)))}
 			onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => act((session) => playAll(player, shuffled(playable), undefined, session))}
 			bind:query bind:sort bind:view sorts={rows.length ? sortChoices(rows) : undefined} />

@@ -28,6 +28,7 @@ pub mod catalogue;
 pub mod catalogue_artist_extras;
 #[cfg(not(feature = "browser-playback-worker"))]
 pub mod catalogue_charts;
+mod catalogue_compact;
 pub mod catalogue_credit;
 pub mod catalogue_detail;
 pub mod catalogue_extras;
@@ -266,8 +267,10 @@ pub async fn billing_schedule(
 ) {
     #[cfg(feature = "encrypted-upload-caller")]
     if event.cron() == request_fulfilment::runtime::CRON {
-        if request_fulfilment::ready_check::on_the_hour(event.schedule()) {
-            request_fulfilment::ready_check::run(&env).await;
+        if request_fulfilment::ready_check::on_the_hour(event.schedule())
+            && worker_entry::dispatch_ready_check(&env).await.is_err()
+        {
+            worker::console_error!("ready check dispatch failed");
         }
         if let Err(code) = request_fulfilment::runtime::run(&env).await {
             worker::console_error!("request fulfilment cron: {}", code);

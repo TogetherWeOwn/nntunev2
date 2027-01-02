@@ -329,7 +329,9 @@ async fn step<D: FulfilmentDeps>(
                         transition(job, state, now, now)
                     }
                 },
-                Err(e) => held_failure(settings, job, e, now),
+                // No refusal proves the accepted job ended: a 404 also covers
+                // a running job that this key cannot see.
+                Err(_) => unconfirmed(settings, job, now),
             }
         }
         // Paused: nothing is pulled, so no import starts. Tracks the job
@@ -430,7 +432,13 @@ async fn step<D: FulfilmentDeps>(
                     // A file already held there, such as an owner's upload,
                     // counts only as the exact audio it holds.
                     Ok(Pulled::Checked(Checked::Serving(ticket))) => {
-                        let audio = deps.ingest().audio(&ticket).await.ok().flatten();
+                        let audio = match deps.ingest().audio(&ticket).await {
+                            Ok(audio) => audio,
+                            Err(e) => {
+                                failed.get_or_insert(PullError::Handoff(e));
+                                continue;
+                            }
+                        };
                         files[i].ticket = Some(ticket);
                         Delivered {
                             audio,
@@ -485,8 +493,9 @@ async fn step<D: FulfilmentDeps>(
                 let job = keep(files);
                 return Ok(match e {
                     PullError::FileId => fail(job, "invalid_source_id", now),
-                    PullError::Link => retry(settings, job, "link_unusable", now),
                     PullError::TimedOut => retry(settings, job, "pull_timed_out", now),
+                    PullError::Source(E::LinkExpired) => retry(settings, job, "link_expired", now),
+                    PullError::Source(E::BadResponse(_)) => fail(job, "link_unusable", now),
                     PullError::Source(e) => source_failure(settings, job, e, now),
                     PullError::Handoff(e) if e.code == DIGEST_RESERVED => {
                         wait(job, Some(RESERVED_RECHECK_SECS), e.code, now)
@@ -538,10 +547,13 @@ async fn step<D: FulfilmentDeps>(
                 let Some(release) = choice.release_mbid.as_deref() else {
                     return Ok(not_on_source(job, now));
                 };
-                if !still_matched(deps.mirror(), &job.target, choice).await?
-                    || !still_proven(deps.ingest(), release, &files).await
-                {
+                if !still_matched(deps.mirror(), &job.target, choice).await? {
                     return Ok(not_on_source(job, now));
+                }
+                match still_proven(deps.ingest(), release, &files).await {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(not_on_source(job, now)),
+                    Err(e) => return Ok(handoff_failure(settings, job, e, now)),
                 }
                 let entries: Vec<Entry> = files.iter().filter_map(FileProgress::entry).collect();
                 let tickets = entries.iter().map(|e| e.ticket.clone()).collect();
@@ -598,7 +610,6 @@ async fn step<D: FulfilmentDeps>(
 
 enum PullError {
     FileId,
-    Link,
     TimedOut,
     Source(MusicSourceError),
     Handoff(HandoffError),
@@ -621,11 +632,8 @@ async fn pull_file<D: FulfilmentDeps>(
     let file_id = FileId::parse(&file.file_id).map_err(|_| PullError::FileId)?;
     let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
     let sent = deps.source().signed_link(job_id, &file_id, &clock);
-    let link = match sent.await {
-        Ok(link) if link.is_usable(clock()) => link,
-        Ok(_) | Err(MusicSourceError::BadResponse(_)) => return Err(PullError::Link),
-        Err(e) => return Err(PullError::Source(e)),
-    };
+    let link = sent.await.map_err(PullError::Source)?;
+    link.check(clock()).map_err(PullError::Source)?;
     let pulled = PulledFile {
         request_id: request_id.to_owned(),
         source_job_id: job_id.to_string(),
@@ -650,6 +658,7 @@ pub(super) fn slots(listed: &MbTracklist, approved: &[Reference]) -> Vec<Slot> {
                 at,
                 recording: t.recording_mbid.clone(),
                 title: t.title.clone(),
+                printed: t.printed.clone(),
                 length_ms: t.length_ms,
                 approved,
             }
@@ -681,26 +690,26 @@ async fn whole<I: IngestHandoff>(ingest: &I, target: &Target, releasing: &Releas
 }
 
 /// Whether every file still has a proof that holds against the audio approved
-/// now and against the audio its ticket stores. A lookup that fails holds
-/// nothing.
-async fn still_proven<I: IngestHandoff>(ingest: &I, release: &str, files: &[FileProgress]) -> bool {
-    let Ok(approved) = ingest.approved(release).await else {
-        return false;
-    };
+/// now and against the audio its ticket stores. A failed read blocks release
+/// but preserves the tickets for a retry.
+async fn still_proven<I: IngestHandoff>(
+    ingest: &I,
+    release: &str,
+    files: &[FileProgress],
+) -> Result<bool, HandoffError> {
+    let approved = ingest.approved(release).await?;
     for f in files {
         let (Some(proof), Some(_)) = (&f.proof, &f.ticket) else {
-            return false;
+            return Ok(false);
         };
         let at = f.disc_number.zip(f.track_number).unwrap_or_default();
-        let Ok(stored) = stored(ingest, f).await else {
-            return false;
-        };
+        let stored = stored(ingest, f).await?;
         if !proof.approved_by(release, at, &approved) || !proof.holds(release, at, stored.as_ref())
         {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// The exact audio a file stores: its staged copy, or once a release has

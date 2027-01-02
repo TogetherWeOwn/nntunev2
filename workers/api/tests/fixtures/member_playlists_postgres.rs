@@ -323,3 +323,26 @@ async fn a_daylist_slot_and_an_import_each_stay_with_the_sign_in_they_are_of() {
     assert_eq!(bob.call("POST", path, list).await.0, 422);
     bob.holds(&[his_day]).await;
 }
+
+#[tokio::test]
+async fn undo_enhance_returns_the_full_playlist() {
+    let db = connect().await;
+    let member = listener(&db).await;
+    let id = member.save(&DAY_SONGS).await;
+    let path = format!("/v1/me/playlists/{id}");
+    let tracks = format!("{path}/tracks");
+    let key = "00000000-0000-4000-8000-000000000001";
+    let batch = json!({"request_key": key, "track_mbids": mbids(&OLD_SONGS)});
+    let (status, enhanced) = member.call("POST", &tracks, batch).await;
+    assert_eq!(status, 200, "{enhanced}");
+    assert_eq!(
+        enhanced["added_mbids"].as_array().unwrap().len(),
+        OLD_SONGS.len()
+    );
+    let (status, undone) = member
+        .call("DELETE", &tracks, json!({"request_key": key}))
+        .await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(undone["track_mbids"], json!(mbids(&DAY_SONGS)));
+    assert_eq!(member.call("GET", &path, Value::Null).await, (200, undone));
+}
