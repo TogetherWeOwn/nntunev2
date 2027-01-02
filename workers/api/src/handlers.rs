@@ -9089,7 +9089,8 @@ where
     if crate::ledger::derive_play_idempotency_key(user_id, &body.track_id, "play").is_err() {
         return Err(validation_failed("invalid track_id"));
     }
-    if private_deadline.is_some()
+    if !third_party
+        && private_deadline.is_some()
         && !ctx
             .store
             .catalogue_member_target(

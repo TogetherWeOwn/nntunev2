@@ -177,6 +177,19 @@ describe('catalogue client', () => {
 		expect(detail.versions).toEqual([]);
 	});
 
+	it.each([false, true])('reads later tracks in a single release-group response (playable-only: %s)', async (playableOnly) => {
+		const signal = new AbortController().signal;
+		const tracks = Array.from({ length: 1201 }, (_, index) => ({
+			mbid: B, title: `Song ${index + 1}`, track_no: index + 1,
+			available: [499, 500, 1200].includes(index)
+		}));
+		const get = vi.fn().mockResolvedValue({ album: { mbid: A, title: 'Long album' }, tracks });
+		const detail = await readAlbum({ get }, A, signal, playableOnly);
+		expect(detail.tracks.filter((track) => track.available).map((track) => track.track_no)).toEqual([500, 501, 1201]);
+		expect(detail.tracks).toHaveLength(playableOnly ? 3 : tracks.length);
+		expect(get.mock.calls).toEqual([[`/v1/release-groups/${A}${playableOnly ? '?playable=1' : ''}`, undefined, signal]]);
+	});
+
 	it('keeps the group lookup error when the service is unavailable', async () => {
 		const error = new ApiError(503, 'service_unavailable', 'unavailable');
 		const get = vi.fn().mockRejectedValue(error);
