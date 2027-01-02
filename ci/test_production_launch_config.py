@@ -6,6 +6,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import TYPE_CHECKING, Protocol, cast
+
+if TYPE_CHECKING:
+    from production_worker_state import WorkerConfig
+else:
+    state_spec = importlib.util.spec_from_file_location(
+        "production_worker_state", Path(__file__).with_name("production_worker_state.py")
+    )
+    if state_spec is None or state_spec.loader is None:
+        raise ImportError("Cannot load production_worker_state")
+    state = importlib.util.module_from_spec(state_spec)
+    state_spec.loader.exec_module(state)
+    WorkerConfig = state.WorkerConfig
 
 
 spec = importlib.util.spec_from_file_location(
@@ -13,6 +26,10 @@ spec = importlib.util.spec_from_file_location(
 )
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
+
+class ApiRenderer(Protocol):
+    def api_config(self, env: dict[str, str], *, verified_hyperdrive_ids: tuple[str, ...]) -> WorkerConfig: ...
+
 
 APP_DB = "a" * 32
 MB_DB = "b" * 32
@@ -114,6 +131,16 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 launch.api_config(placement | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": wrong},
                                   verified_hyperdrive_ids=verified)
+        renderer = cast(ApiRenderer, launch)
+        record = env | {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": "7" * 32}
+        for arm, verified in (("true", bindings), ("false", bindings[:-1])):
+            with self.subTest(arm=arm):
+                recorded = renderer.api_config(record | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": arm},
+                                             verified_hyperdrive_ids=(*verified, "7" * 32))
+                self.assertIn({"binding": "SOURCE_RECORD", "id": "7" * 32}, recorded.get("hyperdrive", []))
+                self.assertEqual(recorded.get("triggers", {}).get("crons"), ["*/5 * * * *"])
+        with self.assertRaises(ValueError):
+            renderer.api_config(env | {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": APP_DB}, verified_hyperdrive_ids=bindings)
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
         self.assertNotIn("MB_PLACEMENT_DB", json.dumps(launch.api_config(
             fixture | {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": "9" * 32}, verified_hyperdrive_ids=bindings)))

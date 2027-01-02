@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use serde::de::DeserializeOwned;
 
 use crate::link::WireFileList;
+use crate::record::NoRecord;
 use crate::{
     HttpRequest, HttpResponse, HttpTransport, Method, MusicSourceConfig, MusicSourceError,
     TransportError,
@@ -17,9 +18,12 @@ const BACKOFF_CAP_MS: u32 = 4_000;
 /// (`max_concurrent_jobs`) is enforced by the caller's queue; the source's
 /// own `429 jobs_in_flight_limit` surfaces as
 /// [`MusicSourceError::ConcurrencyCapReached`] and is never retried inline.
-pub struct HttpMusicSource<T> {
+pub struct HttpMusicSource<T, R = NoRecord> {
     config: MusicSourceConfig,
     transport: T,
+    pub(crate) record: R,
+    /// The label the source gives this key, once asked.
+    pub(crate) label: RefCell<Option<String>>,
     /// The last file listing, reused for that job's other files while its
     /// grants last: the source key allows only so many requests a minute.
     pub(crate) listing: RefCell<Option<WireFileList>>,
@@ -27,14 +31,28 @@ pub struct HttpMusicSource<T> {
 
 impl<T: HttpTransport> HttpMusicSource<T> {
     pub fn new(config: MusicSourceConfig, transport: T) -> Self {
-        let listing = RefCell::new(None);
         Self {
             config,
             transport,
-            listing,
+            record: NoRecord,
+            label: RefCell::new(None),
+            listing: RefCell::new(None),
         }
     }
 
+    /// Lets this source start jobs, each one in `record`.
+    pub fn recorded_in<R>(self, record: R) -> HttpMusicSource<T, R> {
+        HttpMusicSource {
+            config: self.config,
+            transport: self.transport,
+            record,
+            label: self.label,
+            listing: self.listing,
+        }
+    }
+}
+
+impl<T: HttpTransport, R> HttpMusicSource<T, R> {
     pub fn config(&self) -> &MusicSourceConfig {
         &self.config
     }
@@ -54,25 +72,37 @@ impl<T: HttpTransport> HttpMusicSource<T> {
         }
     }
 
-    pub(crate) async fn call<R: DeserializeOwned>(
+    pub(crate) async fn call<A: DeserializeOwned>(
         &self,
         request: HttpRequest,
-    ) -> Result<R, MusicSourceError> {
+    ) -> Result<A, MusicSourceError> {
         self.send_json(request, self.config.max_attempts()).await
     }
 
-    pub(crate) async fn call_once<R: DeserializeOwned>(
+    pub(crate) async fn call_once<A: DeserializeOwned>(
         &self,
         request: HttpRequest,
-    ) -> Result<R, MusicSourceError> {
+    ) -> Result<A, MusicSourceError> {
         self.send_json(request, 1).await
     }
 
-    async fn send_json<R: DeserializeOwned>(
+    /// One attempt, for a request that has its own entry in the record.
+    pub(crate) async fn send_once(
+        &self,
+        request: HttpRequest,
+    ) -> Result<HttpResponse, MusicSourceError> {
+        let sent = self.transport.send(request, self.config.timeout_ms());
+        sent.await.map_err(|e| match e {
+            TransportError::Timeout => MusicSourceError::Timeout,
+            TransportError::Network => MusicSourceError::Transport,
+        })
+    }
+
+    async fn send_json<A: DeserializeOwned>(
         &self,
         request: HttpRequest,
         max_attempts: u32,
-    ) -> Result<R, MusicSourceError> {
+    ) -> Result<A, MusicSourceError> {
         let mut attempt = 1;
         loop {
             let sent = self
@@ -95,7 +125,7 @@ impl<T: HttpTransport> HttpMusicSource<T> {
     }
 }
 
-fn decode<R: DeserializeOwned>(response: &HttpResponse) -> Result<R, MusicSourceError> {
+pub(crate) fn decode<R: DeserializeOwned>(response: &HttpResponse) -> Result<R, MusicSourceError> {
     let fits = response.body.len() <= MAX_RESPONSE_BYTES;
     let retry_after_s = response
         .header("Retry-After")

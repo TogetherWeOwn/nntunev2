@@ -997,6 +997,15 @@ CONSTRAINT_REPLACED: dict[str, ConstraintCase] = {
 }
 
 
+class TestSourceRecordDatabase(unittest.TestCase):
+    def test_only_the_operator_installed_source_record_is_exempt(self):
+        watched = migration_sql_lint.is_watched_non_migration_sql
+        self.assertFalse(watched("workers/api/source_record.sql"))
+        self.assertTrue(watched("workers/api/source_record.sql.extra.sql"))
+        self.assertTrue(watched("workers/api/other/source_record.sql"))
+        self.assertTrue(watched("workers/api/requests.sql"))
+
+
 class TestConstraintEffects(MigrationsGateTestCase):
     """Edits to the real schema files, judged as the commit hook and as CI judge them."""
 
