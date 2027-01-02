@@ -1,7 +1,7 @@
 import { expect, onTestFinished, vi } from 'vitest';
 import { SESSION_BINDING_HEADER, type AccountSession } from '../../auth-fence.js';
 import { createPlayerController } from '../controller.svelte.js';
-import { createQueue, currentTrack } from '../queue.js';
+import { createQueue, currentTrack, type SkipTrack } from '../queue.js';
 
 export const binding = 'A'.repeat(43);
 export const initial = createQueue(['first', 'second'].map((id) => ({ id, title: id, artist: '', streamUrl: `/fixture/${id}` })));
@@ -16,14 +16,14 @@ export function grantReply(mode: string, tab: string) {
 	return Response.json(mode === 'extra field' ? { ...current, grant: 'synthetic' } : current);
 }
 
-export function setup(privateTtlSeconds = 60, bound = true) {
+export function setup(privateTtlSeconds = 60, bound = true, skip?: SkipTrack) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'first', signal: lifetime.signal,
 		isCurrent: () => !lifetime.signal.aborted, run: async (work) => !lifetime.signal.aborted ? work() : undefined };
 	let marked = false;
 	const starts: boolean[] = [];
 	const respond: typeof fetch = async (path, init) => {
-		const { session_id, enabled, track_id, play_id } = JSON.parse(String(init?.body));
+		const { session_id, enabled, track_id, play_id, check, stop_others, device } = JSON.parse(String(init?.body));
 		expect(new Headers(init?.headers).get(SESSION_BINDING_HEADER)).toBe(binding);
 		expect(init).toMatchObject({ credentials: 'include', cache: 'no-store', redirect: 'error' });
 		if (path === '/v1/me/private-session') {
@@ -33,13 +33,15 @@ export function setup(privateTtlSeconds = 60, bound = true) {
 		}
 		expect([path, init?.method]).toEqual(['/v1/plays', 'POST']);
 		expect(new Headers(init?.headers).get('x-nntune-browser-playback')).toBe('1');
+		if (check) return Response.json(stop_others ? { playing: false } : {});
+		if (device?.state.paused) return Response.json({ stop: false });
 		if (play_id) return Response.json(receipt(session_id, track_id, play_id));
 		starts.push(marked);
 		return Response.json(receipt(session_id, track_id, `play-${starts.length}`));
 	};
 	const fetchFn = vi.fn(respond);
 	const player = createPlayerController(initial, { flush: async () => { if (src() && !media.audio) attach(); } },
-		(node, source) => node.getAttribute('src') === source, { fetchFn });
+		(node, source) => node.getAttribute('src') === source, { fetchFn }, skip);
 	onTestFinished(() => player.destroy());
 	const { media, queue } = player;
 	const refresh = () => {
@@ -84,7 +86,8 @@ export function setup(privateTtlSeconds = 60, bound = true) {
 		delayed.reply(undefined);
 		await Promise.all([playing, enabling]);
 	}
-	const requests = () => fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+	/** What was asked to play or to go on. A question that starts nothing is not one of them. */
+	const requests = () => fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body))).filter(({ check, device }) => !check && !device);
 	return { player, media, queue, fetchFn, starts, lifetime, account, refresh, src, play, attach, delayGrant, toggleDuringFirstPlay, requests };
 }
 

@@ -26,6 +26,7 @@ fn search_marks_what_each_caller_can_play() {
         track_id: None,
         explicit: None,
         position: None,
+        other_prints: Vec::new(),
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OWNED), hit(SERVICE_ONLY)],
@@ -84,6 +85,11 @@ fn search_query_string_follows_the_documented_contract() {
     let all = parse("q=Pink%20%20Floyd").unwrap();
     assert_eq!((all.q.as_str(), all.limit), ("Pink Floyd", 10));
     assert!(all.artists && all.albums && all.tracks);
+    // Separate accents are the same query, cache entry and length as one-character ones.
+    let accents = parse("q=De%CC%81ja%CC%80").unwrap();
+    assert_eq!((accents.q.as_str(), accents.text.as_str()), ("Déjà", "Déjà"));
+    assert_eq!(accents.cache_key(), parse("q=D%C3%A9j%C3%A0").unwrap().cache_key());
+    assert!(parse(&format!("q={}", "e%CC%81".repeat(100))).is_some());
     let some = parse("q=ab&type=album&type=track&limit=25").unwrap();
     assert!(!some.artists && some.albums && some.tracks);
     assert_eq!(some.limit, 25);
@@ -180,6 +186,7 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
             track_id: None,
             explicit: None,
             position: None,
+            other_prints: Vec::new(),
         },
         snippet: "a line of the song".into(),
     };
@@ -235,6 +242,7 @@ fn explicit_flag_is_added_after_the_catalogue_and_omitted_when_unknown() {
         track_id: None,
         explicit: None,
         position: None,
+        other_prints: Vec::new(),
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(KNOWN), hit(UNANSWERED)],
@@ -292,6 +300,7 @@ fn a_row_found_by_an_editions_title_plays_only_that_editions_copy() {
             track_id: None,
             explicit: None,
             position: Some((2, 1)),
+            other_prints: Vec::new(),
         }],
         ..Default::default()
     });

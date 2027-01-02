@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { servePublicPlans } from './fixtures/public-plans.js';
 
 const MAGIC_URL = '/auth/magic?token=fixture-lifecycle-token';
 const LABEL_KEY = 'nntune:signed-in-email';
@@ -147,6 +148,10 @@ async function leaveMagic(page: Page): Promise<void> {
 	expect(await page.evaluate(() => window.__magicDocument)).toBe('same-document-fixture');
 	await page.getByTestId('leave-magic-fixture').evaluate((element) => element.remove());
 }
+
+test.beforeEach(async ({ page }) => {
+	await servePublicPlans(page);
+});
 
 for (const outcome of [200, 401, 429, 'network-error'] as const) {
 	test(`abandoned redeem (${outcome}) cannot affect the destination account or UI`, async ({ page }) => {

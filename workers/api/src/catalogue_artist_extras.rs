@@ -14,7 +14,7 @@ use crate::{
     catalogue::{release_art_path, Playable},
     catalogue_detail::{param, Titles, ARTIST_SQL, ARTIST_TRACKS_SQL},
     catalogue_search::{album, artist, AlbumHit, ArtistHit, TrackHit},
-    postgres::PgQuery,
+    postgres::{MirrorQuery, PgQuery},
 };
 
 const SHOW_ALL: usize = 100;
@@ -146,7 +146,7 @@ impl PickCandidates {
         track_id: String,
         titles: &Titles,
     ) -> Option<TrackHit> {
-        let (title, duration_ms, release) = titles.get(&recording.mbid)?;
+        let (title, duration_ms, release, _) = titles.get(&recording.mbid)?;
         Some(TrackHit {
             mbid: recording.mbid.clone(),
             title: title.clone(),
@@ -163,6 +163,7 @@ impl PickCandidates {
             track_id: Some(track_id),
             explicit: None,
             position: None,
+            other_prints: Vec::new(),
         })
     }
 }
@@ -233,7 +234,7 @@ fn links(rows: &[(String, String)]) -> Vec<Link> {
 async fn albums(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<AlbumHit>, Error> {
     let (limit, credits) = (i64::try_from(limit).unwrap_or(i64::MAX), CREDITS);
     let rows = db
-        .query_typed(
+        .query_with_overlays(
             APPEARS_ON_SQL,
             &[param(mbid), (&limit, Type::INT8), (&credits, Type::INT8)],
         )
@@ -244,7 +245,7 @@ async fn albums(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<Albu
 async fn fans(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<ArtistHit>, Error> {
     let (limit, credits) = (i64::try_from(limit).unwrap_or(i64::MAX), CREDITS);
     let rows = db
-        .query_typed(
+        .query_with_overlays(
             FANS_SQL,
             &[param(mbid), (&limit, Type::INT8), (&credits, Type::INT8)],
         )

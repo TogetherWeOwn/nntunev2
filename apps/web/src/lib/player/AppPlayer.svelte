@@ -1,10 +1,9 @@
 <script module lang="ts">
 	import { mount, onMount, tick, unmount, untrack, type Snippet } from 'svelte';
-	import { subscribeLocalAuthTransition } from '../auth-transition.js';
-	import { subscribeAuthFenceInvalidation } from '../auth-fence.js';
-	import { browserStorage, LIBRARY_AUTH_TRANSITION_KEY } from '../library/cache.js';
+	import { browserStorage } from '../library/cache.js';
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
+	import { listener } from '../listener/index.svelte.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
 	import { monoOutput } from './monoOutput.js';
 	import { memberSettings } from '../settings/member-settings.svelte.js';
@@ -25,17 +24,33 @@
 	import { autoplaySeeds } from './autoplay.js';
 </script>
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
+	let { children, signedOut, mode = 'inline', rememberPlayerOpener }: {
 		children: Snippet<[nowPlaying: Snippet | null]>;
-		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
-		openNowPlaying?: (event: MouseEvent) => void;
+		rememberPlayerOpener?: (id: string) => void;
 	} = $props();
+	function openNowPlaying(event: MouseEvent): void {
+		if (!rememberPlayerOpener || event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		event.preventDefault();
+		const link = event.currentTarget as HTMLElement;
+		rememberPlayerOpener(link.id);
+		const lyrics = link.dataset.lyrics === undefined ? {} : { showLyrics: true as const };
+		void goto('/now-playing', { state: { nowPlayingFromMini: true, ...lyrics } });
+	}
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
-	let shareOwner: string | undefined;
+
+	// The history entry keeps its claim for this sign-in across Back, Forward and player remounts.
+	function claimShareEntry(owner: string) {
+		if (history.state?.libraryShareOwner === owner) return false;
+		// The router's own replaceState would cancel a navigation that is still loading.
+		history.replaceState({ ...history.state, libraryShareOwner: owner }, '');
+		return true;
+	}
+
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
 	let miniPlayerOpen = $state(false);
 	const tools: PlayerTools = {
@@ -45,7 +60,7 @@
 		openShortcuts: (from) => void openShortcutHelp(from)
 	};
 	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue), tools, connect: createDeviceConnect(controller),
-		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
+		claimShareEntry }));
 	const { queue, media } = player;
 	const { speed, speed: { state: speedState }, repeat } = media;
 	const attachNativeAudio = media.attach;
@@ -84,29 +99,44 @@
 		win.addEventListener('keydown', onKeydown);
 		return () => { win.removeEventListener('keydown', onKeydown); void unmount(view); };
 	}, (open) => { miniPlayerOpen = open; });
+	const activeListener = $derived(listener.current);
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
-	$effect(() => { if (!signedOut) void hidden.load(); });
+	$effect(() => {
+		if (signedOut) return;
+		if (!activeListener) {
+			const readOnly = untrack(() => listener.revision > 0);
+			void untrack(() => listener.acquire(undefined, { readOnly }));
+			return;
+		}
+		void untrack(() => {
+			void memberSettings.load();
+			void hidden.load();
+		});
+	});
 	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
-	// An account switch clears the settings read at mount. Read the new listener's once they queue songs.
-	$effect(() => { if (!signedOut && !memberSettings.loaded && $queue.tracks.length) void untrack(memberSettings.load); });
+	$effect(() => {
+		if (!signedOut && activeListener && !memberSettings.loaded && $queue.tracks.length) {
+			void untrack(() => memberSettings.load());
+		}
+	});
 	let autoplayed: string | undefined;
 	$effect(() => {
-		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay
+		const owner = activeListener;
+		const seeds = !signedOut && owner && memberSettings.loaded && memberSettings.value.autoplay
 			? autoplaySeeds($queue, player.transportStatus, $repeat, isQueueTrackBlocked) : null;
-		if (!seeds) return void (autoplayed = undefined);
+		if (!seeds || !owner) return void (autoplayed = undefined);
 		if (seeds.key === autoplayed) return;
 		autoplayed = seeds.key;
-		const asker = untrack(() => player.sessionOwner);
-		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key, asker));
+		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, owner, seeds.mbids, seeds.key));
 	});
 	$effect.pre(() => {
-		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);
+		const offSwitch = listener.onSwitch(() => {
+			queue.clearSavedLibraryQueue();
+			player.purgeAtAuthBoundary();
+		});
 		const listeners = new AbortController();
-		const options = { signal: listeners.signal };
-		subscribeAuthFenceInvalidation(queue.clearSavedLibraryQueue, listeners.signal);
-		window.addEventListener('storage', ({ key }) => key === LIBRARY_AUTH_TRANSITION_KEY && player.purgeAtAuthBoundary(), options);
-		window.addEventListener(LIBRARY_ACCESS_REFUSED_EVENT, player.purgeAtAuthBoundary, options);
-		return () => { offAuth(); listeners.abort(); };
+		window.addEventListener(LIBRARY_ACCESS_REFUSED_EVENT, player.purgeAtAuthBoundary, { signal: listeners.signal });
+		return () => { offSwitch(); listeners.abort(); };
 	});
 	let QueuePanel = $state.raw<typeof import('./QueuePanel.svelte').default>();
 	const showQueue = $derived(shellQueue.open && shellQueue.wide && !shellQueue.hosted && !signedOut);
@@ -118,9 +148,14 @@
 		setRightPanel(queueSlot);
 		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
 	});
+	// Queue and Connect notices ("Could not reach …") reach a screen reader with the queue closed too. The open queue speaks
+	// them itself, so whatever it already said is not said again here when it closes.
+	const queueClosed = $derived(!showQueue && !shellQueue.hosted);
+	let spoken = $state.raw(player.queueAnnouncement);
+	$effect.pre(() => { if (!queueClosed) spoken = player.queueAnnouncement; });
 	let ListeningBar = $state.raw<typeof import('./ListeningBar.svelte').default>();
 	$effect(() => {
-		if ((player.connect.remote || player.connect.waiting) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
+		if ((player.connect.remote || player.connect.waiting || player.connect.pending) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
 	});
 	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
 	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);
@@ -129,7 +164,6 @@
 	});
 	$effect.pre(() => { if (shellQueue.open) shellQueue.nowPlaying = false; });
 	onMount(() => {
-		void memberSettings.load();
 		const wide = matchMedia('(min-width: 800px)');
 		const follow = () => { shellQueue.wide = wide.matches; };
 		follow();
@@ -149,6 +183,9 @@
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children(showNowPlaying ? nowPlayingSlot : null)}
 {#if ListeningBar}<ListeningBar />{/if}
+{#if player.device}
+	<p class="nt-visually-hidden" role="status" data-testid="player-announcement">{#key player.queueAnnouncement}{queueClosed && player.queueAnnouncement !== spoken ? player.queueAnnouncement.text : ''}{/key}</p>
+{/if}
 {#snippet connectAction()}
 	{#if controls}<controls.ConnectPicker />{/if}
 {/snippet}
@@ -160,7 +197,7 @@
 		fallback={() => document.getElementById('nt-player-options')} />{/if}
 {#if canPlay}
 	<div class="nt-wrap">
-		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction} {playbackMenu} {connectAction}>
+		<NativePlayer volumeControls={soundControls} {sticky} {expanded} openNowPlaying={rememberPlayerOpener ? openNowPlaying : undefined} {favoriteAction} {playbackMenu} {connectAction}>
 			{#snippet decoder()}
 				{#if streamUrl}
 					{#if protectedPlay}
@@ -177,7 +214,7 @@
 	</div>
 {:else if sticky && currentTrack}
 	<div class="nt-track-entry nt-wrap" data-testid="mini-player">
-		<a id="nt-player-track" href="/now-playing" onclick={openNowPlaying}>
+		<a id="nt-player-track" href="/now-playing" onclick={rememberPlayerOpener ? openNowPlaying : undefined}>
 			{displayTitle(currentTrack)}
 			{#if displayArtist(currentTrack)}<span>{' — ' + displayArtist(currentTrack)}</span>{/if}
 			<span class="nt-visually-hidden">Now Playing</span>

@@ -17,7 +17,7 @@ export interface WorkletStatus {
 type Outgoing =
 	| { type: 'begin'; seed: ArrayBuffer }
 	| { type: 'open'; session: number; playId: Uint8Array; trackId: Uint8Array; serverPub: Uint8Array; durationMs: number }
-	| { type: 'piece'; session: number; n: number; bytes: ArrayBuffer; nowS: number }
+	| { type: 'piece'; session: number; n: number; bytes: ArrayBuffer; nowS: number; first: boolean; last: boolean }
 	| { type: 'seek'; session: number; seq: number; ms: number; allowLate: boolean }
 	| { type: 'finish'; session: number }
 	| { type: 'play'; session: number; playing: boolean }
@@ -29,7 +29,7 @@ export type Scoped = Exclude<Outgoing, { type: 'begin' | 'open' }>;
 type Reply = { pub?: ArrayBuffer; code?: number };
 
 type Incoming =
-	| { type: 'ready'; protocol: number }
+	| { type: 'ready'; protocol: number; pieceParts?: boolean }
 	| { type: 'reply'; id: number; pub?: ArrayBuffer; code?: number }
 	| ({ type: 'status' } & WorkletStatus)
 	| { type: 'crash'; message: string };
@@ -45,6 +45,7 @@ export class WorkletLink {
 	private readonly pending = new Map<number, { resolve: (reply: Reply) => void; reject: (error: EngineError) => void }>();
 	private readonly ready: Promise<number>;
 	private dead = false;
+	pieceParts = false;
 
 	constructor(private readonly node: AudioWorkletNode) {
 		this.ready = new Promise((resolve, reject) => {
@@ -57,6 +58,7 @@ export class WorkletLink {
 				const msg = event.data;
 				switch (msg.type) {
 					case 'ready':
+						this.pieceParts = msg.pieceParts === true;
 						resolve(msg.protocol);
 						break;
 					case 'reply':

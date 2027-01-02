@@ -74,12 +74,17 @@ async function mount(api: Record<string, Call>, extra: Record<string, unknown> =
 				};
 		}
 	}
+	const owner = {
+		session: fence,
+		isCurrent: fence.isCurrent,
+		api: new ApiClient({ session: {} }),
+		boundApi: (binding?: string) => new ApiClient({ session: { binding } })
+	};
 	const bindings = {
-		...presentation, ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
-		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: 'https://api.example.test', withdrawPaywall,
+		...presentation, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
+		LIBRARY_AUTH_TRANSITION_KEY, withdrawPaywall,
 		TRACK_REQUESTS_DIMENSION: 'track_requests_month',
-		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
-		subscribeLocalAuthTransition: () => () => {},
+		listener: { onSwitch: () => () => {}, acquire: async () => owner },
 		onMount: (work: () => void) => { mounted = work; },
 		tick: () => Promise.resolve(), untrack: <T>(work: () => T) => work(),
 		document: { activeElement: null, getElementById: () => null, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
@@ -168,7 +173,7 @@ describe('member track-request page', () => {
 
 	it('offers Play, not Request, on a library track and has no vote or duplicate-skip copy', async () => {
 		const { source } = await mount({ readTrackRequests: () => Promise.resolve(SUMMARY) });
-		expect(source).toContain('{#if next === \'available\'}\n\t\t<a class={tone} href="/library"');
+		expect(source).toContain('{#if next === \'available\'}\n\t\t<a class={tone} href={kind === \'release\' ? `/album/${mbid}` : \'/library\'}');
 		expect(source).not.toMatch(/vote|already in the queue/i);
 	});
 

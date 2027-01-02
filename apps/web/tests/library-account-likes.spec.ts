@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installPlaylistMocks } from './fixtures/playlist-mocks.js';
 import { pageAction } from './helpers/library-page.js';
+import { routeOnce } from './helpers/route-once.js';
 
 const CONTEXT = 'account-likes-fixture';
 const KEY = `nntune.library.favorites.v1.${CONTEXT}`;
@@ -128,7 +129,7 @@ for (const cause of ['refused Like', 'failed sign-out']) {
 for (const status of [401, 503]) {
 	test(`Liked Songs handles a direct ${status}`, async ({ page }) => {
 		await seedLibrary(page, [TRACK]);
-		await page.route('**/v1/me/likes', (route) => route.fulfill({ status, json: {} }), { times: 1 });
+		await routeOnce(page, '**/v1/me/likes', (route) => route.fulfill({ status, json: {} }));
 		await page.goto('/library/liked');
 		const main = page.getByRole('main');
 		await expect(main.getByRole('alert')).toContainText('Could not load your Liked Songs.');
@@ -249,6 +250,7 @@ test('a refusal still shows when another song leaves Liked Songs before it arriv
 
 test('hiding music we don’t have hides it from Liked Songs and showing it puts it back in place', async ({ page }) => {
 	await seedLibrary(page);
+	await page.route('**/v1/me/hidden', (route) => route.fulfill({ json: { tracks: [], artists: [], session_binding: BINDING } }));
 	const songs = [
 		{ mbid: 'abcd0000-0000-4000-8000-000000000011', title: 'First Light', available: true, place: { medium_no: 1, track_no: 3 } },
 		{ mbid: 'abcd0000-0000-4000-8000-000000000012', title: 'Reprise', available: false, place: { medium_no: 2, track_no: 1 } },
@@ -497,6 +499,8 @@ for (const cause of ['shelf overlap', 'retirement overlap', 'shelf mismatch', 'r
 		const checking = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
 		const importing = cause.startsWith('retirement'), overlap = cause.endsWith('overlap');
 		let verifies = 0;
+		// A page that cannot load these asks the route below whose it is, and only the library's own questions are counted there.
+		await page.route(/\/v1\/me\/(hidden|settings|taste-exclusions)$/, (route) => route.fulfill({ json: { ...likes(), tracks: [], artists: [], show_unavailable: true } }));
 		await page.route('**/v1/me/likes/session', async (route) => {
 			const held = ++verifies === (importing ? 3 : 2);
 			if (held) { checking.resolve(); await finish.promise; }

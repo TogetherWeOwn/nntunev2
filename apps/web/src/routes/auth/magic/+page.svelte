@@ -3,12 +3,14 @@
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, StaleSessionError } from '#lib/api/client.js';
+	import { PENDING_SIGN_OUT_KEY } from '#lib/auth-fence.js';
 	import { invalidateLibraryCache, ownerInDoubt } from '#lib/library/cache.js';
 	import {
 		clearSignedInEmail,
 		readSignedInEmail,
 		stashSignedInEmail
 	} from '#lib/signed-in-email.js';
+	import { readReturnHint, returnPath, signInHref } from '#lib/return-path.js';
 
 	const lifetime = new AbortController();
 	const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal: lifetime.signal });
@@ -17,6 +19,7 @@
 
 	let status = $state<'confirm' | 'working' | 'error' | 'signed-out'>('working');
 	let token = $state<string | null>(null);
+	let signInPage = $state('/login');
 	let redeemError = $state<string | null>(null);
 	let signedInEmail = $state<string | null>(null);
 	let signingOut = $state(false);
@@ -41,7 +44,19 @@
 			token = captured;
 			status = 'confirm';
 		}
+		let expiry: number | undefined;
+		const dropHint = () => { signInPage = '/login'; };
+		const kept = readReturnHint((until) => {
+			expiry = window.setTimeout(dropHint, until - Date.now());
+		});
+		if (kept !== null) {
+			signInPage = signInHref(new URL(kept, window.location.origin));
+			window.addEventListener('storage', () => {
+				if (readReturnHint() !== kept) dropHint();
+			}, { signal: lifetime.signal });
+		}
 		return () => {
+			window.clearTimeout(expiry);
 			mounted = false;
 			lifetime.abort();
 		};
@@ -54,12 +69,13 @@
 		try {
 			const result = await client.finishMagicLink(token);
 			if (!mounted) return;
-			const purge = invalidateLibraryCache();
+			const purge = invalidateLibraryCache('signin');
 			if (typeof result.email === 'string' && result.email.length > 0) {
 				stashSignedInEmail(result.email);
 			}
 			await purge;
-			if (mounted) window.location.href = '/library';
+			if (!mounted) return;
+			window.location.href = returnPath(result.return_path) ?? '/library';
 		} catch (error) {
 			if (!mounted) return;
 			if (error instanceof ApiError && error.paywall) {
@@ -74,6 +90,16 @@
 			}
 			signedInEmail = readSignedInEmail();
 			status = 'error';
+			try {
+				if (window.localStorage.getItem(PENDING_SIGN_OUT_KEY)) {
+					void import('#lib/shell/resume-sign-out.js')
+						.then(({ resumePendingSignOut }) => resumePendingSignOut())
+						.then((done) => {
+							if (done && mounted) signedInEmail = null;
+						})
+						.catch(() => {});
+				}
+			} catch {}
 		}
 	}
 
@@ -141,12 +167,12 @@
 		{#if status === 'working'}
 			<p role="status">Signing you in…</p>
 		{:else}
-			<p class="nt-auth-note"><a href="/login">Cancel — request a new one</a></p>
+			<p class="nt-auth-note"><a href={signInPage}>Cancel — request a new one</a></p>
 		{/if}
 	{:else if status === 'signed-out'}
 		<p role="status">
 			Signed out. If that link belongs to another account, open it again now — or
-			<a href="/login">request a fresh one</a>.
+			<a href={signInPage}>request a fresh one</a>.
 		</p>
 		{#if token !== null}
 			<button class="nt-button" type="button" onclick={retryLink}>
@@ -164,7 +190,7 @@
 				If you are signed in to a different account, sign out first and then open it
 				again.
 			{/if}
-			<a href="/login">Request a new one</a>.
+			<a href={signInPage}>Request a new one</a>.
 		</p>
 		{#if signOutError !== null}
 			<p role="alert">{signOutError}</p>

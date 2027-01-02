@@ -5,6 +5,7 @@ use serde::Serialize;
 pub const MIN_TRACKS: usize = 8;
 pub const MAX_TRACKS: usize = 50;
 pub const MAX_MISSING: usize = 10;
+const DISCOVER: &str = "discover";
 const MIN_PLAYS: u32 = 10;
 const DAILY_MIXES: usize = 6;
 const DAY: u64 = 86_400;
@@ -56,7 +57,41 @@ pub enum Mark {
     BlockArtist(String),
 }
 
-pub type Playable = HashMap<String, String>;
+impl Song {
+    fn matches_placement(&self, audio: &crate::catalogue::Audio) -> bool {
+        audio.release.is_some()
+            && self.release_mbid == audio.release
+            && audio.position.is_some()
+            && self.medium_no.zip(self.track_no) == audio.position
+    }
+
+    /// Takes the artist of another edition when this one names none, as a compilation does.
+    fn credit_from(&mut self, edition: &Song) {
+        let named = |artist: &str| !PLACEHOLDER_ARTISTS.contains(&artist);
+        if edition.artist_mbid.is_some() && !self.artist_mbid.as_deref().is_some_and(named) {
+            self.artist_mbid.clone_from(&edition.artist_mbid);
+            self.artist.clone_from(&edition.artist);
+            self.country.clone_from(&edition.country);
+        }
+    }
+}
+
+pub struct Edition<'a> {
+    pub recording: &'a str,
+    pub release: &'a str,
+    pub disc: i16,
+    pub slot: i16,
+}
+
+/// The copy of a song that plays, with the song as that copy's release lists it. A release the
+/// catalogue has no row for leaves the release and place empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playing {
+    pub track_id: String,
+    pub edition: Song,
+}
+
+pub type Playable = HashMap<String, Playing>;
 
 #[derive(Debug, Clone, Default)]
 pub struct Candidates {
@@ -64,6 +99,7 @@ pub struct Candidates {
     pub marks: Vec<Mark>,
     pub follow: Vec<String>,
     songs: Vec<Song>,
+    starters: Vec<Song>,
 }
 
 impl Candidates {
@@ -72,8 +108,30 @@ impl Candidates {
             history,
             marks,
             follow,
-            songs: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Whether the shared starter songs should fill what is left of Discover.
+    /// The number of known songs cannot decide it, because sixty songs by one artist
+    /// give Discover three. A member who knows few songs keeps a full mix, so a first
+    /// save does not remove the one it came from. Later their own artists are enough.
+    pub fn need_starters(&self, mixes: &Mixes) -> bool {
+        let found = mixes.mixes.iter().find(|mix| mix.kind == DISCOVER);
+        let known = known_recordings(&self.history, &self.marks).len();
+        let enough = if known < MAX_TRACKS {
+            MAX_TRACKS
+        } else {
+            MIN_TRACKS
+        };
+        found.map_or(0, |mix| mix.tracks.len()) < enough
+    }
+
+    /// Kept apart from the member's own songs so only Discover can use them.
+    pub fn add_starters(&mut self, starters: Candidates) {
+        let own: HashSet<&str> = self.songs.iter().map(|s| s.mbid.as_str()).collect();
+        self.starters = starters.songs;
+        self.starters.retain(|s| !own.contains(s.mbid.as_str()));
     }
 
     pub fn add_songs(&mut self, songs: impl IntoIterator<Item = Song>) {
@@ -88,9 +146,66 @@ impl Candidates {
         }
     }
 
+    // The mirror's representative release might not be the published copy.
+    // Ask for only the placements that need different metadata, in one batch.
+    pub fn editions<'a>(&'a self, found: &'a crate::catalogue::Playable) -> Vec<Edition<'a>> {
+        self.songs
+            .iter()
+            .filter_map(|song| {
+                let audio = found.audio(&song.mbid, None)?;
+                let release = audio.release.as_deref()?;
+                let (disc, slot) = audio.position?;
+                (!song.matches_placement(audio)).then_some(Edition {
+                    recording: &song.mbid,
+                    release,
+                    disc,
+                    slot,
+                })
+            })
+            .collect()
+    }
+
+    pub fn resolve(
+        &mut self,
+        found: &crate::catalogue::Playable,
+        mut editions: HashMap<String, Song>,
+    ) -> Playable {
+        let mut playable = Playable::new();
+        self.songs.retain_mut(|song| {
+            let Some(audio) = found.audio(&song.mbid, None) else {
+                return true; // Genuine missing music still belongs in the request list.
+            };
+            let Some(track_id) = audio.track_id.clone() else {
+                return false;
+            };
+            let edition = if song.matches_placement(audio) {
+                song.clone()
+            } else {
+                // A known release that does not list the song there is a stale mirror, not a
+                // missing song, and a like of that place would not open again.
+                let Some(edition) = editions.remove(&song.mbid) else {
+                    return false;
+                };
+                song.credit_from(&edition);
+                edition
+            };
+            playable.insert(song.mbid.clone(), Playing { track_id, edition });
+            true
+        });
+        playable
+    }
+
     pub fn recordings(&self) -> Vec<&str> {
         self.songs.iter().map(|s| s.mbid.as_str()).collect()
     }
+}
+
+pub fn is_new_listener(history: &[Listen], marks: &[Mark]) -> bool {
+    let plays: u32 = history.iter().map(|l| l.plays).sum();
+    let has_like = marks
+        .iter()
+        .any(|m| matches!(m, Mark::LoveTrack(_) | Mark::LoveRelease(_)));
+    plays < MIN_PLAYS && !has_like
 }
 
 pub fn known_recordings(history: &[Listen], marks: &[Mark]) -> Vec<String> {
@@ -134,24 +249,25 @@ pub struct Track {
 }
 
 impl Track {
-    fn new(song: &Song, track_id: Option<&String>) -> Self {
+    fn new(song: &Song, playing: Option<&Playing>) -> Self {
+        let shown = playing.map_or(song, |p| &p.edition);
         Self {
             mbid: song.mbid.clone(),
             title: song.title.clone(),
             artist: song.artist.clone(),
             artist_mbid: song.artist_mbid.clone(),
-            release_mbid: song.release_mbid.clone(),
-            release: song.release.clone(),
+            release_mbid: shown.release_mbid.clone(),
+            release: shown.release.clone(),
             year: song.year,
             duration_ms: song.duration_ms,
-            medium_no: song.medium_no,
-            track_no: song.track_no,
-            art_url: song
+            medium_no: shown.medium_no,
+            track_no: shown.track_no,
+            art_url: shown
                 .release_mbid
                 .as_deref()
                 .and_then(crate::catalogue::release_art_path),
-            available: track_id.is_some(),
-            track_id: track_id.cloned(),
+            available: playing.is_some(),
+            track_id: playing.map(|p| p.track_id.clone()),
         }
     }
 }
@@ -205,23 +321,19 @@ pub fn wanted_artists(candidates: &Candidates) -> Vec<String> {
 pub fn build(user_id: &str, now: u64, candidates: &Candidates, playable: &Playable) -> Mixes {
     let (generated_for, week, year) = calendar(now);
     let view = View::new(candidates, playable, now);
-    let plays: u32 = candidates.history.iter().map(|l| l.plays).sum();
-    let has_like = candidates
-        .marks
-        .iter()
-        .any(|m| matches!(m, Mark::LoveTrack(_) | Mark::LoveRelease(_)));
-    if plays < MIN_PLAYS && !has_like {
+    let day_seed = hash64(&[user_id, &generated_for]);
+    let week_seed = hash64(&[user_id, &week]);
+    if is_new_listener(&candidates.history, &candidates.marks) {
+        let start = view.discover(week_seed, "Songs to start with, until we know your taste");
         return Mixes {
             generated_for,
             week,
-            mixes: Vec::new(),
+            mixes: start.into_iter().collect(),
             reason: Some("no_history"),
         };
     }
-    let day_seed = hash64(&[user_id, &generated_for]);
-    let week_seed = hash64(&[user_id, &week]);
     let mut mixes = view.daily(day_seed);
-    mixes.extend(view.discover(week_seed));
+    mixes.extend(view.discover(week_seed, "Songs you have not heard, picked for you"));
     mixes.extend(view.release_radar(week_seed, year));
     mixes.extend(view.on_repeat());
     mixes.extend(view.repeat_rewind());
@@ -267,7 +379,8 @@ impl<'a> View<'a> {
         }
         let mut songs: Vec<&Song> = candidates.songs.iter().collect();
         songs.sort_by(|a, b| a.mbid.cmp(&b.mbid));
-        let is_blocked = |s: &Song| is_blocked(&blocked, &blocked_releases, &blocked_artists, s);
+        let is_blocked =
+            |s: &Song| is_blocked(&blocked, &blocked_releases, &blocked_artists, s, playable);
         let catalog = songs
             .iter()
             .copied()
@@ -302,10 +415,7 @@ impl<'a> View<'a> {
             if is_blocked(song) || PLACEHOLDER_ARTISTS.contains(&artist) {
                 continue;
             }
-            let on_loved_release = song
-                .release_mbid
-                .as_deref()
-                .is_some_and(|r| loved_releases.contains(r));
+            let on_loved_release = releases_of(song, playable).any(|r| loved_releases.contains(r));
             if loved.contains(song.mbid.as_str()) || on_loved_release {
                 loved_artists.insert(artist);
             }
@@ -381,6 +491,7 @@ impl<'a> View<'a> {
             &self.blocked_releases,
             &self.blocked_artists,
             song,
+            self.playable,
         )
     }
 
@@ -516,7 +627,7 @@ impl<'a> View<'a> {
         )
     }
 
-    fn discover<'s>(&'s self, seed: u64) -> Option<Mix> {
+    fn discover<'s>(&'s self, seed: u64, subtitle: &str) -> Option<Mix> {
         let top = self.affinity.values().copied().fold(0.0, f64::max).max(1.0);
         let score = |s: &Song| {
             let fit: f64 = taste_keys(s)
@@ -539,23 +650,29 @@ impl<'a> View<'a> {
             scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.mbid.cmp(&b.1.mbid)));
             scored.into_iter().map(|(_, s)| s)
         };
-        let tracks = diverse(
-            rank(
-                self.catalog
-                    .iter()
-                    .copied()
-                    .filter(|s| !self.heard(s))
-                    .collect(),
-            ),
+        let own = self
+            .catalog
+            .iter()
+            .copied()
+            .filter(|s| !self.heard(s))
+            .collect();
+        let (start, start_missing) = self
+            .candidates
+            .starters
+            .iter()
+            .filter(|s| !self.hides(s) && !self.heard(s))
+            .partition(|s| self.playable.contains_key(&s.mbid));
+        let tracks = diverse(rank(own).chain(rank(start)), 3, MAX_TRACKS);
+        let missing = diverse(
+            rank(self.unavailable().collect()).chain(rank(start_missing)),
             3,
-            MAX_TRACKS,
+            MAX_MISSING,
         );
-        let missing = diverse(rank(self.unavailable().collect()), 3, MAX_MISSING);
         self.mix(
-            "discover".into(),
-            "discover",
+            DISCOVER.into(),
+            DISCOVER,
             "Discover",
-            "Songs you have not heard, picked for you".into(),
+            subtitle.into(),
             tracks,
             missing,
         )
@@ -748,16 +865,23 @@ fn is_blocked(
     releases: &HashSet<&str>,
     artists: &HashSet<&str>,
     song: &Song,
+    playable: &Playable,
 ) -> bool {
     blocked.contains(song.mbid.as_str())
         || song
             .artist_mbid
             .as_deref()
             .is_some_and(|a| artists.contains(a))
-        || song
-            .release_mbid
-            .as_deref()
-            .is_some_and(|r| releases.contains(r))
+        || releases_of(song, playable).any(|r| releases.contains(r))
+}
+
+/// The release a song was found on and the one it plays from. A member may have marked either.
+fn releases_of<'s>(song: &'s Song, playable: &'s Playable) -> impl Iterator<Item = &'s str> {
+    let playing = playable.get(&song.mbid).map(|p| &p.edition);
+    [Some(song), playing]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.release_mbid.as_deref())
 }
 
 fn decade(song: &Song) -> i32 {
@@ -899,6 +1023,159 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_repeated_recording_uses_one_published_placement_or_none() {
+        let original = Song {
+            medium_no: Some(1),
+            track_no: Some(1),
+            ..song(1, 1, "GB", 2001)
+        };
+        let later = Song {
+            release_mbid: Some("b0000000-0000-4000-8000-000000000011".into()),
+            release: Some("Deluxe".into()),
+            year: Some(2011),
+            track_no: Some(3),
+            ..original.clone()
+        };
+        let id = original.mbid.clone();
+        let audio = |song: &Song, track: &str| crate::catalogue::Audio {
+            release: song.release_mbid.clone(),
+            position: song.medium_no.zip(song.track_no),
+            track_id: Some(track.into()),
+        };
+        let mut candidates = Candidates::default();
+        candidates.add_songs([original.clone()]);
+        let mut found = crate::catalogue::Playable::default();
+        found.add(id.clone(), audio(&later, "later"));
+        let wanted = candidates.editions(&found);
+        assert_eq!(wanted.len(), 1);
+        assert_eq!((wanted[0].disc, wanted[0].slot), (1, 3));
+        assert_eq!(Some(wanted[0].release), later.release_mbid.as_deref());
+
+        let mut stale = candidates.clone();
+        assert!(stale.resolve(&found, HashMap::new()).is_empty());
+        assert!(stale.recordings().is_empty());
+
+        let mut resolved = candidates.clone();
+        let chosen = resolved.resolve(&found, HashMap::from([(id.clone(), later.clone())]));
+        assert_eq!(chosen[&id].track_id, "later");
+        assert_eq!(chosen[&id].edition, later);
+        assert_eq!(resolved.songs, std::slice::from_ref(&original));
+
+        let mut both = crate::catalogue::Playable::default();
+        both.add(id.clone(), audio(&original, "original"));
+        both.add(id.clone(), audio(&later, "later"));
+        assert!(candidates.editions(&both).is_empty());
+        let chosen = candidates.resolve(&both, HashMap::new());
+        assert_eq!(
+            (chosen[&id].track_id.as_str(), &chosen[&id].edition),
+            ("original", &original)
+        );
+        assert_eq!(candidates.songs, [original]);
+    }
+
+    fn placed(n: usize, artist: usize, year: i16) -> Song {
+        Song {
+            release_mbid: Some(format!("b0000000-0000-4000-8000-{n:012}")),
+            medium_no: Some(1),
+            track_no: Some(1),
+            ..song(n, artist, "GB", year)
+        }
+    }
+
+    const HITS: &str = "c0000000-0000-4000-8000-000000000001";
+
+    /// The song on one 2026 compilation, which the catalogue files under Various Artists.
+    fn compiled(song: &Song) -> Song {
+        Song {
+            release_mbid: Some(HITS.into()),
+            release: Some("Hits".into()),
+            artist_mbid: Some(crate::catalogue::VARIOUS_ARTISTS_MBID.into()),
+            artist: Some("Various Artists".into()),
+            country: None,
+            year: Some(2026),
+            track_no: song.mbid[24..].parse().ok(),
+            ..song.clone()
+        }
+    }
+
+    /// The mixes of a member with these marks and one more like, over songs each found on one
+    /// release and playing from another.
+    fn mixes_of(marks: &[Mark], follow: Option<String>, songs: Vec<(Song, Song)>) -> Mixes {
+        let liked = Mark::LoveTrack(placed(500, 50, 1994).mbid);
+        let marks = marks.iter().cloned().chain([liked]).collect();
+        let mut candidates = Candidates::new(Vec::new(), marks, follow.into_iter().collect());
+        let mut found = crate::catalogue::Playable::default();
+        let mut editions = HashMap::new();
+        for (song, plays) in songs {
+            let audio = crate::catalogue::Audio {
+                release: plays.release_mbid.clone(),
+                position: plays.medium_no.zip(plays.track_no),
+                track_id: Some(format!("t-{}", song.mbid)),
+            };
+            found.add(song.mbid.clone(), audio);
+            editions.insert(song.mbid.clone(), plays);
+            candidates.add_songs([song]);
+        }
+        let playable = candidates.resolve(&found, editions);
+        build("m", NOW, &candidates, &playable)
+    }
+
+    #[test]
+    fn a_favourite_artists_new_songs_stay_theirs_on_a_compilation_and_old_ones_stay_old() {
+        let first = placed(1, 1, 2026);
+        let album = Mark::LoveRelease(first.release_mbid.unwrap());
+        for (marks, follow) in [
+            (vec![], first.artist_mbid.clone()),
+            (vec![album], None),
+            (vec![Mark::LoveRelease(HITS.into())], None),
+        ] {
+            let songs = (1..=9).map(|n| placed(n, 1, if n < 9 { 2026 } else { 1994 }));
+            let songs = songs.map(|song| (song.clone(), compiled(&song))).collect();
+            let out = mixes_of(&marks, follow, songs);
+            let radar = find(&out, "release-radar");
+            let radar = radar.unwrap_or_else(|| panic!("no Release Radar for {marks:?}"));
+            assert_eq!(radar.tracks.len(), 8, "{marks:?}");
+            for track in &radar.tracks {
+                assert_eq!(track.artist_mbid, first.artist_mbid);
+                assert_eq!(track.year, Some(2026));
+                let release = (track.release_mbid.as_deref(), track.release.as_deref());
+                assert_eq!(release, (Some(HITS), Some("Hits")));
+                let place = (track.medium_no, track.track_no);
+                assert_eq!(place, (Some(1), track.mbid[24..].parse().ok()));
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_member_hides_stays_hidden_whichever_release_plays() {
+        let song = placed(10, 2, 2026);
+        let artist = Mark::BlockArtist(song.artist_mbid.clone().unwrap());
+        let album = Mark::BlockRelease(song.release_mbid.clone().unwrap());
+        let shown = |marks: &[Mark], found: &Song, plays: &Song| {
+            let others = (20..28).map(|n| (placed(n, n, 2026), placed(n, n, 2026)));
+            let songs = others.chain([(found.clone(), plays.clone())]).collect();
+            let out = mixes_of(marks, None, songs);
+            ids(find(&out, "discover").unwrap()).contains(&song.mbid.as_str())
+        };
+        let hits = compiled(&song);
+        let hidden = [
+            ("artist", artist.clone(), &song, &hits),
+            (
+                "artist of a song found on a compilation",
+                artist,
+                &hits,
+                &song,
+            ),
+            ("album", album, &song, &hits),
+            ("compilation", Mark::BlockRelease(HITS.into()), &song, &hits),
+        ]
+        .map(|(what, mark, found, plays)| {
+            (what, shown(&[], found, plays), shown(&[mark], found, plays))
+        });
+        assert_eq!(hidden, hidden.map(|(what, ..)| (what, true, false)));
+    }
+
     fn listen(s: &Song, plays: u32, skips: u32, days_ago: u64, recent: u32) -> Listen {
         Listen {
             mbid: s.mbid.clone(),
@@ -906,6 +1183,13 @@ mod tests {
             skips,
             last: NOW - days_ago * DAYS,
             recent,
+        }
+    }
+
+    fn playing(song: &Song, track_id: &str) -> Playing {
+        Playing {
+            track_id: track_id.into(),
+            edition: song.clone(),
         }
     }
 
@@ -918,7 +1202,7 @@ mod tests {
     impl Case {
         fn add(&mut self, s: Song) {
             self.playable
-                .insert(s.mbid.clone(), format!("t-{}", s.mbid));
+                .insert(s.mbid.clone(), playing(&s, &format!("t-{}", s.mbid)));
             self.add_unplayable(s);
         }
 
@@ -1000,15 +1284,73 @@ mod tests {
     }
 
     #[test]
-    fn little_listening_is_no_history_and_a_like_is_enough() {
+    fn little_listening_gets_only_a_start_and_a_like_is_enough() {
         let mut case = member();
         case.candidates.history.truncate(1);
         let out = case.build("m", NOW);
-        assert_eq!((out.mixes.len(), out.reason), (0, Some("no_history")));
+        assert_eq!((out.mixes.len(), out.reason), (1, Some("no_history")));
+        let start = find(&out, "discover").unwrap();
+        assert!(start.tracks.len() >= MIN_TRACKS && start.tracks.iter().all(|t| t.available));
+        assert!(!ids(start).contains(&case.candidates.history[0].mbid.as_str()));
         case.candidates.marks.push(Mark::LoveRelease(
             "b0000000-0000-4000-8000-000000000000".into(),
         ));
         assert_eq!(case.build("m", NOW).reason, None);
+    }
+
+    #[test]
+    fn starters_fill_discover_behind_the_members_own_songs_and_no_other_mix() {
+        // One artist's songs: three at most reach Discover, however many are known.
+        let saved = |known: usize, artists: usize| {
+            let mut case = Case::default();
+            for n in 0..known {
+                let s = song(n, n % artists, "GB", 1994);
+                case.candidates.marks.push(Mark::LoveTrack(s.mbid.clone()));
+                case.add(s);
+            }
+            case
+        };
+        let fill = |case: &mut Case| {
+            let mut starters = Candidates::default();
+            starters.add_songs((500..590).map(|n| song(n, n, "US", 2026)));
+            starters.add_songs(case.candidates.songs.first().cloned());
+            for s in &starters.songs[..80] {
+                case.playable.insert(s.mbid.clone(), playing(s, "start"));
+            }
+            case.candidates.add_starters(starters);
+        };
+        let others = |out: &Mixes| -> Vec<_> {
+            let others = out.mixes.iter().filter(|m| m.kind != DISCOVER);
+            others.map(|m| serde_json::to_string(m).unwrap()).collect()
+        };
+        for (known, artists, own, needed) in [
+            (0, 1, 0, true),
+            (1, 1, 1, true),
+            (3, 3, 3, true),
+            (8, 8, 8, true),
+            (49, 17, 49, true),
+            (49, 16, 48, true),
+            (49, 3, 9, true),
+            (50, 3, 9, false),
+            (50, 2, 6, true),
+            (60, 1, 3, true),
+        ] {
+            let mut case = saved(known, artists);
+            let before = case.build("m", NOW);
+            let label = format!("{known} songs by {artists} artists");
+            assert_eq!(case.candidates.need_starters(&before), needed, "{label}");
+            fill(&mut case);
+            let after = case.build("m", NOW);
+            let discover = find(&after, "discover").unwrap();
+            assert_eq!(discover.tracks.len(), MAX_TRACKS, "{label}");
+            let of_start = |t: &Track| t.track_id.as_deref() == Some("start");
+            assert!(!discover.tracks[..own].iter().any(of_start), "{label}");
+            assert!(discover.tracks[own..].iter().all(of_start), "{label}");
+            if let Some(alone) = find(&before, "discover") {
+                assert_eq!(ids(alone), ids(discover)[..own], "{label}");
+            }
+            assert_eq!(others(&before), others(&after), "{label}");
+        }
     }
 
     #[test]

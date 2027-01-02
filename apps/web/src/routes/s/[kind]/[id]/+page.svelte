@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import Icon from '#lib/design/Icon.svelte';
+	import { signInHref } from '#lib/return-path.js';
 	import type { MissingShare } from '#lib/share-pages/signed-in.js';
 	import type { PageProps } from './$types';
 
@@ -57,7 +58,7 @@
 			<p class="hint">{signInHint}</p>
 			<div class="nt-public-actions">
 				<a class="nt-button" href={open}>Open in NNTune</a>
-				<a class="nt-button nt-button--ghost" href="/login">Sign in</a>
+				<a class="nt-button nt-button--ghost" href={signInHref({ pathname: open, search: '' })}>Sign in</a>
 			</div>
 		{/if}
 	</article>

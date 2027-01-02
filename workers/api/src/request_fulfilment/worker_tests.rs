@@ -1,6 +1,8 @@
-use nntune_music_source::{FetchKind, FileId, JobFile, JobState, MatchOutcome, Upc};
+use nntune_music_source::{FetchKind, FileId, JobFile, JobState, MatchOutcome};
 
-use super::fixtures::{block_on, confirmed_match, deps, enqueue, isrc, recording, Deps, REC, REL};
+use super::fixtures::{
+    block_on, confirmed_match, deps, enqueue, isrc, recording, Deps, REC, REL, UPC,
+};
 use super::matching_tests::album_on;
 use super::*;
 
@@ -64,10 +66,8 @@ fn a_confirmed_match_runs_through_to_playable_and_notifies() {
 /// carries a code the mirror gives `REL`, and nothing else names the release.
 fn decided_by_barcode() -> Deps {
     let mut d = deps(MatchOutcome::NeedsReview { reasons: vec![] });
-    let mut t1 = d.source.results["GBAAA0000001"][0].clone();
-    t1.upc = Some(Upc::parse("012345678905").unwrap());
-    d.source.results.insert("GBAAA0000001".into(), vec![t1]);
-    d.mirror.barcodes.insert("t1".into(), album_on(REL));
+    let key = format!("t1@{UPC}/1");
+    d.mirror.barcodes.insert(key, album_on(REL));
     let target = Target {
         kind: TargetKind::Release,
         mbid: REL.into(),

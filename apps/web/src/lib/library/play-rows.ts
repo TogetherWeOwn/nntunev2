@@ -1,12 +1,17 @@
-import { playQueue } from '../catalogue/play.js';
+import { bindBrowserSession, mayQueue, playQueue, resumeTrack, startFirstOpen } from '../catalogue/play.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
+import { claimPlay, type Claim } from '../latest.js';
 import { buildShareQuery } from '../player/shareTimestamp.js';
-import { addTrack, currentTrack, type Track } from '../player/queue.js';
-import { hidden } from '../settings/hidden.svelte.js';
+import { appendTracks, currentTrack, dedupeTracks, type Track } from '../player/queue.js';
+import { isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { artAt } from './art.js';
+import type { PickedId } from '../catalogue/ids.js';
 import type { TrackRow } from '../ui/track-table.js';
 
+import { ownerOf, type Owned } from '../listener/ownership.js';
+
+export type OwnedTrackRow = Owned<TrackRow>;
 type Player = ReturnType<typeof getAppPlayer>;
 
 export function queuedRow(row: TrackRow): Track {
@@ -23,21 +28,38 @@ export function playableRow(player: Player, row: TrackRow): Track {
 	return { ...queuedRow(row), streamUrl: player.queue.sourceForQueuedPlay(row.id)?.streamUrl ?? '' };
 }
 
-const unique = (rows: readonly TrackRow[]) => [...new Map(rows.filter((row) => row.playable).map((row) => [row.id, row])).values()];
+const unique = (rows: readonly TrackRow[]) => dedupeTracks(rows.filter((row) => row.playable).map(queuedRow));
 
-export async function playRows(player: Player, rows: readonly TrackRow[], startId?: string): Promise<void> {
-	const playable = unique(rows);
-	const start = playable.find((row) => row.id === startId) ?? playable.find((row) => !hidden.isBlocked(row)) ?? playable[0];
-	if (start) await playQueue(player, playable.map(queuedRow), start.id);
+export async function playRowCollection(player: Player, rows: readonly OwnedTrackRow[], inCollection: boolean) {
+	const owner = ownerOf(rows);
+	if (!owner?.ensureCurrent()) return;
+	return inCollection ? resumeTrack(player, owner.session) : playRows(player, rows);
 }
 
-export function addRowsToQueue(player: Player, rows: readonly TrackRow[]): void {
+export async function playRows(player: Player, rows: readonly OwnedTrackRow[], startId?: PickedId): Promise<void> {
+	const owner = ownerOf(rows);
+	if (!owner?.ensureCurrent()) return;
 	const playable = unique(rows);
-	player.queue.adoptCatalogueTracks(playable.map((row) => row.id));
-	const before = player.queue.snapshot.tracks.length;
-	const next = playable.reduce((queue, row) => addTrack(queue, playableRow(player, row)), player.queue.snapshot);
-	if (next.tracks.length === before || !player.replaceQueue(next)) return void pushToast('Already in your queue.');
-	const added = next.tracks.length - before;
+	const start = async (track: Track, claim: Claim = claimPlay()) => {
+		if (player.needsBrowserSession && !await bindBrowserSession(player, owner.session)) return;
+		if (!claim() || !owner.ensureCurrent()) return;
+		await playQueue(player, playable, playable.indexOf(track), owner, claim);
+	};
+	const picked = playable.find((track) => track.id === startId);
+	await (picked ? start(picked) : startFirstOpen(playable, isQueueTrackBlocked, start, owner.session));
+}
+
+export async function addRowsToQueue(player: Player, rows: readonly OwnedTrackRow[]): Promise<void> {
+	const owner = ownerOf(rows);
+	if (!owner?.ensureCurrent() || (player.needsBrowserSession && !await bindBrowserSession(player, owner.session)) || !owner.isCurrent() || !mayQueue(player, rows.map(row => row.id), owner.session)) return;
+	const playableRows = rows.filter((row) => row.playable);
+	player.queue.adoptCatalogueTracks(playableRows.map((row) => row.id));
+	const playable = dedupeTracks(playableRows.map((row) => playableRow(player, row)));
+	const before = player.queue.snapshot;
+	const next = appendTracks(before, playable);
+	const added = next.tracks.length - before.tracks.length;
+	const committed = next === before || (added === 0 && typeof player.enrichQueue === 'function' ? player.enrichQueue(next) : player.replaceQueue(next));
+	if (!committed || added === 0) return void pushToast('Already in your queue.');
 	pushToast(added === 1 ? 'Added to queue.' : `Added ${added} songs to queue.`);
 }
 

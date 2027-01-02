@@ -1,27 +1,26 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { readDaylist, type Daylist } from '#lib/catalogue/daylist.js';
+	import { readDaylist, type OwnedDaylist } from '#lib/catalogue/daylist.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { artAt } from '#lib/library/art.js';
+	import { listener } from '#lib/listener/index.svelte.js';
 
-	let daylist = $state.raw<Daylist | null>(null);
-	let attempt = $state(0);
+	let daylist = $state.raw<OwnedDaylist | null>(null);
 
 	$effect(() => {
-		void attempt;
+		void listener.revision;
+		daylist = null;
 		const abort = new AbortController();
-		readDaylist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), -new Date().getTimezoneOffset(), abort.signal).then(
-			(loaded) => { if (!abort.signal.aborted) daylist = loaded.tracks.length ? loaded : null; },
-			() => { if (!abort.signal.aborted) daylist = null; }
-		);
+		const { signal } = abort;
+		void listener.acquire(signal).then((owner) => {
+			if (!owner || signal.aborted) return;
+			return readDaylist(owner, -new Date().getTimezoneOffset(), signal).then(
+				(loaded) => { if (!signal.aborted && owner.isCurrent()) daylist = loaded.tracks.length ? loaded : null; },
+				() => { if (!signal.aborted && owner.isCurrent()) daylist = null; }
+			);
+		});
 		return () => abort.abort();
 	});
-
-	onMount(() => subscribeLocalAuthTransition(() => { daylist = null; attempt++; }));
 </script>
 
 {#if daylist}

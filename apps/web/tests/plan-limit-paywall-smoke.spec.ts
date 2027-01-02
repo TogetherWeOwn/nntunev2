@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { servePublicPlans } from './fixtures/public-plans.js';
 
 const PLACEHOLDER_PATTERNS = ['placeholder', 'todo', 'example.com', 'javascript:'];
 
@@ -46,6 +47,10 @@ async function choosePlus(page: Page): Promise<void> {
 		.getByRole('button', { name: /^Choose Plus$/ })
 		.click();
 }
+
+test.beforeEach(async ({ page }) => {
+	await servePublicPlans(page);
+});
 
 test('mocked 429 checkout keeps pricing actions reachable', async ({ page }) => {
 	await collectPaywallEvents(page);

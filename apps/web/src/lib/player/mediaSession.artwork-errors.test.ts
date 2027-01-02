@@ -181,6 +181,23 @@ describe('applyMediaSession preserved behavior around artwork failures', () => {
 		expect(applyMediaSession(trackWith('https://['), handlerSet(), { session: null })).toBe(false);
 	});
 
+	it('keeps Play active after metadata rejection and a subsequent null session', ({ onTestFinished }) => {
+		const { session, handlers } = fakeSession();
+		vi.stubGlobal('navigator', { mediaSession: session });
+		onTestFinished(() => {
+			vi.unstubAllGlobals();
+		});
+
+		const track = trackWith('https://[');
+		const options = { MetadataCtor: ThrowingMetadata, baseUrl: BASE };
+		const onPlay = vi.fn();
+
+		expect(applyMediaSession(track, { onPlay }, options)).toBe(true);
+		expect(applyMediaSession(track, {}, { ...options, session: null })).toBe(false);
+		handlers.get('play')?.();
+		expect(onPlay).toHaveBeenCalledOnce();
+	});
+
 	it('keeps per-handler exception isolation when artwork is malformed', () => {
 		const handlers = new Map<string, (() => void) | null>();
 		const throwingSession: MediaSessionLike = {
