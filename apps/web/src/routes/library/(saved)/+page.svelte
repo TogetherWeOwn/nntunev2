@@ -29,9 +29,50 @@
 	const kindLabel: Record<LibraryKind, string> = { album: 'Album', artist: 'Artist', playlist: 'Playlist' };
 	const sorts = { recent: { label: 'Recently saved', by: 'added' }, title: { label: 'Title A to Z', by: 'alphabetical' } } as const;
 
-	let filter = $state<LibraryKind | 'all'>('all');
+	type Filter = LibraryKind | 'all';
+	type Layout = 'grid' | 'list';
+
+	const filterKey = 'nntune.library.saved.filter';
+	const layoutKey = 'nntune.library.saved.layout';
+	const parseFilter = (value: string | null) => filters.find(({ id }) => id === value)?.id;
+	const parseLayout = (value: string | null) => value === 'grid' || value === 'list' ? value : undefined;
+
+	let preferredFilter = $state<Filter>('all');
+	let preferredLayout = $state<Layout>('grid');
+	const selectionUrl = $derived(page.shallow?.url ?? page.url);
+	const urlView = $derived(selectionUrl.searchParams.get('view'));
+	const urlFilter = $derived(parseFilter(selectionUrl.searchParams.get('filter')) ??
+		(urlView?.endsWith('s') ? parseFilter(urlView.slice(0, -1)) : undefined));
+	const urlLayout = $derived(parseLayout(urlView));
+	const filter = $derived(urlFilter ?? preferredFilter);
+	const layout = $derived(urlLayout ?? preferredLayout);
+
+	onMount(() => {
+		try {
+			preferredFilter = parseFilter(localStorage.getItem(filterKey)) ?? 'all';
+			preferredLayout = parseLayout(localStorage.getItem(layoutKey)) ?? 'grid';
+		} catch {}
+	});
+
+	function selectFilter(next: Filter) {
+		preferredFilter = next;
+		try { localStorage.setItem(filterKey, next); } catch {}
+		if (urlFilter === undefined) return;
+		const url = new URL(selectionUrl.href);
+		url.searchParams.set('filter', next);
+		void goto(url, { shallow: true, replace: true, state: page.state });
+	}
+
+	function selectLayout(next: Layout) {
+		preferredLayout = next;
+		try { localStorage.setItem(layoutKey, next); } catch {}
+		if (urlLayout === undefined) return;
+		const url = new URL(selectionUrl.href);
+		url.searchParams.set('view', next);
+		void goto(url, { shallow: true, replace: true, state: page.state });
+	}
+
 	let sort = $state<keyof typeof sorts>('recent');
-	let layout = $state<'grid' | 'list'>('grid');
 	let menu = $state.raw<MenuRequest | null>(null);
 	const openFolders = new SvelteSet<string>();
 
@@ -116,7 +157,7 @@
 	<div class="controls">
 		<div class="chips" role="group" aria-label="Show">
 			{#each filters as { id, label }}
-				<button type="button" aria-pressed={filter === id} onclick={() => (filter = id)}>{label}</button>
+				<button type="button" aria-pressed={filter === id} onclick={() => selectFilter(id)}>{label}</button>
 			{/each}
 		</div>
 		<label>Sort by
@@ -126,7 +167,7 @@
 		</label>
 		<div class="chips" role="group" aria-label="Layout">
 			{#each ['grid', 'list'] as const as mode}
-				<button type="button" aria-pressed={layout === mode} onclick={() => (layout = mode)}>{mode === 'grid' ? 'Grid' : 'List'}</button>
+				<button type="button" aria-pressed={layout === mode} onclick={() => selectLayout(mode)}>{mode === 'grid' ? 'Grid' : 'List'}</button>
 			{/each}
 		</div>
 	</div>
