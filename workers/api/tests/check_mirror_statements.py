@@ -106,7 +106,6 @@ SLOW_FILTERS = {
 # Statements that name the album's artist next to a song, by file and digest. Editing one ends its exception.
 ALBUM_CREDITS = {
     "catalogue_charts.rs:cf04cb0c": "member charts, where Credits::apply adds the song's own credit",
-    "mixes_store.rs:5d0d0a78": "songs a mix starts from, which leaves Various Artists out",
     "request_fulfilment/mirror.rs:abd36f24": "what a requested song is looked up by",
     "request_fulfilment/mirror.rs:3e2ac80f": "songs a source file's ISRC may be",
 }

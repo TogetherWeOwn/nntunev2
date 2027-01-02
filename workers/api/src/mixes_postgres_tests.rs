@@ -76,3 +76,47 @@ async fn private_publications_and_ineligible_winners_never_displace_shared_start
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn compilation_tracks_keep_the_release_and_credit_the_performer() {
+    let db = database().await;
+    db.batch_execute(
+        "
+        CREATE TEMP VIEW mb_artist(mbid, name, country) AS VALUES
+            ('89ad4ac3-39f7-470e-963a-56509c546377'::uuid, 'Various Artists', NULL::text),
+            (md5('artist')::uuid, 'Performer', 'GB');
+        CREATE TEMP VIEW mb_recording(mbid, title, duration_ms) AS
+            SELECT md5('song')::uuid, 'Song'::text, 180000;
+        CREATE TEMP VIEW mb_release(mbid, title, year, release_type, artist_mbid, release_group_mbid) AS
+            SELECT md5(n::text)::uuid, 'Release ' || n, 2000+n, 'Album'::text,
+                CASE WHEN n = 1 THEN '89ad4ac3-39f7-470e-963a-56509c546377'::uuid
+                     ELSE md5('artist')::uuid END, NULL::uuid
+            FROM generate_series(1,3) n;
+        CREATE TEMP VIEW mb_track(release_mbid, recording_mbid, medium_no, track_no) AS
+            SELECT mbid, md5('song')::uuid, 1::smallint, 2::smallint FROM mb_release;
+        ",
+    ).await.unwrap();
+    let ids = db
+        .query_one(
+            "SELECT md5('song'), md5('1'), md5('artist')::uuid::text",
+            &[],
+        )
+        .await
+        .unwrap();
+    let recordings = vec![ids.get::<_, String>(0)];
+    let releases = vec![ids.get::<_, String>(1)];
+    for row in [
+        db.query_one(SONGS_SQL, &[&recordings]).await.unwrap(),
+        db.query_one(
+            EDITIONS_SQL,
+            &[&recordings, &releases, &vec![1_i16], &vec![2_i16]],
+        )
+        .await
+        .unwrap(),
+    ] {
+        assert_eq!(row.get::<_, String>("release"), "Release 1");
+        assert_eq!(row.get::<_, String>("artist_mbid"), ids.get::<_, String>(2));
+        assert_eq!(row.get::<_, String>("artist"), "Performer");
+        assert_eq!(row.get::<_, String>("country"), "GB");
+    }
+}

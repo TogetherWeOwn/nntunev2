@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use tokio_postgres::{types::Type, Error, Row};
 
 use crate::{
+    catalogue::recording_artist_join,
     mixes::{Listen, Mark, Song, EARLY_PER_ARTIST, RECENT_PER_ARTIST},
     postgres::PgQuery,
 };
@@ -43,34 +44,38 @@ CROSS JOIN LATERAL (
 WHERE r.environment_id = $1::text::uuid AND r.library_id = $2::text::uuid
 ORDER BY r.reference_id LIMIT 300";
 
-const SONGS_SQL: &str = "\
+const SONGS_SQL: &str = concat!(
+    "\
 SELECT DISTINCT ON (rec.mbid) rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
     r.mbid::text AS release_mbid, r.title AS release, r.year, \
-    r.artist_mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
+    ra.mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
     t.medium_no, t.track_no \
 FROM unnest($1::text[]::uuid[]) AS w(k) \
 JOIN mb_recording rec ON rec.mbid = w.k \
 JOIN mb_track t ON t.recording_mbid = rec.mbid \
-JOIN mb_release r ON r.mbid = t.release_mbid \
-LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-ORDER BY rec.mbid, (r.release_type = 'Album') DESC NULLS LAST, r.year ASC NULLS LAST, \
-    r.mbid ASC, t.medium_no ASC, t.track_no ASC";
+JOIN mb_release r ON r.mbid = t.release_mbid",
+    recording_artist_join!(),
+    "ORDER BY rec.mbid, (r.release_type = 'Album') DESC NULLS LAST, r.year ASC NULLS LAST, \
+    r.mbid ASC, t.medium_no ASC, t.track_no ASC"
+);
 
 // A release the catalogue has no row for still answers, with nothing but the song. A release
 // that does not list the song at that place answers no row.
-const EDITIONS_SQL: &str = "\
+const EDITIONS_SQL: &str = concat!(
+    "\
 SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
     r.mbid::text AS release_mbid, r.title AS release, r.year, \
-    r.artist_mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
+    ra.mbid::text AS artist_mbid, a.name AS artist, a.country::text AS country, \
     t.medium_no, t.track_no \
 FROM unnest($1::text[]::uuid[], $2::text[]::uuid[], $3::smallint[], $4::smallint[]) \
     AS w(k, edition, disc, slot) \
 JOIN mb_recording rec ON rec.mbid = w.k \
 LEFT JOIN mb_release r ON r.mbid = w.edition \
 LEFT JOIN mb_track t ON (t.release_mbid, t.medium_no, t.track_no, t.recording_mbid) = \
-    (r.mbid, w.disc, w.slot, rec.mbid) \
-LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-WHERE r.mbid IS NULL OR t.release_mbid IS NOT NULL";
+    (r.mbid, w.disc, w.slot, rec.mbid)",
+    recording_artist_join!(),
+    "WHERE r.mbid IS NULL OR t.release_mbid IS NOT NULL"
+);
 
 // Probe each artist through the release table's artist index (the LATERAL join):
 // `artist_mbid = ANY(..)` over the whole table makes Postgres scan millions of rows.
