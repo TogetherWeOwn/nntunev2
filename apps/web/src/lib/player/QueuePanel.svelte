@@ -1,11 +1,12 @@
 <script lang="ts">
+	import { navigating } from '$app/state';
 	import Icon from '../design/Icon.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import Artwork from './Artwork.svelte';
 	import PlayerQueue from './PlayerQueue.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
-	import { claimPlay } from '../catalogue/play.js';
+	import { claimPlay } from '../latest.js';
 	import { queueTrackMenuActions } from '../settings/hidden.svelte.js';
 
 	let { page = false }: { page?: boolean } = $props();
@@ -14,23 +15,46 @@
 	const titleId = $props.id();
 	let root = $state<HTMLElement>();
 	let tab = $state<'queue' | 'recent'>('queue');
-	const played = $derived($queue.tracks.slice(0, Math.max(0, $queue.currentIndex)).reverse());
+	const played = $derived($queue.tracks.slice(0, Math.max(0, $queue.currentIndex)).map((track, index) => ({ track, index })).reverse());
 
-	function playNow(id: string): void {
+	function playNow(index: number): void {
 		claimPlay();
-		player.playQueued(id);
+		player.playQueued(index);
 	}
 
-	function close(): void {
-		shellQueue.open = false;
+	function focusQueueOpener(): void {
 		const target = document.getElementById('nt-player-queue') ?? document.querySelector<HTMLElement>('main');
 		if (target?.localName === 'main' && !target.hasAttribute('tabindex')) target.tabIndex = -1;
 		target?.focus();
 	}
+
+	async function close(): Promise<void> {
+		const navigation = navigating.willUnload ? null : navigating.complete;
+		shellQueue.open = false;
+		focusQueueOpener();
+		if (!navigation) return;
+
+		// SvelteKit resets focus when the pending route commits. Only restore it
+		// if the listener hasn't moved focus to another control in the meantime.
+		const restore = new AbortController();
+		document.addEventListener('focusin', (event) => {
+			if (event.target !== document.body) restore.abort();
+		}, { signal: restore.signal });
+		try {
+			await navigation;
+			if (!restore.signal.aborted && !shellQueue.open && document.activeElement === document.body) {
+				focusQueueOpener();
+			}
+		} catch {
+			// A superseded navigation never committed its focus reset.
+		} finally {
+			restore.abort();
+		}
+	}
 </script>
 
 <svelte:window onkeydown={(event) => {
-	if (!page && event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Node && root?.contains(event.target)) close();
+	if (!page && event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Node && root?.contains(event.target)) void close();
 }} />
 
 <section class="queue-panel" class:page aria-labelledby={titleId} bind:this={root}>
@@ -52,9 +76,9 @@
 	</div>
 	{#if tab === 'recent'}
 		<ul class="recent" aria-label="Recently played">
-			{#each played as track (track.id)}
+			{#each played as { track, index } (index)}
 				<li>
-					<button type="button" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => playNow(track.id)}>
+					<button type="button" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => playNow(index)}>
 						<span class="art" aria-hidden="true"><Artwork src={track.artworkUrl} /></span>
 						<span class="text"><strong>{displayTitle(track)}</strong><small>{displayArtist(track)}</small></span>
 					</button>

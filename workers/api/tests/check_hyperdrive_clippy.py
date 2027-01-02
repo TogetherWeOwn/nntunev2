@@ -50,7 +50,7 @@ def main() -> None:
 
     if rejected.returncode != 101 or not expected or actual != expected or unexpected_error:
         raise SystemExit(f"Expected only the Clippy errors on lines {sorted(expected)}, got {sorted(actual)}")
-    print("Clippy rejected the named Client, Transaction and GenericClient calls")
+    print("Clippy rejected the named Client, Transaction and GenericClient calls, and the fetch without a time limit")
 
 
 if __name__ == "__main__":

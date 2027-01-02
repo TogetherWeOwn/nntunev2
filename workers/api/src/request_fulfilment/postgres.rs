@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
 use super::transitions::RECHECKED;
 use super::{
-    FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, FOLLOW_UP, LIVE_PRIORITY,
+    FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, TargetKind, FOLLOW_UP,
+    LIVE_PRIORITY,
 };
 use crate::popular_feed_run::RunLock;
 use crate::postgres::{PgConnect, PgQuery};
@@ -36,9 +39,27 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         all(test, feature = "postgres-tests"),
         all(target_arch = "wasm32", feature = "encrypted-upload-caller")
     ))]
-    pub(super) async fn queue_follow_up(&self, recording: &str, now: i64) -> Res<bool> {
-        const REQUEUES: &str = "COALESCE((job->>'requeues')::int, 0)";
-        let job = super::follow_up(recording, now);
+    pub(super) async fn follow_up_reasons(
+        &self,
+        kind: TargetKind,
+        mbids: &[&str],
+    ) -> Res<super::ready_check::Reasons> {
+        let client = self.client.lock().await;
+        let jobs = follow_up_jobs(&*client, kind, mbids).await?;
+        Ok(jobs.into_iter().map(|(mbid, j)| (mbid, j.0)).collect())
+    }
+
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(super) async fn queue_follow_up(
+        &self,
+        kind: TargetKind,
+        mbid: &str,
+        now: i64,
+    ) -> Res<bool> {
+        let job = super::follow_up(kind, mbid, now);
         if self.insert(&job).await? {
             return Ok(true);
         }
@@ -56,9 +77,10 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
                'requeues', {REQUEUES} + (job->'state'->>'reason' <> ALL($5))::int) \
              WHERE request_id = $2 AND origin = 'auto-popular' AND state = 'failed' \
                AND ((job->'state'->>'reason' = ANY($5) AND due_at <= $3) \
-                 OR (job->'state'->>'reason' = ANY($4) AND {REQUEUES} < 7 \
+                 OR (job->'state'->>'reason' = ANY($4) AND {REQUEUES} < {REQUEUES_MAX} \
                    AND (job->>'updated_at')::bigint + (3600::bigint << {REQUEUES}) <= $3)) \
-               AND NOT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} AND state <> 'failed')"
+               AND NOT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} AND state <> 'failed' \
+                 AND NOT (target_kind = 'release' AND state = 'playable'))"
         );
         let params: [Param<'_>; 5] = [
             (&target, Type::TEXT),
@@ -82,11 +104,12 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         now: i64,
     ) -> Res<u32> {
         let sql = format!(
-            "SELECT parked.target_mbid FROM fulfilment_jobs parked \
+            "SELECT parked.request_id, parked.target_kind, parked.target_mbid FROM fulfilment_jobs parked \
              WHERE parked.request_id LIKE '{FOLLOW_UP}%' AND parked.origin = 'auto-popular' \
                AND parked.state = 'failed' AND parked.job->'state'->>'reason' = ANY($3) \
                AND parked.due_at <= $1 AND NOT EXISTS (SELECT FROM fulfilment_jobs other \
                  WHERE other.target_kind = parked.target_kind AND other.state <> 'failed' \
+                   AND NOT (other.target_kind = 'release' AND other.state = 'playable') \
                    AND lower(other.target_mbid) = lower(parked.target_mbid)) \
              ORDER BY parked.due_at, parked.request_id LIMIT $2"
         );
@@ -101,9 +124,8 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
             db(client.query_typed(&sql, &params).await)?
         };
         let mut queued = 0;
-        for row in rows {
-            let recording: String = db(row.try_get(0))?;
-            queued += u32::from(self.queue_follow_up(&recording, now).await?);
+        for (_, target) in admissions(&rows)? {
+            queued += u32::from(self.queue_follow_up(target.kind, &target.mbid, now).await?);
         }
         Ok(queued)
     }
@@ -146,6 +168,22 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
     async fn first(&self, sql: &str, key: &str) -> Result<Option<FulfilmentJob>, StoreError> {
         let client = self.client.lock().await;
         Ok(jobs(&*client, sql, &[(&key, Type::TEXT)]).await?.pop())
+    }
+
+    /// Marks each job at its files as paused, so its pull deadline starts again once a tick can
+    /// work on it.
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
+    pub(super) async fn pause_pulls(&self) -> Res<u64> {
+        let sql = "UPDATE fulfilment_jobs SET job = job \
+                     || jsonb_build_object('last_error', $1::text, 'version', version + 1) \
+                   WHERE state = 'pulling' AND job->>'last_error' IS DISTINCT FROM $1";
+        let client = self.client.lock().await;
+        db(client
+            .execute_typed(sql, &[(&super::transitions::IMPORTS_PAUSED, Type::TEXT)])
+            .await)
     }
 
     /// Jobs still releasing tracks they published, and jobs waiting at their
@@ -310,6 +348,49 @@ fn in_scope() -> String {
     )
 }
 
+const REQUEUES: &str = "COALESCE((job->>'requeues')::int, 0)";
+const REQUEUES_MAX: &str = "7";
+
+/// The reason and the stage of the work on each of these gaps. The stage is `fetching` or
+/// `queued` while a job works on the target or will be tried again, and `None` once nothing
+/// more is planned but the weekly look for what the source lacks. A target without a job is
+/// left out: the hourly check queues one when it gets there.
+pub(crate) async fn follow_up_jobs(
+    pg: &impl PgQuery,
+    kind: TargetKind,
+    mbids: &[&str],
+) -> Res<HashMap<String, (Option<String>, Option<String>)>> {
+    let sql = format!(
+        "SELECT mbid, CASE WHEN fetching OR queued THEN 'fetch_pending' ELSE reason END, \
+           CASE WHEN fetching THEN 'fetching' \
+                WHEN queued OR (reason = ANY($3) AND retries AND NOT taken) THEN 'queued' END \
+         FROM (SELECT lower(target_mbid) AS mbid, \
+             bool_or(state IN ('fetching', 'pulling', 'ingesting')) AS fetching, \
+             bool_or(state IN ('queued', 'matching')) AS queued, \
+             (array_agg(COALESCE(job->'state'->>'reason', array_to_string(ARRAY(\
+                 SELECT jsonb_array_elements_text(job->'state'->'reasons')), ',')) \
+               ORDER BY created_at DESC) FILTER (WHERE state IN ('failed', 'needs_review')))[1] AS reason, \
+             bool_or(request_id LIKE '{FOLLOW_UP}%' AND origin = 'auto-popular' \
+               AND job->'state'->>'reason' = ANY($3) AND {REQUEUES} < {REQUEUES_MAX}) AS retries, \
+             bool_or(state <> 'failed') AS taken \
+           FROM fulfilment_jobs WHERE target_kind = $2 AND lower(target_mbid) = ANY($1) \
+             AND (target_kind = 'recording' OR state NOT IN ('playable', 'failed') \
+                  OR request_id LIKE '{FOLLOW_UP}release.%') \
+           GROUP BY 1) jobs"
+    );
+    let params: [Param<'_>; 3] = [
+        (&mbids, Type::TEXT_ARRAY),
+        (&kind.as_str(), Type::TEXT),
+        (&&super::TRANSIENT[..], Type::TEXT_ARRAY),
+    ];
+    let rows = db(pg.query_typed(&sql, &params).await)?;
+    let job = |row: &tokio_postgres::Row| {
+        let known = (db(row.try_get(1))?, db(row.try_get(2))?);
+        Ok((db(row.try_get(0))?, known))
+    };
+    rows.iter().map(job).collect()
+}
+
 pub(crate) type OwnerProgress = std::collections::HashMap<String, serde_json::Value>;
 
 const RETRYABLE: &str = "NOT holds_slot AND (state = 'needs_review' OR
@@ -328,7 +409,7 @@ pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerP
            AND (state <> 'playable' OR position('.' in request_id) = 0)
            AND split_part(request_id, '.', 1) IN (
              SELECT request_id FROM track_request_supporters WHERE user_id = $2
-             ORDER BY requested_at DESC, request_id LIMIT $1)"
+             ORDER BY requested_at DESC, request_id COLLATE \"C\" ASC LIMIT $1)"
     );
     let params: [Param<'_>; 2] = [
         (&crate::track_requests::MEMBER_LIST_MAX, Type::INT8),
@@ -338,8 +419,10 @@ pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerP
     db(serde_json::from_str(&progress))
 }
 
+/// Queues the owner's stopped request again. Like `insert`, it admits one live job per target,
+/// so it changes nothing while another job works on the same target.
 pub(crate) async fn retry_owner_request(
-    pg: &impl PgQuery,
+    client: &mut impl PgConnect,
     owner: &str,
     id: &str,
     version: u64,
@@ -347,6 +430,37 @@ pub(crate) async fn retry_owner_request(
 ) -> Res<bool> {
     let version = db(i64::try_from(version))?;
     let now = db(i64::try_from(now))?;
+    let tx = db(client.read_committed().await)?;
+    let lookup = format!(
+        "SELECT request_id, (job->'target')::text FROM fulfilment_jobs \
+         WHERE split_part(request_id, '.', 1) = $1 AND version = $3 AND {RETRYABLE} \
+           AND {OWNER_REQUEST}"
+    );
+    let Some(row) = db(tx
+        .query_typed_opt(
+            &lookup,
+            &[
+                (&id, Type::TEXT),
+                (&owner, Type::TEXT),
+                (&version, Type::INT8),
+            ],
+        )
+        .await)?
+    else {
+        return Ok(false);
+    };
+    let job_id: String = db(row.try_get(0))?;
+    let target: String = db(row.try_get(1))?;
+    db(tx
+        .execute_typed(TARGET_LOCK_SQL, &[(&target, Type::TEXT)])
+        .await)?;
+    let taken = format!(
+        "SELECT EXISTS (SELECT FROM fulfilment_jobs WHERE {TARGET} \
+           AND state NOT IN ('playable', 'failed') AND request_id <> $2)"
+    );
+    if one::<bool>(&tx, &taken, &[(&target, Type::TEXT), (&job_id, Type::TEXT)]).await? {
+        return Ok(false);
+    }
     let sql = format!(
         "WITH actor AS MATERIALIZED (
              SELECT id FROM users WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL
@@ -357,16 +471,18 @@ pub(crate) async fn retry_owner_request(
              'due_at', $4, 'updated_at', $4, 'created_at', $4,
              'version', version + 1, 'last_error', NULL::text
          )
-         WHERE split_part(request_id, '.', 1) = $1 AND version = $3 AND {RETRYABLE}
+         WHERE request_id = $1 AND version = $3 AND {RETRYABLE}
            AND EXISTS (SELECT FROM actor) AND {OWNER_REQUEST}"
     );
     let params: [Param<'_>; 4] = [
-        (&id, Type::TEXT),
+        (&job_id, Type::TEXT),
         (&owner, Type::TEXT),
         (&version, Type::INT8),
         (&now, Type::INT8),
     ];
-    Ok(db(pg.execute_typed(&sql, &params).await)? == 1)
+    let queued = db(tx.execute_typed(&sql, &params).await)? == 1;
+    db(tx.commit().await)?;
+    Ok(queued)
 }
 
 #[cfg(any(
@@ -656,6 +772,8 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
             .query_typed_opt(&newest, &[(&doc, Type::TEXT), (&self.owner, Type::TEXT)])
             .await)?
         {
+            // The page can be short even after the original release job finished.
+            Some(row) if super::is_edition_repair(job) && db(row.try_get::<_, bool>(1))? => None,
             Some(_) if job.origin == Origin::AutoPopular => return Ok(false),
             Some(row) if !db(row.try_get::<_, bool>(1))? => {
                 if !db(row.try_get::<_, bool>(2))? {
