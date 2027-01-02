@@ -826,6 +826,30 @@ it('retries an unanswered Enhance with the same key and suggestions', async () =
 	expect(result?.added).toEqual([MBID(3)]);
 });
 
+it('reuses an unanswered Enhance key after a full-playlist rejection and a track removal', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 5000 })]);
+	const suggest = vi.fn(async () => [MBID(5001)]);
+	const first = calls().length;
+	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
+	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
+	const original = bodyOf(first);
+
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'validation_failed', message: 'playlist is full' }, { status: 422 }));
+	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
+	expect(bodyOf(first + 1)).toEqual(original);
+
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+	expect(await store.removeTrack('a', MBID(1))).toBe(true);
+	fetchMock.mockResolvedValueOnce(Response.json({
+		...row('a', 'Mix', { track_count: 5000 }),
+		track_mbids: Array.from({ length: 5000 }, (_, index) => MBID(index + 2)),
+		added_mbids: [MBID(5001)]
+	}));
+	expect((await store.enhanceTracks('a', suggest))?.added).toEqual([MBID(5001)]);
+	expect(bodyOf(first + 3)).toEqual(original);
+	expect(suggest).toHaveBeenCalledTimes(1);
+});
+
 it('reconciles tracks and confirmed order after a Rename joins an Add re-read', async () => {
 	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
 	let name = 'Mix', songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false;

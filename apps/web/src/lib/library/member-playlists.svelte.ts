@@ -1254,7 +1254,8 @@ function createMemberPlaylists() {
 			account.prepare();
 			const at = epoch, message = 'We couldn’t enhance this playlist. Try again.';
 			if (gone(id, message)) return;
-			const batch = enhancements.get(id) ?? { key: crypto.randomUUID(), busy: false };
+			const pending = enhancements.get(id);
+			const batch = pending ?? { key: crypto.randomUUID(), busy: false };
 			if (batch.busy) return;
 			batch.busy = true;
 			enhancements.set(id, batch);
@@ -1285,8 +1286,8 @@ function createMemberPlaylists() {
 				};
 			} catch (cause) {
 				if (!current(at)) return;
-				// A recommendation failure happened before sending anything.
-				if (!batch.songs || refused(cause) || missing(cause)) {
+				// A refused retry can still have an earlier attempt in flight.
+				if (!batch.songs || missing(cause) || (!pending && refused(cause))) {
 					enhancements.delete(id);
 					saveEnhancements();
 				}
