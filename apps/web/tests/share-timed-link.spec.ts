@@ -589,6 +589,28 @@ test('the player bar exposes Play only after the queued song has a verified sess
 	await expect(nowPlaying(page)).toContainText(song.title);
 });
 
+test('Play during an Add to queue session retry starts the current song and keeps the addition once', async ({ page, origin }) => {
+	const recover = await queueWithoutSession(page, origin, 'album');
+	await recover();
+	const checkUrl = `${origin}/v1/me/likes/session`;
+	const add = Promise.withResolvers<Route>(), play = Promise.withResolvers<Route>();
+	await routeOnce(page, checkUrl, (route) => { add.resolve(route); });
+	await queuePageSong(page, radioSong.title);
+	const addCheck = await add.promise;
+	await routeOnce(page, checkUrl, (route) => { play.resolve(route); });
+	await page.getByRole('main').getByRole('button', { name: `Play ${album.title}`, exact: true }).click();
+	const playCheck = await play.promise;
+	await addCheck.fallback();
+	await library.openQueue(page);
+	const rows = page.getByTestId('queue-item');
+	await expect(rows).toContainText([song.title, radioSong.title]);
+	await playCheck.fallback();
+	await expect.poll(() => time(page)).toBeGreaterThan(0);
+	await expect(nowPlaying(page)).toContainText(song.title);
+	await expect(rows).toHaveCount(2);
+	await expect(rows).toContainText([song.title, radioSong.title]);
+});
+
 test('Add to queue during a Play session retry keeps the original song playing', async ({ page, origin }) => {
 	const recover = await queueWithoutSession(page, origin, 'album');
 	await recover();
