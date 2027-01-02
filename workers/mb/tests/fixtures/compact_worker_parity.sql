@@ -1,8 +1,8 @@
 -- Synthetic catalogue for compact_postgres_tests.rs. prune-mirror.sql packs it.
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 
-INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256)
-VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64));
+INSERT INTO mb_cc0_refresh_state (singleton, sequence, schema_sequence, published_at, snapshot_sha256, revision, titles_sequence)
+VALUES (true, 100, 31, '2026-01-01T00:00:00Z', repeat('a', 64), 1, 100);
 
 -- The hash spreads one kind over many pages. The last twelve digits are n.
 CREATE FUNCTION pg_temp.id(kind text, n bigint) RETURNS uuid LANGUAGE sql IMMUTABLE

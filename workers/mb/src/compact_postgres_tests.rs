@@ -2,7 +2,7 @@
 //! (`tests/fixtures/compact_worker_parity.sql`).
 
 use super::compact::{self, Mirror};
-use super::http_layer::search_mirror;
+use super::http_layer::{search_mirror, PgRepo};
 use super::*;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{config::Host, types::Type, Client, Config, NoTls, Row};
@@ -178,6 +178,42 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         assert_eq!(packed, rows);
     }
 
+    let title_mirror = Mirror::open(connect("SET ROLE worker_reader").await)
+        .await
+        .unwrap();
+    assert!(title_mirror.is_packed());
+    let titles = PgRepo::track_titles(&title_mirror).await;
+    assert_eq!(
+        titles,
+        TrackTitles::Printed {
+            sequence: 100,
+            revision: 1,
+        }
+    );
+    let recordings = PgRepo::release_recordings_mirror(
+        &title_mirror,
+        "ec4ca423-0000-4000-8000-000000000001",
+        titles,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(recordings[0].title, "Nightfall (Printed)");
+    assert_eq!(recordings[1].title, "Falling");
+    for checkpoint in [None, Some(99_i64)] {
+        owner
+            .execute(
+                "UPDATE mb_pruned.mb_cc0_refresh_state SET titles_sequence = $1 WHERE singleton",
+                &[&checkpoint],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            PgRepo::track_titles(&title_mirror).await,
+            TrackTitles::Recorded
+        );
+    }
+
     // Separate held connections force each read path to recover from a stale layout.
     let lookup_mirror = Mirror::open(connect("SET ROLE worker_reader").await)
         .await
@@ -189,10 +225,7 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
     assert!(search_connection.is_packed());
 
     owner
-        .batch_execute(
-            "GRANT SELECT ON ALL TABLES IN SCHEMA public TO worker_reader;
-             REVOKE ALL ON SCHEMA mb_pruned FROM worker_reader",
-        )
+        .batch_execute("REVOKE ALL ON SCHEMA mb_pruned FROM worker_reader")
         .await
         .unwrap();
     let error = lookup_mirror.query(lookup, params).await.unwrap_err();
@@ -202,16 +235,31 @@ async fn layouts_answer_alike_and_dropping_the_marker_rolls_back() {
         .unwrap_err();
     assert_eq!(error.stage(), RepoStage::Query);
 
-    // Restore access, then apply the two rollback changes in the same commit.
+    // Restore schema access to exercise a false privilege probe after rollback.
     owner
         .batch_execute("GRANT USAGE ON SCHEMA mb_pruned TO worker_reader")
         .await
         .unwrap();
     owner
         .batch_execute(
-            "REVOKE ALL ON SCHEMA mb_pruned FROM worker_reader;
-             DROP TABLE mb_pruned.mb_cutover_active",
+            "REVOKE SELECT ON ALL TABLES IN SCHEMA mb_pruned FROM worker_reader;
+             GRANT SELECT ON ALL TABLES IN SCHEMA public TO worker_reader;
+             DROP TABLE mb_pruned.mb_cutover_active;
+             UPDATE public.mb_cc0_refresh_state SET revision = 2 WHERE singleton",
         )
+        .await
+        .unwrap();
+    assert!(title_mirror.is_packed());
+    assert_eq!(
+        PgRepo::track_titles(&title_mirror).await,
+        TrackTitles::Printed {
+            sequence: 100,
+            revision: 2,
+        }
+    );
+    assert!(!title_mirror.is_packed());
+    owner
+        .batch_execute("REVOKE ALL ON SCHEMA mb_pruned FROM worker_reader")
         .await
         .unwrap();
     assert_eq!(

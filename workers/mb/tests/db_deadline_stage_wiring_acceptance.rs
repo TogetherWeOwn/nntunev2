@@ -61,7 +61,7 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
         "premise: the Hyperdrive connect_raw call site must still exist"
     );
 
-    let connect = slice_between(&http, "async fn connect(", "impl MbRepo for PgRepo");
+    let connect = slice_between(&http, "async fn connect(", "async fn track_titles(");
     assert!(
         connect.contains("connect_raw"),
         "the connect slice must still contain the connect_raw call site"
@@ -111,7 +111,11 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
         search_budgeted == 1,
         "search must feed its deadline from Self::db_budget(), found {search_budgeted}"
     );
-    let release = slice_between(&http, "async fn release_recordings(", "fn entity_from_row");
+    let release = slice_between(
+        &http,
+        "async fn release_recordings_mirror(",
+        "impl MbRepo for PgRepo",
+    );
     let release_deadlines = release.matches("with_db_deadline(").count();
     assert!(
         release_deadlines == 2,
@@ -173,7 +177,7 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
         "deadline expiry must surface as the Timeout stage"
     );
 
-    let connect = slice_between(&http, "async fn connect(", "impl MbRepo for PgRepo");
+    let connect = slice_between(&http, "async fn connect(", "async fn track_titles(");
     let connect_in_connect = connect.matches("RepoStage::Connect").count();
     assert!(
         connect_in_connect == 6,
@@ -191,7 +195,11 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
         search_query == 1,
         "search must stage its driver failure as Query once, found {search_query}"
     );
-    let release = slice_between(&http, "async fn release_recordings(", "fn entity_from_row");
+    let release = slice_between(
+        &http,
+        "async fn release_recordings_mirror(",
+        "impl MbRepo for PgRepo",
+    );
     let release_query = release.matches("RepoStage::Query").count();
     assert!(
         release_query == 2,

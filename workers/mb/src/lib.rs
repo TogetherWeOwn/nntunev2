@@ -1616,7 +1616,7 @@ mod http_layer {
         }
     }
 
-    struct PgRepo {
+    pub(super) struct PgRepo {
         env: Env,
         trace_id: String,
     }
@@ -1678,23 +1678,13 @@ mod http_layer {
             };
             with_db_deadline(Self::db_budget(), raw).await
         }
-    }
-
-    impl MbRepo for PgRepo {
-        async fn track_titles(&self) -> TrackTitles {
-            let Ok(client) = self.connect().await else {
-                return TrackTitles::Recorded;
-            };
+        pub(super) async fn track_titles(client: &compact::Mirror) -> TrackTitles {
             let state = async {
-                let readable = client
-                    .query_opt([STATE_READABLE_SQL; 2], &[])
-                    .await
-                    .ok()??;
-                if !readable.try_get::<_, bool>(0).ok()? {
+                if !client.checkpoint_readable().await.ok()? {
                     return None;
                 }
                 let row = client
-                    .query_opt([PRINTED_TITLES_SQL; 2], &[])
+                    .query_opt(compact::PRINTED_TITLES, &[])
                     .await
                     .ok()??;
                 Some(TrackTitles::Printed {
@@ -1704,6 +1694,45 @@ mod http_layer {
             };
             let state = with_db_deadline(Self::db_budget(), async { Ok(state.await) }).await;
             state.ok().flatten().unwrap_or(TrackTitles::Recorded)
+        }
+
+        pub(super) async fn release_recordings_mirror(
+            client: &compact::Mirror,
+            release_mbid: &str,
+            titles: TrackTitles,
+        ) -> Result<Option<Vec<Recording>>, RepoError> {
+            let printed = matches!(titles, TrackTitles::Printed { .. });
+            let exists = with_db_deadline(Self::db_budget(), async {
+                client
+                    .query_opt(compact::RELEASE_EXISTS, &[&release_mbid])
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Query))
+            })
+            .await?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            let rows = with_db_deadline(Self::db_budget(), async {
+                client
+                    .query(compact::RELEASE_RECORDINGS, &[&release_mbid, &printed])
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Query))
+            })
+            .await?;
+            let recordings = rows
+                .iter()
+                .map(recording_from_row)
+                .collect::<Result<_, _>>()?;
+            Ok(Some(recordings))
+        }
+    }
+
+    impl MbRepo for PgRepo {
+        async fn track_titles(&self) -> TrackTitles {
+            match self.connect().await {
+                Ok(client) => Self::track_titles(&client).await,
+                Err(_) => TrackTitles::Recorded,
+            }
         }
 
         async fn lookup(&self, kind: Kind, mbid: &str) -> Result<Option<Entity>, RepoError> {
@@ -1749,33 +1778,10 @@ mod http_layer {
             release_mbid: &str,
             titles: TrackTitles,
         ) -> Result<Option<Vec<Recording>>, RepoError> {
-            let printed = matches!(titles, TrackTitles::Printed { .. });
-            let outcome: Result<Option<Vec<Recording>>, RepoError> = async {
-                let client = self.connect().await?;
-                let exists = with_db_deadline(Self::db_budget(), async {
-                    client
-                        .query_opt(compact::RELEASE_EXISTS, &[&release_mbid])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))
-                })
-                .await?;
-                if exists.is_none() {
-                    return Ok(None);
-                }
-                let rows = with_db_deadline(Self::db_budget(), async {
-                    client
-                        .query(compact::RELEASE_RECORDINGS, &[&release_mbid, &printed])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))
-                })
-                .await?;
-                let recordings = rows
-                    .iter()
-                    .map(recording_from_row)
-                    .collect::<Result<_, _>>()?;
-                Ok(Some(recordings))
-            }
-            .await;
+            let outcome = match self.connect().await {
+                Ok(client) => Self::release_recordings_mirror(&client, release_mbid, titles).await,
+                Err(error) => Err(error),
+            };
             if let Err(err) = &outcome {
                 self.emit_db_failed(err.stage());
             }

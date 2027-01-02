@@ -101,6 +101,20 @@ impl Mirror {
         self.client.query_opt(row, params).await
     }
 
+    pub(super) async fn checkpoint_readable(&self) -> Result<bool, Error> {
+        loop {
+            let readable = self.query_opt(STATE_READABLE, &[]).await?;
+            let readable = readable
+                .map(|row| row.try_get::<_, bool>(0))
+                .transpose()?
+                .unwrap_or(false);
+            // Revoking SELECT can make the probe return false without a layout error.
+            if readable || !self.is_packed() || !self.confirm_rollback().await {
+                return Ok(readable);
+            }
+        }
+    }
+
     pub(super) fn build_transaction(&mut self) -> TransactionBuilder<'_> {
         self.client.build_transaction()
     }
@@ -145,6 +159,20 @@ pub(super) fn search(kind: Kind, limit: u32, offset: u32) -> [String; 2] {
     );
     [super::search_sql(kind, limit, offset), packed]
 }
+
+const STATE_READABLE: [&str; 2] = [
+    super::STATE_READABLE_SQL,
+    "SELECT coalesce(has_table_privilege(
+     to_regclass('mb_pruned.mb_cc0_refresh_state'), 'SELECT'), false)",
+];
+
+pub(super) const PRINTED_TITLES: [&str; 2] = [
+    super::PRINTED_TITLES_SQL,
+    "SELECT s.sequence, (j ->> 'revision')::bigint
+     FROM mb_pruned.mb_cc0_refresh_state s, to_jsonb(s) j
+     WHERE s.singleton AND j ->> 'titles_sequence' = s.sequence::text
+       AND j ->> 'revision' IS NOT NULL",
+];
 
 pub(super) const RELEASE_EXISTS: [&str; 2] = [
     super::RELEASE_EXISTS_SQL,
