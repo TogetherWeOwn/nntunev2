@@ -41,6 +41,12 @@ export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 			key: libraryItemKey(item),
 			id: item.id,
 			recordingMbid: libraryRecording(item),
+			...(typeof item.release_mbid === 'string' && MBID.test(item.release_mbid) && {
+				releaseMbid: item.release_mbid,
+				...(typeof item.medium_no === 'number' && typeof item.track_no === 'number' && {
+					place: { medium_no: item.medium_no, track_no: item.track_no }
+				})
+			}),
 			...(typeof item.artist_mbid === 'string' && { artistMbid: item.artist_mbid }),
 			title: displayTitle(item),
 			artist: displayArtist(item),

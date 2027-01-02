@@ -16,6 +16,23 @@ describe('rowsFromLibrary', () => {
 		expect(savedSongs(rowsFromLibrary([{ id: other, recording_mbids: [mbid, other] }]))).toEqual([{ track_mbid: other }]);
 	});
 
+	it('saves the selected occurrence of a private recording across discs and editions', () => {
+		const id = '11111111-2222-4333-8444-555555555555';
+		const copy = { id, recording_mbids: [mbid], like_target_id: null };
+		const release = '22222222-2222-4333-8444-555555555555';
+		const other = '33333333-2222-4333-8444-555555555555';
+		const rows = rowsFromLibrary([
+			{ ...copy, occurrence_key: 'a', release_mbid: release, medium_no: 1, track_no: 3 },
+			{ ...copy, occurrence_key: 'b', release_mbid: release, medium_no: 2, track_no: 7 },
+			{ ...copy, occurrence_key: 'c', release_mbid: other, medium_no: 1, track_no: null },
+			{ ...copy, occurrence_key: 'd', release_mbid: null, medium_no: 2, track_no: 7 }
+		]);
+		const song = { track_mbid: mbid, track_id: id };
+		expect(savedSongs([rows[1]])).toEqual([{ ...song, release_mbid: release, place: { medium_no: 2, track_no: 7 } }]);
+		expect(savedSongs([rows[2]])).toEqual([{ ...song, release_mbid: other }]);
+		expect(savedSongs([rows[3]])).toEqual([song]);
+	});
+
 	it('links artist and album only for real MBIDs and keeps the like target', () => {
 		const [first, second] = rowsFromLibrary([
 			{ id: 't1', title: 'One', artist: 'Ann', artist_mbid: mbid, release: 'Rel', release_mbid: mbid, duration_ms: 1000, like_target_id: 't1', occurrence_key: 'k1' },
