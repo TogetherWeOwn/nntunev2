@@ -758,8 +758,21 @@ pub fn member_track_target_statement() -> &'static str {
     "SELECT 1 FROM library WHERE (user_id = $1 OR user_id IS NULL) AND (job_id = $2 OR ($2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM unnest(recording_mbids) AS m WHERE lower(m) = lower($2)))) LIMIT 1"
 }
 
+pub const NORMALIZED_LIBRARY_PRESENT: &str = "SELECT to_regclass('public.libraries') IS NOT NULL
+         OR to_regclass('public.library_tracks') IS NOT NULL";
+
 pub fn owned_track_target_statement() -> &'static str {
-    "SELECT 1 FROM library WHERE user_id = $1 AND (job_id = $2 OR ($2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM unnest(recording_mbids) AS m WHERE lower(m) = lower($2)))) LIMIT 1"
+    "SELECT 1 FROM public.libraries l
+     JOIN public.library_tracks lt ON lt.library_id = l.id
+     WHERE l.user_id = $1 AND l.deleting_at IS NULL AND lt.track_id = $2::text::uuid
+     LIMIT 1"
+}
+
+pub fn legacy_owned_track_target_statement() -> &'static str {
+    "SELECT 1 FROM library WHERE user_id = $1
+     AND to_regclass('public.libraries') IS NULL
+     AND to_regclass('public.library_tracks') IS NULL
+     AND (job_id = $2 OR ($2 ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' AND EXISTS (SELECT 1 FROM unnest(recording_mbids) AS m WHERE lower(m) = lower($2)))) LIMIT 1"
 }
 
 /// Whether private S3 storage holds a track named by its source job, track id or recording MBID.
