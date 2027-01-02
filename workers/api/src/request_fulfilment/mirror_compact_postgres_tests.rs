@@ -416,6 +416,7 @@ async fn evidence(mirror: &Mirrored) {
     let own = hints(recording(2)).await;
     assert_eq!((own.title.as_str(), own.isrcs), ("Song", codes(&[2])));
     assert_eq!(own.artist.as_deref(), Some("Fixture Band"));
+    assert_eq!(own.barcodes, eans(&[1, 2, 3, 4, 5, 8]));
     assert_eq!(hints(release(3)).await.barcodes, eans(&[3, 1, 2, 4]));
     assert_eq!(hints(release(3)).await.isrcs, codes(&[1, 2, 3, 4]));
     let compilation = hints(recording(7)).await.artist;
