@@ -15,7 +15,6 @@ const RESUME_MS: u64 = 100;
 /// Decoded audio needed to start while the piece is still arriving. Its parts pass through the
 /// page, so this covers a short stall there.
 const RESUME_ARRIVING_MS: u64 = 400;
-const SEEK_SLACK_MS: u64 = 150;
 const EXPIRY_GRACE_S: u64 = 600;
 const FADE_MS: f64 = 5.0;
 const STREAM_INFO_UNITS: usize = 8;
@@ -314,7 +313,7 @@ impl Session {
             }
         }
         if self.fresh {
-            if n == 0 {
+            if n == 0 || n == nntune_piece::SHORT_PIECE_BASE {
                 self.flac.restart();
             } else {
                 self.flac.resync();
@@ -528,8 +527,7 @@ impl Session {
                 self.stats.frames_discarded += 1;
                 return Unit::Discarded;
             }
-            let slack = SEEK_SLACK_MS * u64::from(info.sample_rate) / 1000;
-            if start > seek.sample + slack && !seek.allow_late {
+            if start > seek.sample && !seek.allow_late {
                 self.late_at = Some(start);
                 return Unit::Late;
             }
@@ -569,6 +567,9 @@ impl Session {
         }
         let arriving = self.queue.back().is_some_and(|piece| !piece.whole);
         let resume_ms = match (arriving, self.ran_dry) {
+            // A seek can leave only the tail of a frame-aligned buffer. Cover
+            // the next round trip even if the landing piece is already complete.
+            (false, _) if self.seek_ready => RESUME_ARRIVING_MS,
             (false, _) => RESUME_MS,
             (true, false) => RESUME_ARRIVING_MS,
             // A piece that arrives slower than it plays would otherwise stop again and again.

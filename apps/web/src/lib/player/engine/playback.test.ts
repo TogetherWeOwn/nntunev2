@@ -40,7 +40,7 @@ afterEach(() => void vi.useRealTimers());
 /** A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
  * that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces
  * a test sends by hand, one entry for each request. The first part of a piece holds its first second. */
-async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true, audioEndMs = starts.at(-1)!) {
+async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true, audioEndMs = starts.at(-1)!, shortPieces = false) {
 	const requests: number[] = [];
 	const sent: string[] = [];
 	const pieces: WeakRef<ArrayBuffer>[] = [];
@@ -109,6 +109,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 		playId: 'play',
 		session: 1,
 		durationMs: starts.at(-1)!,
+		shortPieces,
 		link: link as unknown as WorkletLink,
 		context: { state: 'running', currentTime: 0, resume: async () => {} } as unknown as AudioContext,
 		setVolume: () => {},
@@ -584,4 +585,14 @@ test('the current Play still pauses the worklet if the context fails to resume',
 	await vi.advanceTimersByTimeAsync(500);
 	await blocked;
 	expect(commands).toEqual([true, false]);
+});
+
+test('an older worker falls back once on a cold seek and keeps serving normal pieces', async () => {
+	const { requests, jump } = await open(EVEN, 100, {}, true, EVEN.at(-1)!, true);
+	await jump(3_000);
+	expect(requests).toEqual([0]);
+	await jump(31_000);
+	expect(requests).toEqual([0, 500_015, 3]);
+	await jump(51_000);
+	expect(requests).toEqual([0, 500_015, 3, 5]);
 });

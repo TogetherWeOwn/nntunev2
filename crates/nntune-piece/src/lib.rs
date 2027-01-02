@@ -10,6 +10,8 @@ pub use keys::{Agreement, PieceKey, PublicKey, SharedSecret, TransportKey};
 pub use seal::{open_piece, seal_piece, seal_piece_for, Header, PieceSealer, SealedPiece};
 
 pub const PROTOCOL_VERSION: u8 = 3;
+/// The upper half of the six-digit route is reserved for short pieces.
+pub const SHORT_PIECE_BASE: u32 = 500_000;
 pub const PIECE_MS: u64 = 10_000;
 pub const SUBCHUNK_BYTES: usize = 16 * 1024;
 pub const TAG_BYTES: usize = 16;

@@ -12,7 +12,8 @@ for (const spec of TRACKS) {
 	const track = loadTrack(spec, cache);
 	const server = new Server(track, 'play-1');
 	server.agree(createECDH('prime256v1').generateKeys('hex'));
-	for (let n = 0; n <= Math.ceil(track.durationMs / 10_000) + 1; n++) {
+	const indices = (base, ms) => Array.from({ length: Math.ceil(track.durationMs / ms) + 2 }, (_, n) => base + n);
+	for (const n of [...indices(0, 10_000), ...indices(500_000, 2_000)]) {
 		ask.push(`piece ${track.file.length} ${track.durationMs} ${n}`);
 		server.bucket = { ms: 60_000, at: 0 };
 		const piece = server.piece(n, 0);

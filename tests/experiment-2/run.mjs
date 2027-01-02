@@ -12,6 +12,7 @@ import { Server } from './server.mjs';
 
 const { values: args } = parseArgs({ options: {
 	candidate: { type: 'boolean', default: false },
+	'check-seeks': { type: 'boolean', default: false },
 	'check-speed': { type: 'boolean', default: false },
 	cache: { type: 'string', default: join(tmpdir(), 'nntune-experiment-2') },
 	seeks: { type: 'string', default: '40' },
@@ -96,7 +97,7 @@ function connect(host, server, log) {
 			clearTimeout(timer);
 			if (firstAt === Infinity && host.now - entry.sent > ADMIT_MS) {
 				host.after(entry.sent + FIRST_BYTE_MS / 2 - host.now, () => {
-					if (server.admit(host.now, server.cancelledCostMs(read))) entry.kind = 'budget';
+					if (server.admit(host.now, server.cancelledCostMs(read, n))) entry.kind = 'budget';
 				});
 			}
 			entry.bytes = Math.min(size, Math.max(0, Math.floor((host.now - firstAt) * BYTES_PER_MS)));
@@ -169,7 +170,7 @@ async function open(engine, track, speed) {
 	const errors = [];
 	const { clientPub } = await host.until(engine.begin());
 	const playback = await host.until(engine.open({ trackId: 'track', playId: id, serverPub: server.agree(clientPub),
-		durationMs: track.durationMs, fetchPiece: connect(host, server, log), protocol: engine.protocol }));
+		durationMs: track.durationMs, fetchPiece: connect(host, server, log), shortPieces: !args.candidate, protocol: engine.protocol }));
 	playback.addEventListener('error', (event) => errors.push(event.detail));
 	if (speed !== undefined) playback.setRate(speed);
 	await host.until(playback.play());
@@ -325,4 +326,12 @@ for (const spec of TRACKS) {
 if (args.out) {
 	const tracks = report.map(({ rows, ...summary }) => `${JSON.stringify(summary)}\n${rows.map((row) => JSON.stringify(row)).join('\n')}`);
 	writeFileSync(args.out, `${tracks.join('\n')}\n`);
+}
+
+if (args['check-seeks']) {
+	for (const { track, jumps, hops, drags } of report) {
+		assert.equal(hops.meanRefused + drags.meanRefused, 0, `${track}: clock refusals`);
+		assert.equal(jumps.stuttered + jumps.startedLate + jumps.wrongPosition + jumps.wrongSamples, 0, `${track}: inaccurate or interrupted jump`);
+		assert.equal(hops.soundless + jumps.errors + hops.errors + drags.errors, 0, `${track}: missing audio or playback errors`);
+	}
 }

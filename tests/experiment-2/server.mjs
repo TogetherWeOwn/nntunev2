@@ -52,7 +52,8 @@ export class Server {
 		return Math.ceil((bytes * this.track.durationMs) / this.track.file.length);
 	}
 
-	cancelledCostMs(read) {
+	cancelledCostMs(read, n) {
+		if (!read && n >= 500_000) return 2_000;
 		if (read && 'atMs' in read) return read.leadMs;
 		return read ? this.costMs(read.length) : PIECE_MS;
 	}
@@ -86,12 +87,17 @@ export class Server {
 	}
 
 	piece(n, now) {
-		const start = n * this.pieceBytes, count = Math.ceil(this.track.durationMs / PIECE_MS);
+		const label = n;
+		const short = n >= 500_000;
+		if (short) n -= 500_000;
+		const ms = short ? 2_000 : PIECE_MS;
+		const bytes = Math.floor((this.track.file.length * ms) / this.track.durationMs);
+		const start = n * bytes, count = Math.ceil(this.track.durationMs / ms);
 		if (n >= count) return { kind: 'not_found' };
-		const end = n + 1 === count ? this.track.file.length : start + this.pieceBytes;
+		const end = n + 1 === count ? this.track.file.length : start + bytes;
 		const wait = this.admit(now, this.costMs(end - start));
 		if (wait) return { kind: 'budget', retryAfterSeconds: wait };
-		return { kind: 'piece', sealed: this.seal(n, start, end), stored: this.storedBytes(start, end), reads: 1, start, end };
+		return { kind: 'piece', sealed: this.seal(label, start, end), stored: this.storedBytes(start, end), reads: 1, start, end };
 	}
 
 	sliceAt(label, ms, leadMs, now) {

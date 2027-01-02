@@ -8,7 +8,6 @@ use ::worker::{Context, Date, Env, Request, Response, Result};
 use futures_channel::oneshot;
 use futures_util::future::{select, Either};
 use nntune_core::{original_source::reader::AsyncReadControl, playback_custody};
-use nntune_piece::PieceGeometry;
 
 use super::source::WorkerSource;
 use super::*;
@@ -64,9 +63,7 @@ pub(crate) async fn serve(
                         .as_ref()
                         .and_then(WorkerSource::clock)
                         .ok_or_else(ApiError::not_found)?;
-                    let geometry = PieceGeometry::new(len, clock.duration_ms.get())
-                        .map_err(|_| ApiError::internal_error())?;
-                    let plan = piece::plan_piece(&geometry, n)?;
+                    let plan = piece::route_piece(len, clock.duration_ms.get(), n)?;
                     let ask = PieceRequest {
                         slot: clock.slot,
                         play_id: play_id.clone(),

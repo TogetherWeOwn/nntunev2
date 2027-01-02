@@ -14,14 +14,22 @@ pub struct PieceGeometry {
 
 impl PieceGeometry {
     pub fn new(plaintext_bytes: u64, duration_ms: u64) -> Result<Self> {
+        Self::with_piece_ms(plaintext_bytes, duration_ms, PIECE_MS)
+    }
+
+    pub fn short(plaintext_bytes: u64, duration_ms: u64) -> Result<Self> {
+        Self::with_piece_ms(plaintext_bytes, duration_ms, 2_000)
+    }
+
+    fn with_piece_ms(plaintext_bytes: u64, duration_ms: u64, piece_ms: u64) -> Result<Self> {
         if plaintext_bytes == 0 || duration_ms == 0 {
             return Err(Error::BadGeometry);
         }
-        let piece_bytes = (u128::from(plaintext_bytes) * u128::from(PIECE_MS)
+        let piece_bytes = (u128::from(plaintext_bytes) * u128::from(piece_ms)
             / u128::from(duration_ms))
         .clamp(1, u128::from(plaintext_bytes));
         // The player counts pieces from the duration alone, so this must too.
-        let piece_count = u32::try_from(duration_ms.div_ceil(PIECE_MS).min(plaintext_bytes))
+        let piece_count = u32::try_from(duration_ms.div_ceil(piece_ms).min(plaintext_bytes))
             .map_err(|_| Error::BadGeometry)?;
         Ok(Self {
             plaintext_bytes,

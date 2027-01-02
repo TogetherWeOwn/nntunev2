@@ -24,7 +24,7 @@ export interface PlayerEngine {
 	readonly protocol: number;
 	forNextTrack(): Promise<PlayerEngine>;
 	begin(): Promise<{ clientPub: string }>;
-	open(args: { trackId: string; playId: string; serverPub: string; durationMs: number; fetchPiece: PieceFetch; protocol?: number }): Promise<EnginePlayback>;
+	open(args: { trackId: string; playId: string; serverPub: string; durationMs: number; fetchPiece: PieceFetch; shortPieces?: boolean; protocol?: number }): Promise<EnginePlayback>;
 	readonly context: AudioContext;
 	readonly output: AudioNode;
 	dispose(): void;
