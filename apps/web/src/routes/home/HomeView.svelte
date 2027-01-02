@@ -14,7 +14,7 @@
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { saved } from '#lib/library/saved.svelte.js';
-	import { observeAccountSession, signingIn } from '#lib/auth-fence.js';
+	import { signingIn } from '#lib/auth-fence.js';
 	import { mixes, openMixLibrary, type MixLibrary } from '#lib/catalogue/mixes.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import DaylistCard from './DaylistCard.svelte';
@@ -34,10 +34,7 @@
 	let collections = $state<Collection[]>([]);
 	let selection = $state.raw<MixLibrary | null>(null);
 	let pending: AbortController | undefined;
-	const account = observeAccountSession(() => {
-		clearShelves();
-		void reloadAfterAttempt();
-	});
+	let stopWatchingOwner: (() => void) | undefined;
 
 	// Runs again when the listener's follows change, and when a refused save puts one back.
 	$effect.pre(() => {
@@ -65,7 +62,7 @@
 
 	onDestroy(() => {
 		pending?.abort();
-		account.dispose();
+		stopWatchingOwner?.();
 	});
 
 	const refresher = createLibraryRefresher({
@@ -96,9 +93,14 @@
 	async function loadShelves(current: () => boolean): Promise<void> {
 		pending?.abort();
 		const { signal } = (pending = new AbortController());
-		const owner = await account.capture();
-		if (!owner || signal.aborted || !current()) return;
-		const client = listener.fromSession(owner).api;
+		const owner = await listener.acquire(signal);
+		if (!owner?.isCurrent() || signal.aborted || !current()) return;
+		stopWatchingOwner?.();
+		stopWatchingOwner = owner.onRetire(() => {
+			clearShelves();
+			void reloadAfterAttempt();
+		});
+		const client = owner.api;
 		const active = () => !signal.aborted && owner.isCurrent() && current();
 
 		// The initial Home refresh can establish Library scope after the
@@ -107,7 +109,7 @@
 
 		// Home can remount while the shared saved list still contains the last listener.
 		// Derive both filters and Quick access from one current account read.
-		void openMixLibrary(owner, client, signal).then((library) => {
+		void openMixLibrary(owner.session, client, signal).then((library) => {
 			if (active()) selection = library;
 		}, () => {
 			if (!active()) return;
