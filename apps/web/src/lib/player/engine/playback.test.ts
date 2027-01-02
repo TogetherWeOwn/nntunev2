@@ -240,9 +240,10 @@ test('a jump that lands late steps back, and the next jump starts from the right
 	expect(requests).toEqual([0, 5, 4, 6]);
 });
 
-function slowBuild() {
-	// Ten one-minute sections, from 400 to 1120 kbps. Each piece holds 1/60 of the bytes.
-	const rates = Array.from({ length: 10 }, (_, i) => (400 + 80 * i) / 8);
+const BUILD_RATES = Array.from({ length: 10 }, (_, i) => (400 + 80 * i) / 8);
+
+// Ten one-minute sections. Each piece holds 1/60 of the bytes.
+function varyingBitrate(rates: number[]) {
 	const pieceBytes = rates.reduce((sum, bytesPerMs) => sum + bytesPerMs * 60_000, 0) / 60;
 	const starts = [0];
 	let bytes = 0;
@@ -258,15 +259,24 @@ function slowBuild() {
 }
 
 test('a jump into a ten-minute slow build skips the pieces between late guesses', async () => {
-	const { requests, jump } = await open(slowBuild());
+	const { requests, jump } = await open(varyingBitrate(BUILD_RATES));
 	await jump(290_000);
 	expect(requests).toEqual([0, 29, 23, 21]);
 });
 
 test('ten jumps through a slow build use the borders learned on earlier jumps', async () => {
-	const { requests, jump } = await open(slowBuild());
+	const { requests, jump } = await open(varyingBitrate(BUILD_RATES));
 	for (let ms = 50_000; ms <= 500_000; ms += 50_000) await jump(ms);
 	expect(requests).toEqual([0, 5, 2, 3, 6, 10, 9, 14, 13, 18, 17, 23, 22, 28, 27, 33, 34, 40, 39, 46, 45]);
+});
+
+test.each([190_000, 290_000, 390_000])('a ten-minute fade reaches %i ms in at most four requests', async (ms) => {
+	const starts = varyingBitrate(BUILD_RATES.toReversed());
+	const { requests, jump } = await open(starts);
+	await jump(ms);
+	const target = starts.findIndex((start) => start > ms) - 1;
+	expect(requests.slice(1)).toContain(target);
+	expect(requests.slice(1).length).toBeLessThanOrEqual(4);
 });
 
 test('learning a long first piece keeps nearby jumps and distant replays in the cache', async () => {

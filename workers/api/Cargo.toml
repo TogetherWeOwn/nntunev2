@@ -96,11 +96,11 @@ tokio-postgres = { version = "0.7", default-features = false, features = ["runti
 
 [workspace]
 
+# Optimize the API release for the compressed Worker Wasm budget.
 [profile.release]
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 
-# Preserve worker-build's speed optimization. Its implicit release flags
-# also retain Wasm function names, which add bytes to every upload.
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O"]
+wasm-opt = ["-Oz"]

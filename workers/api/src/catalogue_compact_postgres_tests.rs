@@ -183,7 +183,11 @@ async fn read_all(store: &PgStore) -> Vec<(String, String)> {
         )
         .await
         .unwrap();
-        assert_eq!(target.is_some(), medium_no == Some(2));
+        assert_eq!(target.is_some(), medium_no != Some(3));
+        if let Some(target) = &target {
+            assert_eq!(target.place, place);
+            assert_eq!(target.unique_place, None);
+        }
         note!("repeated recording", target);
     }
     let repeated = store

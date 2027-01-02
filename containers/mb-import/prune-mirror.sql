@@ -919,9 +919,9 @@ $$;
 
 -- This schema has no writer. Preserve the source snapshot identity so a
 -- later readback can detect a comparison against a different checkpoint.
+-- Keep title confirmation metadata when the source has it.
 CREATE TABLE mb_pruned.mb_cc0_refresh_state AS
-SELECT singleton, sequence, schema_sequence, published_at, snapshot_sha256
-FROM public.mb_cc0_refresh_state WHERE singleton;
+SELECT * FROM public.mb_cc0_refresh_state WHERE singleton;
 DO $$
 BEGIN
     IF (SELECT count(*) FROM mb_pruned.mb_cc0_refresh_state) <> 1 THEN

@@ -3,7 +3,7 @@
 //! so repeated tags cannot hide conflicts. Unreadable claims still count.
 
 use nntune_music_source::matching::ARTIST_TITLE_LENGTH_TOLERANCE_MS;
-use nntune_music_source::{same_title, Isrc, Upc};
+use nntune_music_source::{exact_title, same_title, Isrc, Upc};
 use serde::{Deserialize, Serialize};
 
 use super::import::Decoded;
@@ -37,8 +37,17 @@ pub struct Slot {
     pub at: At,
     pub recording: String,
     pub title: String,
+    /// The edition's own title here, while the mirror confirms it.
+    pub printed: Option<String>,
     pub length_ms: Option<u32>,
     pub approved: Option<Decoded>,
+}
+
+impl Slot {
+    fn named(&self, title: &str) -> bool {
+        same_title(title, &self.title)
+            || (self.printed.as_deref()).is_some_and(|printed| exact_title(title, printed))
+    }
 }
 
 /// What a delivered file shows about itself.
@@ -117,8 +126,9 @@ pub enum Conflict {
     /// Its exact samples are the audio approved at this other position, which
     /// lists another recording.
     AudioOf(At),
-    /// Its title, edition labels aside, is not this position's: it is another
-    /// position's, or none the edition lists.
+    /// Its title is neither this recording's, edition labels aside, nor the one
+    /// the edition prints here, or that printed title also names another
+    /// recording listed at this other position.
     Title(Option<At>),
     /// Its length is too far from the length listed here.
     Length,
@@ -244,8 +254,14 @@ pub fn place(
     if let Some(other) = (others.clone()).find(taken) {
         return Placement::Block(Conflict::AudioOf(other.at));
     }
-    if let Some(title) = values(file, "TITLE").find(|t| !same_title(t, &here.title)) {
-        let other = others.find(|s| same_title(title, &s.title)).map(|s| s.at);
+    // A printed title counts only when no other recording here answers to it.
+    let another = |s: &Slot, title: &str| s.recording != here.recording && s.named(title);
+    let ours = |title: &str| {
+        same_title(title, &here.title)
+            || (here.named(title) && !slots.iter().any(|s| another(s, title)))
+    };
+    if let Some(title) = values(file, "TITLE").find(|t| !ours(t)) {
+        let other = others.find(|s| s.named(title)).map(|s| s.at);
         return Placement::Block(Conflict::Title(other));
     }
     let near = |(a, b): (u32, u32)| a.abs_diff(b) <= ARTIST_TITLE_LENGTH_TOLERANCE_MS;

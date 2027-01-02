@@ -524,7 +524,19 @@ export class Playback extends EventTarget implements EnginePlayback {
 		} else if (s.seekReady) {
 			this.land(job);
 		} else if (s.starved && s.queued === 0 && this.pushed >= 0 && !this.inputFinished) {
-			await this.feed(this.pushed + 1);
+			const next = this.pushed + 1;
+			// A drained piece can report the end of its discarded frames. With no frames the
+			// worklet still reports the target, so continue sequentially in that case.
+			if (s.decodedUntilMs < job.ms) {
+				this.map.learn(next, s.decodedUntilMs);
+				const guess = this.map.pieceAt(job.ms);
+				if (guess > next) {
+					job.piece = guess;
+					job.dragged = false;
+					return this.restartSeek(job);
+				}
+			}
+			await this.feed(next);
 		} else if (s.starved && s.queued === 0 && this.inputFinished) {
 			// The last piece can hold only the tail of a frame that starts in the one before it.
 			if (job.piece > 0 && this.pushed === job.piece) {

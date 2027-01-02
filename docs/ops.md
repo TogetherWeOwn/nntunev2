@@ -822,6 +822,62 @@ No resize, split, role change, branch recreation, deletion, or credential rotati
 is authorized here. Decommissioning would require consumer removal and the
 applicable data-retention gate before deleting configs, roles, or databases.
 
+### Placement coordinator binding
+
+`MB_PLACEMENT_DB` is the API's only write path to the MusicBrainz mirror. The API
+counts each publication in and out of the
+[placement gate](../containers/mb-import/README.md#publication-during-catalogue-changes)
+there and rereads the release before it publishes. The binding must reach the
+mirror's writable primary, not the `MB_DB` reader, a standby or the app database.
+
+It is off by default: with `PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID` unset, the
+deploy renders no such binding and the API publishes nothing from the source. A
+binding to a standby, or to a database without the gate, refuses the same way. No
+gate is in service in production, so leave it unset until one is. Then:
+
+1. Have the Operator create a login on that primary through the provider's role
+   path, with `CONNECTION LIMIT 6`, no other attribute, no role and nothing owned.
+2. As the owner of the gate and catalogue tables, run
+   [`placement_coordinator_grants.sql`](../containers/mb-import/placement_coordinator_grants.sql)
+   on the direct route, with the `mirror` pins the writer already uses. It refuses
+   any other server or start, an unsafe login and any right beyond its list, and
+   then changes nothing. If it names `mb_cc0_refresh_state`, the login can read the
+   mirror's checkpoint, usually through a grant to `PUBLIC`. The API would then ask
+   for confirmed titles the login cannot read, and nothing would publish. Grant that
+   read to the roles that need it instead, as replay's `apply` does, and run the
+   file again. The same grant made later stops publication too, and running the file
+   again names it.
+3. Create a Hyperdrive config for that login with `--caching-disabled` and
+   `--origin-connection-limit 5`.
+   `workers/api/check_hyperdrive_cache.sh --config-id <id>` must pass, because a
+   cached read can show a gate that has since closed as open.
+4. Prove that the config leads to the intended primary. An open gate does not: a
+   copy or a restored backup of the mirror has the same gate, open, and the same
+   login. Read the config back with `wrangler hyperdrive get <id>`. Its host, port
+   and database must be those of the `mirror` pins, and its user the whole new
+   login, because one host can lead to several servers. Then run this as that login
+   on exactly that route. It only reads the server's identity:
+
+   ```sql
+   SELECT pg_is_in_recovery() AS standby, current_setting('cluster_name') AS incarnation,
+          (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint AS started_us,
+          (SELECT oid FROM pg_database WHERE datname = current_database()) AS database_oid;
+   ```
+
+   `standby` must be false and every other value must equal its pin. If one does
+   not, leave the variable unset, and never take a new pin from the server you are
+   checking. Neither the deploy nor the API makes this check, so repeat it after the
+   mirror restarts or is restored.
+5. Set the variable in the `production` Environment and dispatch a deploy. The
+   deploy refuses an ID that another binding uses, and ignores the variable while
+   request fulfilment is off.
+
+To roll back, unset the variable, dispatch a deploy and run
+[`placement_coordinator_revert.sql`](../containers/mb-import/placement_coordinator_revert.sql),
+then delete the config and the login. The revert refuses while a publication claim
+or a reference hold is open. The bound API settles its own, so set the variable
+again, let a tick finish and repeat. Requests that were waiting stay open.
+
 ## Cost basis
 
 Public list prices and cost-as-function-of-usage formulas for Workers,
@@ -1655,11 +1711,13 @@ When MusicBrainz merges or replaces a recording, the mirror drops its old id. A 
 
 `--apply PLAN --receipt FILE` applies the plan with that digest in one transaction. It waits up to five seconds for each table lock, then reads the mirror again. It refuses if the plan has changed. Playlist and preference writes can wait during the mirror read and until the transaction ends.
 
-Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Receipts hold account ids, so delete them when they are no longer needed.
+Run `--rollback FILE` on the same app database to restore the tracks and saved songs. Rollback uses PostgreSQL row versions to skip saves that members edited, removed, or added again after the correction. Reordering a playlist counts as an edit. Rollback preserves the order and can leave entries pointing to the new recording while the audio is back on the old one. To line them up again, take a fresh dry run and apply its plan with a new receipt. Receipts hold account ids, so delete them when they are no longer needed.
 
 The receipt is written just before the commit, so an apply that was stopped can leave one that looks valid. Roll back only with the receipt of the apply that printed `applied`. After an apply that did not finish, start a new dry run. If it still lists the same corrections, nothing was applied: delete that receipt. If it no longer lists them, the commit went through and only its answer was lost: keep that receipt, because it is the one that undoes the apply.
 
-Requests and playlist entries without a published track are not corrected. Playlists saved in the old format that the web has not imported yet (`member_library_items.track_ids`) keep the old recording id, and later dry runs do not list them.
+After an apply, run a dry run with `--receipt FILE` using that apply's receipt on the same app database. `late_saves` lists saved entries that still reference the receipt's old IDs for tracks still on their new recordings, including saves made from a page that was open during the apply. Each result names the table, both recording IDs and the entry's identifying keys. Treat this report like the receipt because it can contain account IDs. These entries are for operator review. The report does not change saves or add them to the apply plan.
+
+The report includes playlists saved in the old format that the web has yet to import (`member_library_items.track_ids`). Those playlists keep the old ID until reviewed. Requests are outside the correction and this report.
 
 A production run needs the owner's approval and a database role that can lock and write those tables.
 

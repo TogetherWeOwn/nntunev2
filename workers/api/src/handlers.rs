@@ -15484,12 +15484,6 @@ pub(crate) mod tests {
                         medium_no: t.medium_no,
                         track_no: t.track_no,
                         complete_listing: true,
-                        unique_on_release: edition
-                            .tracks
-                            .iter()
-                            .filter(|x| x.mbid == t.mbid)
-                            .count()
-                            == 1,
                     })
                     .collect()
             } else {
@@ -15503,7 +15497,6 @@ pub(crate) mod tests {
                         medium_no: 1,
                         track_no: index as i16 + 1,
                         complete_listing: true,
-                        unique_on_release: true,
                     })
                     .collect()
             };
@@ -15581,14 +15574,12 @@ pub(crate) mod tests {
                 };
                 let Some(hit) = tracks.iter().find(|t| {
                     t.recording_mbid == mbid
-                        && place.map_or(t.unique_on_release, |p| {
-                            (p.medium_no, p.track_no) == (t.medium_no, t.track_no)
-                        })
+                        && place
+                            .is_none_or(|p| (p.medium_no, p.track_no) == (t.medium_no, t.track_no))
                 }) else {
                     return Ok(None);
                 };
-                unique_place = hit
-                    .unique_on_release
+                unique_place = (tracks.iter().filter(|t| t.recording_mbid == mbid).count() == 1)
                     .then_some(crate::member_playlists::Place {
                         medium_no: hit.medium_no,
                         track_no: hit.track_no,

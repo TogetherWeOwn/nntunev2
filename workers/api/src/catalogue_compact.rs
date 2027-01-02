@@ -136,8 +136,7 @@ const RELEASE_TRACKS: &str = concat!(
     "
     WITH tracks AS MATERIALIZED (
         SELECT recording_mbid, medium_no, track_no, title,
-               count(*) OVER () <= $2 AS complete_listing,
-               count(*) OVER (PARTITION BY recording_mbid) = 1 AS unique_on_release
+               count(*) OVER () <= $2 AS complete_listing
         FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
         ORDER BY medium_no, track_no, recording_mbid LIMIT $2
     ), releases AS MATERIALIZED (
@@ -147,7 +146,7 @@ const RELEASE_TRACKS: &str = concat!(
     "
     SELECT t.recording_mbid::text, ",
     track_title!(),
-    " AS title, rec.duration_ms, t.medium_no, t.track_no, t.complete_listing, t.unique_on_release,
+    " AS title, rec.duration_ms, t.medium_no, t.track_no, t.complete_listing,
            a.mbid::text AS artist_mbid, a.name AS artist_name
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec

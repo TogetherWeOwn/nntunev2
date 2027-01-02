@@ -157,6 +157,7 @@ pub fn verified(d: &mut Deps, release: &str, files: &[nntune_music_source::JobFi
             track_no: track,
             recording_mbid: format!("{release}/{disc}-{track}"),
             title: "Title".into(),
+            printed: None,
             length_ms: None,
         });
     }
@@ -180,6 +181,7 @@ pub fn proof(
         at,
         recording: REC.into(),
         title: "Title".into(),
+        printed: None,
         length_ms: None,
         approved: Some(audio),
     };

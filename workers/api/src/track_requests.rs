@@ -265,7 +265,7 @@ pub struct RequestTarget {
     /// The release a member picked this recording on; only a recording target carries one.
     pub release_mbid: Option<String>,
     pub place: Option<Place>,
-    /// Resolve a legacy release-only selection when the mirror lists the song once.
+    /// Resolve a release-only selection when the mirror lists the song once.
     pub(crate) unique_place: Option<Place>,
     pub title: String,
     pub artist_name: Option<String>,
@@ -280,6 +280,7 @@ pub struct Playing<'a> {
 
 pub(crate) enum Needed<'a> {
     Recording(&'a str),
+    OnRelease(&'a str, &'a str),
     Positions(Vec<ReleasePosition<'a>>),
 }
 
@@ -287,7 +288,9 @@ impl Playing<'_> {
     pub(crate) fn recordings(&self) -> Vec<&str> {
         // Deduplicate only the database lookup, never the positions being checked.
         let positions = match &self.needed {
-            Needed::Recording(recording) => return vec![recording],
+            Needed::Recording(recording) | Needed::OnRelease(recording, _) => {
+                return vec![recording]
+            }
             Needed::Positions(positions) => positions,
         };
         let mut asked: Vec<_> = positions.iter().map(|p| p.recording).collect();
@@ -299,6 +302,10 @@ impl Playing<'_> {
     pub(crate) fn plays(&self, playable: &Playable) -> bool {
         match &self.needed {
             Needed::Recording(recording) => playable.contains(recording),
+            Needed::OnRelease(recording, release) => playable
+                .copies(recording)
+                .iter()
+                .any(|copy| copy.release.as_deref() == Some(*release)),
             Needed::Positions(positions) => ReleasePosition::complete(positions, playable),
         }
     }
@@ -379,8 +386,6 @@ pub struct ReleaseTrackHit {
     /// A bounded picker may show a prefix, which cannot establish album availability.
     #[serde(skip)]
     pub(crate) complete_listing: bool,
-    #[serde(skip)]
-    pub(crate) unique_on_release: bool,
     pub recording_mbid: String,
     pub title: String,
     pub duration_ms: Option<i32>,
@@ -807,7 +812,7 @@ pub(crate) async fn create_on(
                     {
                         return Ok(CreateOutcome::SharedRequest);
                     }
-                    // An old request without a position can only match the sole occurrence.
+                    // A request without a position can only match the sole occurrence.
                     if target.release_mbid.is_some()
                         && supporter_place(row)?.or(target.unique_place)
                             != target.place.or(target.unique_place)
@@ -1431,8 +1436,7 @@ const RELEASE_TRACKS_SQL: &str = concat!(
     "SELECT t.recording_mbid::text AS recording_mbid, ",
     track_title!(),
     " AS title, \
-     rec.duration_ms, t.medium_no, t.track_no, count(*) OVER () <= $2 AS complete_listing, \
-     count(*) OVER (PARTITION BY t.recording_mbid) = 1 AS unique_on_release \
+     rec.duration_ms, t.medium_no, t.track_no, count(*) OVER () <= $2 AS complete_listing \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
     display_title_join!(),
     " WHERE t.release_mbid = $1::text::uuid \
@@ -1472,7 +1476,6 @@ pub async fn release_on(
         .map(|row| {
             Ok(ReleaseTrackHit {
                 complete_listing: get(row, "complete_listing")?,
-                unique_on_release: get(row, "unique_on_release")?,
                 recording_mbid: get(row, "recording_mbid")?,
                 title: get(row, "title")?,
                 duration_ms: get(row, "duration_ms")?,
@@ -1515,18 +1518,18 @@ const COMPACT_RECORDING_TARGET_SQL: &str = concat!(
     crate::catalogue_compact::performer_join!("rec.mbid"),
 );
 
-// Count before filtering by place. A legacy release-only selection must have exactly one match.
+// Count before filtering by place. An unplaced choice covers any occurrence on that release.
 const ON_RELEASE_SQL: &str = "SELECT medium_no, track_no, appearances = 1 AS unique_place \
      FROM (SELECT medium_no, track_no, count(*) OVER () AS appearances FROM mb_track \
            WHERE release_mbid = $1::text::uuid AND recording_mbid = $2::text::uuid) occurrences \
-     WHERE ($3::smallint IS NULL AND appearances = 1) OR (medium_no = $3 AND track_no = $4)";
+     WHERE $3::smallint IS NULL OR (medium_no = $3 AND track_no = $4) LIMIT 1";
 
 const COMPACT_ON_RELEASE_SQL: &str = "
     SELECT medium_no, track_no, appearances = 1 AS unique_place
     FROM (SELECT medium_no, track_no, count(*) OVER () AS appearances
           FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
           WHERE recording_mbid = $2::text::uuid) occurrences
-    WHERE ($3::smallint IS NULL AND appearances = 1) OR (medium_no = $3 AND track_no = $4)";
+    WHERE $3::smallint IS NULL OR (medium_no = $3 AND track_no = $4) LIMIT 1";
 
 /// A recording asked for on a release must be one of that release's tracks. An id MusicBrainz
 /// merged away is asked for as the one it merged into, while the mirror vouches for its

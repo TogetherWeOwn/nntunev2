@@ -6,6 +6,7 @@ mod api_error;
 pub mod art;
 use api_error::ApiError;
 
+mod compact;
 pub mod replication;
 
 const LOOKUP_CACHE_TTL_S: u32 = 86_400;
@@ -1615,7 +1616,7 @@ mod http_layer {
         }
     }
 
-    struct PgRepo {
+    pub(super) struct PgRepo {
         env: Env,
         trace_id: String,
     }
@@ -1634,7 +1635,7 @@ mod http_layer {
             );
         }
 
-        async fn connect(&self) -> Result<tokio_postgres::Client, RepoError> {
+        async fn connect(&self) -> Result<compact::Mirror, RepoError> {
             let hyperdrive = self
                 .env
                 .hyperdrive(MB_DB_BINDING)
@@ -1671,23 +1672,21 @@ mod http_layer {
                     ))
                     .await
                     .map_err(|_| RepoError::new(RepoStage::Connect))?;
-                Ok(client)
+                compact::Mirror::open(client)
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Connect))
             };
             with_db_deadline(Self::db_budget(), raw).await
         }
-    }
-
-    impl MbRepo for PgRepo {
-        async fn track_titles(&self) -> TrackTitles {
-            let Ok(client) = self.connect().await else {
-                return TrackTitles::Recorded;
-            };
+        pub(super) async fn track_titles(client: &compact::Mirror) -> TrackTitles {
             let state = async {
-                let readable = client.query_one(STATE_READABLE_SQL, &[]).await.ok()?;
-                if !readable.try_get::<_, bool>(0).ok()? {
+                if !client.checkpoint_readable().await.ok()? {
                     return None;
                 }
-                let row = client.query_opt(PRINTED_TITLES_SQL, &[]).await.ok()??;
+                let row = client
+                    .query_opt(compact::PRINTED_TITLES, &[])
+                    .await
+                    .ok()??;
                 Some(TrackTitles::Printed {
                     sequence: row.try_get(0).ok()?,
                     revision: row.try_get(1).ok()?,
@@ -1697,12 +1696,51 @@ mod http_layer {
             state.ok().flatten().unwrap_or(TrackTitles::Recorded)
         }
 
+        pub(super) async fn release_recordings_mirror(
+            client: &compact::Mirror,
+            release_mbid: &str,
+            titles: TrackTitles,
+        ) -> Result<Option<Vec<Recording>>, RepoError> {
+            let printed = matches!(titles, TrackTitles::Printed { .. });
+            let exists = with_db_deadline(Self::db_budget(), async {
+                client
+                    .query_opt(compact::RELEASE_EXISTS, &[&release_mbid])
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Query))
+            })
+            .await?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            let rows = with_db_deadline(Self::db_budget(), async {
+                client
+                    .query(compact::RELEASE_RECORDINGS, &[&release_mbid, &printed])
+                    .await
+                    .map_err(|_| RepoError::new(RepoStage::Query))
+            })
+            .await?;
+            let recordings = rows
+                .iter()
+                .map(recording_from_row)
+                .collect::<Result<_, _>>()?;
+            Ok(Some(recordings))
+        }
+    }
+
+    impl MbRepo for PgRepo {
+        async fn track_titles(&self) -> TrackTitles {
+            match self.connect().await {
+                Ok(client) => Self::track_titles(&client).await,
+                Err(_) => TrackTitles::Recorded,
+            }
+        }
+
         async fn lookup(&self, kind: Kind, mbid: &str) -> Result<Option<Entity>, RepoError> {
             let outcome: Result<Option<Entity>, RepoError> = async {
                 let client = self.connect().await?;
                 let row = with_db_deadline(Self::db_budget(), async {
                     client
-                        .query_opt(lookup_sql(kind), &[&mbid])
+                        .query_opt(compact::lookup(kind), &[&mbid])
                         .await
                         .map_err(|_| RepoError::new(RepoStage::Query))
                 })
@@ -1723,54 +1761,10 @@ mod http_layer {
             limit: u32,
             offset: u32,
         ) -> Result<Vec<SearchHit>, RepoError> {
-            struct PgSearchTier<'a, 'c> {
-                tx: &'a tokio_postgres::Transaction<'c>,
-                statement: &'a tokio_postgres::Statement,
-                normalized_q: &'a str,
-            }
-
-            impl SearchTier for PgSearchTier<'_, '_> {
-                async fn page_at(
-                    &mut self,
-                    floor: &'static str,
-                ) -> Result<Vec<SearchHit>, RepoError> {
-                    self.tx
-                        .batch_execute(&search_floor_sql(floor))
-                        .await
-                        .map_err(query_failed)?;
-                    let rows = self
-                        .tx
-                        .query(self.statement, &[&self.normalized_q])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))?;
-                    rows.iter().map(hit_from_row).collect()
-                }
-            }
-
             let outcome: Result<Vec<SearchHit>, RepoError> = async {
                 let mut client = self.connect().await?;
-                let sql = search_sql(kind, limit, offset);
-                with_db_deadline(Self::db_budget(), async {
-                    let tx = client
-                        .build_transaction()
-                        .read_only(true)
-                        .start()
-                        .await
-                        .map_err(query_failed)?;
-                    tx.batch_execute(&search_tx_timeout_sql())
-                        .await
-                        .map_err(query_failed)?;
-                    let statement = tx.prepare(sql.as_str()).await.map_err(query_failed)?;
-                    let mut tier = PgSearchTier {
-                        tx: &tx,
-                        statement: &statement,
-                        normalized_q,
-                    };
-                    let hits = search_by_tiers(&mut tier, limit).await?;
-                    tx.commit().await.map_err(query_failed)?;
-                    Ok(hits)
-                })
-                .await
+                let search = search_mirror(&mut client, kind, normalized_q, limit, offset);
+                with_db_deadline(Self::db_budget(), search).await
             }
             .await;
             if let Err(err) = &outcome {
@@ -1784,33 +1778,10 @@ mod http_layer {
             release_mbid: &str,
             titles: TrackTitles,
         ) -> Result<Option<Vec<Recording>>, RepoError> {
-            let printed = matches!(titles, TrackTitles::Printed { .. });
-            let outcome: Result<Option<Vec<Recording>>, RepoError> = async {
-                let client = self.connect().await?;
-                let exists = with_db_deadline(Self::db_budget(), async {
-                    client
-                        .query_opt(RELEASE_EXISTS_SQL, &[&release_mbid])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))
-                })
-                .await?;
-                if exists.is_none() {
-                    return Ok(None);
-                }
-                let rows = with_db_deadline(Self::db_budget(), async {
-                    client
-                        .query(RELEASE_RECORDINGS_SQL, &[&release_mbid, &printed])
-                        .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))
-                })
-                .await?;
-                let recordings = rows
-                    .iter()
-                    .map(recording_from_row)
-                    .collect::<Result<_, _>>()?;
-                Ok(Some(recordings))
-            }
-            .await;
+            let outcome = match self.connect().await {
+                Ok(client) => Self::release_recordings_mirror(&client, release_mbid, titles).await,
+                Err(error) => Err(error),
+            };
             if let Err(err) = &outcome {
                 self.emit_db_failed(err.stage());
             }
@@ -1822,7 +1793,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let row = budgeted(async {
                     client
-                        .query_opt(GROUP_LOOKUP_SQL, &[&mbid])
+                        .query_opt(compact::GROUP_LOOKUP, &[&mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1845,7 +1816,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(GROUP_EXISTS_SQL, &[&group_mbid])
+                        .query_opt(compact::GROUP_EXISTS, &[&group_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1855,7 +1826,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(GROUP_RELEASES_SQL, &[&group_mbid])
+                        .query(compact::GROUP_RELEASES, &[&group_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1882,7 +1853,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let row = budgeted(async {
                     client
-                        .query_opt(RELEASE_GROUP_OF_SQL, &[&release_mbid])
+                        .query_opt(compact::RELEASE_GROUP_OF, &[&release_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1907,7 +1878,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(ARTIST_EXISTS_SQL, &[&artist_mbid])
+                        .query_opt(compact::ARTIST_EXISTS, &[&artist_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1917,7 +1888,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(ARTIST_URLS_SQL, &[&artist_mbid])
+                        .query(compact::ARTIST_URLS, &[&artist_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1944,7 +1915,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(RECORDING_EXISTS_SQL, &[&recording_mbid])
+                        .query_opt(compact::RECORDING_EXISTS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1954,7 +1925,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(RECORDING_VIDEOS_SQL, &[&recording_mbid])
+                        .query(compact::RECORDING_VIDEOS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1981,7 +1952,7 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(RECORDING_EXISTS_SQL, &[&recording_mbid])
+                        .query_opt(compact::RECORDING_EXISTS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -1991,7 +1962,7 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(RECORDING_ISRCS_SQL, &[&recording_mbid])
+                        .query(compact::RECORDING_ISRCS, &[&recording_mbid])
                         .await
                         .map_err(query_failed)
                 })
@@ -2076,6 +2047,82 @@ mod http_layer {
                 .try_get("medium_no")
                 .map_err(|_| RepoError::new(RepoStage::Decode))?,
         })
+    }
+
+    pub(super) async fn search_mirror(
+        client: &mut compact::Mirror,
+        kind: Kind,
+        normalized_q: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<SearchHit>, RepoError> {
+        struct PgSearchTier<'a, 'c> {
+            tx: &'a tokio_postgres::Transaction<'c>,
+            statement: &'a tokio_postgres::Statement,
+            normalized_q: &'a str,
+            layout_error: bool,
+        }
+
+        impl SearchTier for PgSearchTier<'_, '_> {
+            async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError> {
+                self.tx
+                    .batch_execute(&search_floor_sql(floor))
+                    .await
+                    .map_err(query_failed)?;
+                let rows = self
+                    .tx
+                    .query(self.statement, &[&self.normalized_q])
+                    .await
+                    .map_err(|error| {
+                        self.layout_error = compact::Mirror::is_layout_error(&error);
+                        RepoError::new(RepoStage::Query)
+                    })?;
+                rows.iter().map(hit_from_row).collect()
+            }
+        }
+
+        let [row, packed] = compact::search(kind, limit, offset);
+        loop {
+            let is_packed = client.is_packed();
+            let sql = if is_packed { &packed } else { &row };
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(query_failed)?;
+            tx.batch_execute(&search_tx_timeout_sql())
+                .await
+                .map_err(query_failed)?;
+
+            let error = match tx.prepare(sql.as_str()).await {
+                Ok(statement) => {
+                    let mut tier = PgSearchTier {
+                        tx: &tx,
+                        statement: &statement,
+                        normalized_q,
+                        layout_error: false,
+                    };
+                    match search_by_tiers(&mut tier, limit).await {
+                        Ok(hits) => {
+                            tx.commit().await.map_err(query_failed)?;
+                            return Ok(hits);
+                        }
+                        Err(error) if is_packed && tier.layout_error => error,
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) if is_packed && compact::Mirror::is_layout_error(&error) => {
+                    query_failed(error)
+                }
+                Err(error) => return Err(query_failed(error)),
+            };
+            // The marker probe must run outside the failed search transaction.
+            tx.rollback().await.map_err(query_failed)?;
+            if !client.confirm_rollback().await {
+                return Err(error);
+            }
+        }
     }
 
     fn hit_from_row(row: &tokio_postgres::Row) -> Result<SearchHit, RepoError> {
@@ -2595,6 +2642,8 @@ async fn dispatch(
         .run(req, env)
         .await
 }
+#[cfg(test)]
+mod compact_postgres_tests;
 #[cfg(test)]
 mod search_pagination_acceptance;
 #[cfg(test)]

@@ -2,6 +2,7 @@ import { render } from 'svelte/server';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiClient } from '../../api/client.js';
 import PaywallModal, { followFullscreen } from '../../billing/PaywallModal.svelte';
+import { canReplacePaywall, matchesPaywallScope } from '../../billing/paywall-bus.js';
 import { onPaywall, paywallFromResponse, type PaywallModel } from '../../billing/planLimit.js';
 import { loadEngine } from '../engine/index.js';
 import { WorkletLink, type Scoped, type WorkletStatus } from '../engine/link.js';
@@ -20,8 +21,10 @@ async function playUntilRefused(replies = [piece(), refused(1), refused(2), piec
 	vi.useFakeTimers();
 	onTestFinished(() => { vi.useRealTimers(); });
 	let current: PaywallModel | null = null;
-	onTestFinished(onPaywall((model) => { current = model; }, (dimension) => {
-		if (!dimension || current?.dimension === dimension) current = null;
+	onTestFinished(onPaywall((model) => {
+		if (canReplacePaywall(model, current)) current = model;
+	}, (scope) => {
+		if (matchesPaywallScope(current, scope)) current = null;
 	}));
 
 	function status(state: WorkletStatus['state'], positionMs: number, decodedUntilMs = 10_000, queued = 0) {
@@ -118,6 +121,20 @@ test('a pause during the retry wait allows the next refusal to open a dialog', a
 	await vi.advanceTimersByTimeAsync(1000);
 	expect(paywall()).toMatchObject({ code: 'piece_budget_exhausted', retryAfterSeconds: 2 });
 	expect(paywall()).not.toMatchObject({ nonModal: true });
+});
+
+test('an exhausted-buffer refusal and recovery preserve another action’s visible prompt', async () => {
+	const { playback, status, paywall } = await playUntilRefused();
+	const actionPrompt = paywallFromResponse({
+		status: 402, headers: new Headers(), body: { code: 'subscription_required' }
+	});
+	status('buffering', 10_000);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(paywall()).toBe(actionPrompt);
+	await vi.advanceTimersByTimeAsync(2000);
+	status('playing', 10_000, 20_000);
+	expect(playback.state).toBe('playing');
+	expect(paywall()).toBe(actionPrompt);
 });
 
 test('a successful piece retry leaves an unrelated dialog open', async () => {
