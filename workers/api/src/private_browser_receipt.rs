@@ -264,7 +264,10 @@ type ReceiptReads = (
     Result<Option<(ResolvedMusic, tokio_postgres::Row)>, StoreError>,
 );
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Receipt operations take their caller, storage and request inputs explicitly"
+)]
 async fn receipt_reads(
     db: &impl PgQuery,
     caller: &PlaybackCaller,
@@ -291,7 +294,10 @@ async fn receipt_reads(
 }
 
 impl PrivatePlayback<'_> {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Receipt operations take their caller, storage and request inputs explicitly"
+    )]
     async fn receipt_for(
         &self,
         db: &impl PgQuery,
@@ -361,7 +367,10 @@ impl PrivatePlayback<'_> {
         Some(policy)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Receipt operations take their caller, storage and request inputs explicitly"
+    )]
     fn finish_receipt(
         &self,
         caller: &PlaybackCaller,
@@ -421,7 +430,10 @@ impl PrivatePlayback<'_> {
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Receipt operations take their caller, storage and request inputs explicitly"
+    )]
     pub(crate) async fn load_for_stream(
         &self,
         db: &impl PgQuery,
@@ -515,7 +527,10 @@ impl PrivatePlayback<'_> {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Receipt operations take their caller, storage and request inputs explicitly"
+    )]
     pub(crate) async fn open_service_key(
         &self,
         db: &mut impl PgConnect,
@@ -730,7 +745,10 @@ impl PrivatePlayback<'_> {
         with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Receipt operations take their caller, storage and request inputs explicitly"
+    )]
     async fn open(
         &self,
         db: &mut impl PgConnect,

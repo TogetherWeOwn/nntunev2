@@ -112,7 +112,10 @@ pub(super) fn fresh(request_id: &str, mbid: &str, chosen: Chosen, now: i64) -> F
     fresh
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The live adapter forwards separate request and service inputs"
+)]
 pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     source: &S,
     store: &F,

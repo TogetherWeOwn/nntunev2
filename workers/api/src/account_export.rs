@@ -1,4 +1,10 @@
-#![cfg_attr(feature = "browser-playback-worker", allow(dead_code))]
+#![cfg_attr(
+    feature = "browser-playback-worker",
+    allow(
+        dead_code,
+        reason = "The playback-only build excludes the catalogue and account routes"
+    )
+)]
 
 use super::*;
 

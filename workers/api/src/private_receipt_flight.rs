@@ -44,7 +44,10 @@ pub(super) async fn held_play(
         .transpose()
 }
 
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep the receipt state inline in the flight result"
+)]
 pub(super) enum StreamLoad {
     Answered(Option<PrivateReceipt>),
     Service {
