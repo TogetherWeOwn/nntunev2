@@ -409,16 +409,23 @@ jobs:
             [[ "$PREVIOUS_VERSION" != "$version" ]]
             export PLAYER_CANDIDATE="$version"
             our_split() {
-              timeout 20 npx wrangler deployments status --env production --json | jq -e '
+              timeout -k 0.25s "$1" npx wrangler deployments status --env production --json | jq -e '
                 (.versions | length == 2) and (.versions | map({key:.version_id, value:.percentage}) | from_entries)
                 == { (env.PREVIOUS_VERSION):90, (env.PLAYER_CANDIDATE):10 }' >/dev/null
             }
+            probe_running=false
             # A failed command may have changed traffic before its response was lost.
             recover_split() {
-              trap - EXIT INT TERM
+              trap '' INT TERM
+              trap - EXIT
+              if [[ "$probe_running" == true && -n "${!:-}" ]]; then
+                kill -TERM "$!" 2>/dev/null || true
+                wait "$!" || true
+              fi
               rm -f -- "$secrets_file"
-              for attempt in 1 2; do
-                if our_split && timeout 30 npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes; then
+              # Leave room for probe shutdown and runner escalation after cancellation.
+              for _ in 1 2; do
+                if our_split 1.5s && timeout -k 0.25s 2s npx wrangler versions deploy "$PREVIOUS_VERSION@100%" --env production --yes; then
                   echo "::error::Restored previous web version after interrupted canary."
                   exit 1
                 fi
@@ -427,7 +434,7 @@ jobs:
               exit 1
             }
             trap recover_split EXIT
-            trap 'exit 1' INT TERM
+            trap 'trap "" INT TERM; exit 1' INT TERM
             npx wrangler versions deploy "$PREVIOUS_VERSION@90%" "$version@10%" --env production --yes
             proof=$(mktemp -d "$RUNNER_TEMP/playback.XXXXXXXX")
             # Not date: on Ubuntu 26.04 its %3N drops leading zeros, up to 0.9 s in the future.
@@ -435,13 +442,17 @@ jobs:
             PLAYER_TAB=$(cat /proc/sys/kernel/random/uuid)
             export PLAYER_STARTED PLAYER_TAB
             passed=false
-            if printf %s "$session" | timeout 120 env -i PATH="$PATH" HOME="$HOME" PLAYER_SHA="$DEPLOY_SHA" \
+            # Bash can handle cancellation during wait, and timeout signals the probe process group.
+            probe_running=true
+            timeout -k 1s 120s env -i PATH="$PATH" HOME="$HOME" PLAYER_SHA="$DEPLOY_SHA" \
                 PLAYER_CANDIDATE="$version" PLAYER_EVIDENCE="$proof/result.json" \
                 PLAYER_TAB="$PLAYER_TAB" PLAYER_TRACK="$PROBE_TRACK" \
-                node tests/player-engine/member-probe.mjs; then
+                node tests/player-engine/member-probe.mjs < <(printf %s "$session") &
+            if wait "$!"; then
               passed=true
             fi
-            our_split || { echo "::error::Web split changed or unknown. Refusing promotion."; exit 1; }
+            probe_running=false
+            our_split 20s || { echo "::error::Web split changed or unknown. Refusing promotion."; exit 1; }
             if [[ "$passed" != true ]] || ! jq -se '
               length == 1 and (.[0] |
                 keys == ["measured","member","pos","rms","samples","sha","silence","version"] and

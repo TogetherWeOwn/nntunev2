@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
 const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { basename, join, matchesGlob, normalize } = require("node:path");
@@ -470,6 +470,131 @@ timeout() { :; }
     assert.equal(result.stderr, `ci/production-launch-config.py: ${value}\nci/production_worker_state.py: ${value}\n`);
     assert.equal(readFileSync(output, "utf8"), value === "true" ? "fulfilment-enabled=true\n" : "");
   }
+});
+
+test("the protected web canary recovers within the runner cancellation window", { concurrency: true }, async (t) => {
+  const step = parse(workflow("deploy-production.yml")).jobs.deploy.steps.find(
+    ({ name }) => name === "Upload the web version and send it live",
+  );
+  const previous = "11111111-1111-1111-1111-111111111111";
+  const candidate = "22222222-2222-2222-2222-222222222222";
+  const fixture = String.raw`
+const assert = require("node:assert/strict");
+const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const [scenario, previous, candidate] = readFileSync("fixture", "utf8").split("\n");
+const command = process.argv.slice(2);
+const [area, operation, ...args] = command[0] === "wrangler" ? command.slice(1) : command;
+const log = (line) => appendFileSync("calls", line + "\n");
+const split = (old, next) => [{ version_id: candidate, percentage: next }, { version_id: previous, percentage: old }];
+const setTraffic = (versions) => writeFileSync("traffic", JSON.stringify({ versions }));
+const status = () => console.log(readFileSync("traffic", "utf8"));
+const signal = (name) => process.kill(Number(readFileSync("step.pid", "utf8")), name);
+const hang = () => {
+  process.on("SIGTERM", () => {});
+  setTimeout(() => { throw new Error("command was not stopped"); }, 12_000);
+};
+if (area === "tests/player-engine/member-probe.mjs") {
+  assert.equal(readFileSync(0, "utf8"), "fixture-session");
+  assert.equal(process.env.CLOUDFLARE_API_TOKEN, undefined);
+  log("probe");
+  if (scenario === "pass") {
+    const { PLAYER_EVIDENCE, PLAYER_TAB, PLAYER_SHA } = process.env;
+    writeFileSync(PLAYER_EVIDENCE, JSON.stringify({
+      version: candidate, sha: PLAYER_SHA, measured: Date.now(),
+      member: { tab: PLAYER_TAB, protocol: 3, pieces: [0, 1, 2] },
+      samples: 900000, rms: 0.2, silence: 0, pos: 22000,
+    }));
+  } else if (scenario === "failed-probe") {
+    process.exitCode = 1;
+  } else {
+    if (scenario === "changed") setTraffic(split(75, 25));
+    if (scenario === "other-version") setTraffic([
+      { version_id: previous, percentage: 90 }, { version_id: "other", percentage: 10 },
+    ]);
+    process.on("SIGTERM", () => {
+      log("probe stopped");
+      process.exit(1);
+    });
+    setTimeout(() => { throw new Error("probe was not stopped"); }, 12_000);
+    signal(scenario === "repeat" ? "SIGTERM" : "SIGINT");
+  }
+} else if (area === "versions" && operation === "upload") {
+  console.log("Worker Version ID: " + candidate);
+} else if (area === "deployments" && operation === "status") {
+  const first = !readFileSync("calls", "utf8").includes("status");
+  log("status");
+  if (scenario === "repeat") {
+    signal("SIGINT");
+    signal("SIGTERM");
+    setTimeout(status, 100);
+  } else if (scenario === "slow-status" && first) hang();
+  else status();
+} else if (area === "versions" && operation === "deploy") {
+  if (args[0] === previous + "@90%" && args[1] === candidate + "@10%") {
+    log("canary");
+    setTraffic(split(90, 10));
+  } else if (args[0] === previous + "@100%") {
+    log("restore");
+    if (scenario === "slow-restore") hang();
+    else if (scenario === "changed-on-retry") {
+      setTraffic(split(75, 25));
+      process.exitCode = 1;
+    } else setTraffic([{ version_id: previous, percentage: 100 }]);
+  } else {
+    assert.equal(args[0], candidate + "@100%");
+    log("promote");
+    setTraffic([{ version_id: candidate, percentage: 100 }]);
+  }
+} else assert.fail("unexpected command " + process.argv.slice(2));
+`;
+  await Promise.all([
+    ["pass", "canary,probe,status,promote", [[candidate, 100]]],
+    ["failed-probe", "canary,probe,status,status,restore", [[previous, 100]]],
+    ["cancel", "canary,probe,probe stopped,status,restore", [[previous, 100]]],
+    ["repeat", "canary,probe,probe stopped,status,restore", [[previous, 100]]],
+    ["changed", "canary,probe,probe stopped,status,status", [[candidate, 25], [previous, 75]]],
+    ["other-version", "canary,probe,probe stopped,status,status", [[previous, 90], ["other", 10]]],
+    ["changed-on-retry", "canary,probe,probe stopped,status,restore,status", [[candidate, 25], [previous, 75]]],
+    ["slow-status", "canary,probe,probe stopped,status,status,restore", [[previous, 100]]],
+    ["slow-restore", "canary,probe,probe stopped,status,restore,status,restore", [[candidate, 10], [previous, 90]]],
+  ].map(([scenario, calls, traffic]) => t.test(scenario, async (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "production-web-canary-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(join(cwd, "fixture"), [scenario, previous, candidate].join("\n"));
+    for (const command of ["npx", "node"]) {
+      writeFileSync(join(cwd, command), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+    }
+    const child = spawn("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", 'echo "$$" > step.pid\n' + step.run], {
+      cwd,
+      env: {
+        PATH: `${cwd}:${process.env.PATH}`, HOME: cwd, RUNNER_TEMP: cwd,
+        PROTECTED_PLAYER_PRODUCTION: "admin", PREVIOUS_VERSION: previous,
+        ASSET_DIGEST: "a".repeat(64), GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1",
+        PROBE_SESSION: "fixture-session", PROBE_TRACK: "fixture-track", DEPLOY_SHA: "fixture-sha",
+        CLOUDFLARE_API_TOKEN: "fixture-only",
+      },
+    });
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on("data", (data) => { output += data; });
+    }
+    // The test runner forcibly stops a step that overruns its cancellation window.
+    const deadline = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    const result = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code, signal) => resolve({ code, signal }));
+    }).finally(() => clearTimeout(deadline));
+    assert.deepEqual(result, { code: scenario === "pass" ? 0 : 1, signal: null }, output);
+    assert.equal(readFileSync(join(cwd, "calls"), "utf8").trim().replaceAll("\n", ","), calls, output);
+    const actual = JSON.parse(readFileSync(join(cwd, "traffic"), "utf8"));
+    assert.deepEqual(actual.versions.map(({ version_id, percentage }) => [version_id, percentage]), traffic);
+    assert.ok(!readdirSync(cwd).includes("web-secrets.json"));
+    if (["changed", "other-version", "changed-on-retry", "slow-restore"].includes(scenario)) {
+      assert.match(output, /Inspect production traffic before retrying/);
+    } else if (scenario !== "pass") {
+      assert.match(output, /Restored previous web version/);
+    }
+  })));
 });
 
 test("ci.yml: a finding of the migrations gate fails the job", () => {

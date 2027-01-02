@@ -1833,12 +1833,20 @@ Synthetic upgrade and rollback tests cannot authorize it.
 
 The job checks the split again before changing traffic. On a confirmed 90/10
 split, missing, failed or stale proof (over 60 seconds old) restores the previous
-web version and fails the run. Stream and the API stay deployed. If a command
-fails or the shell receives a termination signal, it makes up to two recovery
-attempts. Each requires a fresh confirmation of this run's exact version IDs
-and 90/10 split before restoring the previous version. A completed promotion
-or another rollout is left alone. A hard runner stop can prevent cleanup.
-If recovery is unconfirmed, inspect production traffic and resolve any remaining
+web version and fails the run. Stream and the API stay deployed. During the
+probe, a cancellation signal interrupts the shell's wait and asks the probe's
+process group to stop, with a one-second grace period before forced termination.
+Recovery runs once even if the shell receives further cancellation signals. It
+makes up to two attempts, each checking for this run's exact version IDs and
+90/10 weights before requesting restoration. Each recovery status call has
+1.5 seconds and each restore call has 2 seconds, with up to 0.25 seconds extra
+per call to terminate the process. A check that sees a completed promotion or
+another rollout skips the restore. The check and the write are separate
+requests, so avoid changing production traffic concurrently.
+
+A hard runner stop can interrupt or prevent cleanup. Slow Cloudflare responses
+can also leave the split in place or the outcome of a restore unknown. If
+recovery is unconfirmed, inspect production traffic and resolve any remaining
 split before retrying. The next protected deploy requires one version at 100%.
 
 Each protected build snapshots its own immutable chunks, engine files and
