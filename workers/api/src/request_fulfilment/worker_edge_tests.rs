@@ -578,6 +578,7 @@ fn a_matched_album_still_names_the_song_without_an_isrc_and_a_single_track_remat
         releasing: None,
         settle: None,
         requeues: 0,
+        source_start: None,
     };
     assert_eq!(block_on(d.store.insert(&legacy)), Ok(true));
     d.source.jobs.borrow_mut().insert(

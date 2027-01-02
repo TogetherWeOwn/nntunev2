@@ -19,6 +19,7 @@ FIXTURE = {"MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
 WRITER_DB = "f" * 32
 PLACEMENT = {"PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID": "9" * 32, "REQUEST_FULFILMENT_PRODUCTION_IMPORTS": "true"}
 IMPORTS = PLACEMENT | {"REQUEST_FULFILMENT_PRODUCTION_START_IMPORTS": "true"}
+RECORD = {"PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID": "7" * 32}
 
 
 class LaunchConfig(Protocol):
@@ -41,7 +42,8 @@ def api_config(switch: str, **extra: str) -> state.WorkerConfig:
     if switch == "true" and "PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID" in extra:
         writer.append(extra["PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID"])
     return cast(LaunchConfig, rendered.launch).api_config(
-        env, verified_hyperdrive_ids=[rendered.APP_DB, rendered.MB_DB, "d" * 32, "e" * 32, *writer])
+        env, verified_hyperdrive_ids=[rendered.APP_DB, rendered.MB_DB, "d" * 32, "e" * 32, *writer,
+                                      *(id for name, id in extra.items() if name in RECORD)])
 
 
 class EnvironmentReply(TypedDict, total=False):
@@ -162,6 +164,18 @@ class WorkerStateTests(unittest.TestCase):
         # Fulfilment is already off here, so losing the fixture's own vars is no shutdown.
         self.assertIn("would drop live vars: MUSIC_P1_FIXTURE_ENABLED, REQUEST_FULFILMENT_SOURCE_AUDIO",
                       self.check(api_config("false", **FIXTURE)["vars"], api_config("false"), "false"))
+
+    def test_with_the_record_of_starts_a_shutdown_keeps_the_cron(self):
+        on, off = api_config("true", **RECORD), api_config("false", **RECORD)
+        self.assertIn("goes off", self.check(on["vars"], off, "false", production_value="false"))
+        triggers: tuple[dict[str, list[str]], ...] = ({"crons": []}, {})
+        for crons in triggers:
+            with self.subTest(crons):
+                disabled = off.copy()
+                disabled["triggers"] = crons
+                self.assertIn("would drop live vars",
+                              self.check(on["vars"], disabled, "false", production_value="false"))
+        self.assertIn("would drop live vars", self.check(on["vars"], off, ""))
 
     def test_fulfilment_vars_lost_any_other_way_are_refused(self):
         on, off = api_config("true", **IMPORTS), api_config("false")

@@ -112,6 +112,7 @@ fn hold(d: &MemoryDeps, id: &str, target: Target, state: State, created_at: i64)
         releasing: None,
         settle: None,
         requeues: 0,
+        source_start: None,
     };
     assert!(block_on(d.store.insert(&job)).unwrap());
     let held = FulfilmentJob { state, ..job };

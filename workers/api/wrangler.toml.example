@@ -33,6 +33,14 @@ SESSION_TTL_SECS = "86400"
 # binding = "MB_PLACEMENT_DB"
 # id = "<placement coordinator id for this environment>"
 
+# The record of source starts, in a database of its own that no restore of the
+# app's data touches. Its one table is workers/api/source_record.sql, and its
+# login may only SELECT and INSERT there. Needs --caching-disabled. Left out, the
+# API starts nothing on a music source and closes nothing.
+# [[hyperdrive]]
+# binding = "SOURCE_RECORD"
+# id = "<source record id for this environment>"
+
 # [env.staging.observability]
 # enabled = true
 # head_sampling_rate = 1.0

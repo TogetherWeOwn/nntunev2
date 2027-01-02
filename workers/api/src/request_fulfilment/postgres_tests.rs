@@ -707,6 +707,7 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
             FIXTURE_REC,
             *chosen.clone(),
             NOW,
+            4,
         );
         assert_eq!(started.await.unwrap(), LiveStart::Started);
     }
@@ -1358,7 +1359,10 @@ async fn a_follow_up_the_source_was_down_for_is_queued_again_a_bounded_number_of
     }
     // Other tests count what the hour before their own clock created.
     let done = "DELETE FROM fulfilment_jobs WHERE target_mbid LIKE 'c0c00000-0000-4000-8000-1%'";
-    assert_eq!(connect().await.execute(done, &[]).await.unwrap(), 10);
+    assert_eq!(
+        connect().await.execute(done, &[]).await.unwrap(),
+        2 * super::RECHECKED.len() as u64
+    );
 
     let refused = "c0c00000-0000-4000-8000-000000000002";
     let id = super::follow_up(Recording, refused, NOW).request_id;

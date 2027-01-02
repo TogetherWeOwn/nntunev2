@@ -11,6 +11,7 @@ import re
 import sys
 import time
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 DOMAIN = "nntune.com"
@@ -106,7 +107,7 @@ def owner_bootstrap_secrets(env):
     return {"OWNER_BOOTSTRAP_EMAIL": owner}
 
 
-def api_config(env, *, verified_hyperdrive_ids):
+def api_config(env: Mapping[str, str], *, verified_hyperdrive_ids):
     app_db = checked(env, "PRODUCTION_API_HYPERDRIVE_ID", HYPERDRIVE_ID)
     mirror_db = env.get("PRODUCTION_MB_HYPERDRIVE_ID", "")
     bindings = {"HYPERDRIVE": app_db}
@@ -127,6 +128,10 @@ def api_config(env, *, verified_hyperdrive_ids):
     # The placement coordinator on the mirror's writable primary. Unset, the API publishes nothing from the source.
     if fulfilment_arm and env.get("PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID"):
         bindings["MB_PLACEMENT_DB"] = checked(env, "PRODUCTION_MB_PLACEMENT_HYPERDRIVE_ID", HYPERDRIVE_ID)
+    # The record of source starts. With it the cron runs also while fulfilment is off, because only a run closes starts.
+    source_record = bool(env.get("PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID"))
+    if source_record:
+        bindings["SOURCE_RECORD"] = checked(env, "PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID", HYPERDRIVE_ID)
     if len(set(bindings.values())) != len(bindings) or set(bindings.values()) != set(verified_hyperdrive_ids):
         raise ValueError("Each production Hyperdrive binding needs its own verified target")
     variables = {
@@ -179,7 +184,7 @@ def api_config(env, *, verified_hyperdrive_ids):
     if fulfilment_arm:
         services.append({"binding": "READY_CHECK", "service": API, "props": {"ready_check": True}})
         variables["REQUEST_FULFILMENT_ENABLED"] = "1"
-        # The source key allows 8 jobs, and the source queues its own upstream transfers.
+        # Must equal `max_jobs_in_flight` of the source key. The API starts nothing while they differ.
         variables["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"] = "4"
         if env.get("SERVICE_ACCOUNT_MONTHLY_REQUESTS"):
             variables["SERVICE_ACCOUNT_MONTHLY_REQUESTS"] = checked(
@@ -211,7 +216,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         },
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
-        "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
+        "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm or source_record else []},
         **({"limits": {"cpu_ms": FULFILMENT_CPU_MS}} if fulfilment_arm else {}),
         **({"services": services} if services else {}),
     }

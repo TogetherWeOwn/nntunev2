@@ -270,8 +270,15 @@ the queue. The source takes album jobs only at normal priority, and the
 recording plays once its complete release is published, like any request. The
 request is charged like any other (a repeat or a join costs what ADR 0018 says),
 and the normal callback, pull and ingest finish it, so the next play comes from
-the library. A source that is down gives 503 and the request it made is declined
-and refunded.
+the library.
+
+It also answers `live` when all source slots are taken. No fetch runs yet then: the
+request keeps its charge and waits first in the queue, and the cron starts it when a
+slot is free. When no fetch can start at all, it answers 503, and the request it
+made is declined and refunded. That covers a source that is down, a missing
+[record of source starts](ops.md#source-start-record-binding) and every other
+reason why no start can open. A request that others made stays open. Joining one
+costs a unit and is not refunded, and answers `live` also while that request waits.
 
 While `PRIVATE_LISTENING_COHORT` is set, only an account in the cohort can start
 a fetch. For a song that is not in the shared library, an account outside the
@@ -905,11 +912,13 @@ the `production` Environment. The deployed API Worker holds the music-source
 secrets.
 Pausing live fulfilment requires an exact `false` in the workflow and
 confirmation of the same value from the GitHub API for the `production`
-Environment. That deploy removes the cron, the
-catalogue writer and placement coordinator bindings and the vars `REQUEST_FULFILMENT_ENABLED`,
+Environment. That deploy removes the catalogue writer and placement coordinator
+bindings and the vars `REQUEST_FULFILMENT_ENABLED`,
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, `REQUEST_FULFILMENT_START_IMPORTS`,
 `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` and
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The music-P1 fixture shares the writer and
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS`. The cron stays while
+`PRODUCTION_SOURCE_RECORD_HYPERDRIVE_ID` is set, because only a scheduled run
+can close starts that are still open. The music-P1 fixture shares the writer and
 `REQUEST_FULFILMENT_SOURCE_AUDIO`, so both stay while it is on. The fixture
 cannot be on together with fulfilment, so this matters only when the same deploy
 switches it on. The config also leaves out the 300-second CPU limit; which limit
@@ -995,8 +1004,14 @@ Requests, jobs, database rights and Worker secrets all stay. A fetch already
 running at the source is not cancelled. To resume, repeat step 1, set the same
 variable to `true` and redeploy: each job carries on from the source job it
 recorded. To remove fulfilment for good, leave the variable at `false`, then
-revoke the key at the source and delete both Worker secrets, which survive
-deploys.
+wait until the record of source starts shows none open. Revoke the key at the
+source and delete both Worker secrets, which survive deploys.
+
+Fulfilment starts nothing without the
+[record of source starts](ops.md#source-start-record-binding). A start whose
+reply is lost is never sent again. The request fails as
+`source_start_unconfirmed`, and its slot stays taken until the source itself
+says `closed`. A 404, an empty count or time that has passed frees nothing.
 
 The source shows a job only to the key that started it. Let fetches in
 flight finish before you revoke or replace the key. Otherwise each one

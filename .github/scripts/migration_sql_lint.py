@@ -1538,6 +1538,9 @@ def is_watched_non_migration_sql(rel_path: str) -> bool:
         return False
     if rel_path in WATCHED_SCHEMA_SQL:
         return True
+    # Operators provision SOURCE_RECORD in its own database, outside app restores.
+    if rel_path == "workers/api/source_record.sql":
+        return False
     if rel_path.startswith(EXEMPT_SQL_PREFIXES):
         return False
     parts = PurePosixPath(rel_path).parts
