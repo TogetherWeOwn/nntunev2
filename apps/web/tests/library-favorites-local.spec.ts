@@ -203,21 +203,36 @@ test.describe('saves and playlists made before the library listing loads', () =>
 
 	test('Delete does not take over the link the member chose last', async ({ page }) => {
 		const confirm = await deleteFrom(page, 'page'), search = await holdPage(page, '/search'), liked = await holdPage(page, '/library/liked');
-		const opened: string[] = [];
-		page.on('request', (request) => opened.push(new URL(request.url()).pathname));
-		await page.locator('a[href="/search"]').first().click();
+		const libraryData = '**/library/__data.json*';
+		const libraryRequests: string[] = [];
+		page.on('request', (request) => {
+			if (new URL(request.url()).pathname === '/library/__data.json') libraryRequests.push(request.url());
+		});
+
+		// Enter starts Search without a mouse preload, so its request proves the navigation is pending.
+		await page.locator('a[href="/search"]').first().press('Enter');
 		await search.asked;
+		const preloaded = page.waitForRequest(libraryData);
+		await page.getByRole('link', { name: 'Your Library overview' }).hover();
+		const libraryPreload = await preloaded;
+		await expect(page).toHaveURL(/\/playlist\/p0$/);
+
+		// Preloading Liked Songs replaces the library preload in SvelteKit's cache.
+		// A later goto('/library') will now make a second request.
+		const likedLink = page.locator('a[href="/library/liked"]').first();
+		await likedLink.hover();
+		await liked.asked;
+
 		const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE');
 		confirm();
-		await deleted;
+		await (await deleted).finished();
 		await expect(page.locator('a.row[href="/playlist/p0"]')).toContainText('Deleting…');
-		await page.locator('a[href="/library/liked"]').first().click();
-		await liked.asked;
+		await likedLink.press('Enter');
 		await liked.release();
 		await expect(page).toHaveURL(/\/library\/liked$/);
 		await expect(page.locator('a.row[href="/playlist/p0"]')).toHaveCount(0);
 		await expect(page).toHaveURL(/\/library\/liked$/);
-		expect(opened).not.toContain('/library/__data.json');
+		expect(libraryRequests).toEqual([libraryPreload.url()]);
 	});
 
 	test('Delete returns to the library after a link cancels its click', async ({ page }) => {
