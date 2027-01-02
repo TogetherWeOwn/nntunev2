@@ -664,6 +664,7 @@ it('keeps a song removed while a mixed Add is still reading', async () => {
 it('keeps confirmed order in sync on add re-read without letting Enhance overwrite another device’s saved order', async () => {
 	const hash = (order: readonly string[]) => createHash('sha256').update(order.join()).digest('hex');
 	let songs = [MBID(1), MBID(2)], releaseGet = () => {}, delayNextGet = false, releaseRadio = () => {}, radioItems: object[] = [];
+	let batch: { key: string; added: string[] } | undefined;
 	const store = await loaded([row('a', 'Mix', { track_count: 2 })]);
 	fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
 		if (url.includes('/v1/radio')) {
@@ -678,9 +679,19 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
 		}
 		if (init.method === 'POST') {
-			const { track_mbids } = JSON.parse(init.body as string) as { track_mbids: string[] };
-			songs = [...new Set([...songs, ...track_mbids])];
-			return new Response(null, { status: 204 });
+			const { track_mbids, request_key } = JSON.parse(init.body as string) as { track_mbids: string[]; request_key?: string };
+			const added = track_mbids.filter((mbid) => !songs.includes(mbid));
+			songs = [...songs, ...added];
+			if (request_key) {
+				batch = { key: request_key, added };
+				return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs], added_mbids: added });
+			}
+			return Response.json(row('a', 'Mix', { track_count: songs.length }));
+		}
+		if (init.method === 'DELETE' && url.endsWith('/tracks')) {
+			expect(JSON.parse(init.body as string)).toEqual({ request_key: batch?.key });
+			songs = songs.filter((mbid) => !batch?.added.includes(mbid));
+			return Response.json({ ...row('a', 'Mix', { track_count: songs.length }), track_mbids: [...songs] });
 		}
 		if (init.method === 'PUT') {
 			const from = new URL(url).searchParams.get('from');
@@ -735,7 +746,7 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 	expect(calls().filter((call) => call.startsWith('PUT')).at(-1)).toBe(orderFrom(MBID(1), MBID(2), MBID(3), MBID(4)));
 	expect(songs).toEqual([MBID(2), MBID(1), MBID(3), MBID(4)]);
 
-	// 4. Enhance passes its own captured precondition so a remote reorder during readRadio + mixed add is not overwritten.
+	// 4. Enhance preserves the remote reorder and Undo preserves the other device’s song.
 	songs = [MBID(1), MBID(2)];
 	await store.read('a');
 	radioItems = [
@@ -750,6 +761,93 @@ it('keeps confirmed order in sync on add re-read without letting Enhance overwri
 	releaseRadio();
 	await enhancing;
 	expect(songs).toEqual([MBID(3), MBID(2), MBID(1), MBID(4)]);
+	const toast = (await toasts()).find(({ message }) => message === 'Enhanced with 1 song.');
+	expect(toast?.action?.label).toBe('Undo');
+	toast?.action?.run();
+	await vi.waitFor(() => expect(store.tracksOf('a')).toEqual([MBID(3), MBID(2), MBID(1)]));
+	expect(songs).toEqual([MBID(3), MBID(2), MBID(1)]);
+});
+
+it('clears an unanswered Enhance when the sign-in ends', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
+	await store.enhanceTracks('a', async () => [MBID(2)]);
+	expect(scope.get('nntune.playlists.enhance.v1')).toContain(bodyOf(calls().length - 1).request_key);
+	(await import('../auth-fence.js')).endSessions();
+	expect(scope.has('nntune.playlists.enhance.v1')).toBe(false);
+});
+
+it.each(['reload', 'switch', 'full storage'])('scopes unanswered Enhance retries across %s', async (scenario) => {
+	const lists = [row('a', 'Mix')];
+	let store = await loaded(lists);
+	if (scenario === 'full storage') vi.spyOn(window.sessionStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
+	await store.enhanceTracks('a', async () => [MBID(2)]);
+	const original = bodyOf(calls().length - 1);
+	if (scenario === 'switch') {
+		switchAccount(false);
+		prove('other', 'first+');
+	}
+	if (scenario !== 'full storage') {
+		vi.resetModules();
+		store = await loaded(lists);
+	}
+	const suggest = vi.fn(async () => [MBID(3)]);
+	const songs = scenario === 'switch' ? [MBID(3)] : [MBID(2)];
+	fetchMock.mockResolvedValueOnce(Response.json({ ...row('a', 'Mix', { track_count: 1 }), track_mbids: songs, added_mbids: songs }));
+	expect((await store.enhanceTracks('a', suggest))?.added).toEqual(songs);
+	const retry = bodyOf(calls().length - 1);
+	if (scenario === 'switch') {
+		expect(retry.request_key).not.toEqual(original.request_key);
+		expect(retry.track_mbids).toEqual(songs);
+	} else {
+		expect(suggest).not.toHaveBeenCalled();
+		expect(retry).toEqual(original);
+	}
+	expect(scope.has('nntune.playlists.enhance.v1')).toBe(false);
+});
+
+it('retries an unanswered Enhance with the same key and suggestions', async () => {
+	const store = await loaded([row('a', 'Mix')]);
+	const suggest = vi.fn(async () => [MBID(2), MBID(3)]);
+	const first = calls().length;
+	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
+	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
+
+	const original = bodyOf(first);
+	expect(original.track_mbids).toEqual([MBID(2), MBID(3)]);
+	expect(original.request_key).toMatch(/^[a-f0-9-]{36}$/);
+	fetchMock.mockResolvedValueOnce(Response.json({
+		...row('a', 'Mix', { track_count: 3 }), track_mbids: [MBID(1), MBID(2), MBID(3)], added_mbids: [MBID(3)]
+	}));
+	const result = await store.enhanceTracks('a', suggest);
+	expect(suggest).toHaveBeenCalledTimes(1);
+	expect(bodyOf(first + 1)).toEqual(original);
+	expect(result?.added).toEqual([MBID(3)]);
+});
+
+it('reuses an unanswered Enhance key after a full-playlist rejection and a track removal', async () => {
+	const store = await loaded([row('a', 'Mix', { track_count: 5000 })]);
+	const suggest = vi.fn(async () => [MBID(5001)]);
+	const first = calls().length;
+	fetchMock.mockRejectedValueOnce(new DOMException('timed out', 'AbortError'));
+	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
+	const original = bodyOf(first);
+
+	fetchMock.mockResolvedValueOnce(Response.json({ code: 'validation_failed', message: 'playlist is full' }, { status: 422 }));
+	expect(await store.enhanceTracks('a', suggest)).toBeUndefined();
+	expect(bodyOf(first + 1)).toEqual(original);
+
+	fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+	expect(await store.removeTrack('a', MBID(1))).toBe(true);
+	fetchMock.mockResolvedValueOnce(Response.json({
+		...row('a', 'Mix', { track_count: 5000 }),
+		track_mbids: Array.from({ length: 5000 }, (_, index) => MBID(index + 2)),
+		added_mbids: [MBID(5001)]
+	}));
+	expect((await store.enhanceTracks('a', suggest))?.added).toEqual([MBID(5001)]);
+	expect(bodyOf(first + 3)).toEqual(original);
+	expect(suggest).toHaveBeenCalledTimes(1);
 });
 
 it('reconciles tracks and confirmed order after a Rename joins an Add re-read', async () => {
@@ -3545,6 +3643,9 @@ it.each(['starts', 'asks for songs', 'saves the new order', 'is done'])('says no
 	const store = await loaded([row('a', 'Mix')]), song = { mbid: MBID(2), track_id: MBID(2), title: 'Song', artist: 'Artist', available: true };
 	fetchMock.mockImplementation(async (url: string, { method = 'GET' }: RequestInit) => {
 		if (moment === (url.includes('/v1/radio') ? 'asks for songs' : method === 'PUT' && 'saves the new order')) switchAccount();
+		if (method === 'POST' && url.endsWith('/tracks')) {
+			return Response.json({ ...row('a', 'Mix', { track_count: 2 }), track_mbids: [MBID(1), MBID(2)], added_mbids: [MBID(2)] });
+		}
 		if (method !== 'GET') return new Response(null, { status: 204 });
 		return Response.json(url.includes('/v1/radio') ? { items: [song] } : { ...row('a', 'Mix'), track_mbids: [MBID(1)], folders: [], playlists: [row('a', 'Mix')] });
 	});

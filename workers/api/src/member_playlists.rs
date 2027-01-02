@@ -49,6 +49,8 @@ pub enum Command<'a> {
     Delete(&'a str),
     Duplicate(&'a str),
     AddTracks(&'a str, Vec<String>),
+    Enhance(&'a str, String, Vec<String>),
+    UndoEnhance(&'a str, String),
     RemoveTrack(&'a str, String),
     /// The new order, and the hash of the order it changes. If another device has saved a different one since, nothing changes.
     Reorder(&'a str, Vec<String>, Option<String>),
@@ -205,6 +207,22 @@ const APPEND: &str =
       FROM unnest($2::text[]) WITH ORDINALITY AS u(mbid, ord) ORDER BY u.mbid, u.ord) m \
     WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks t \
       WHERE t.playlist_id = $1 AND t.track_mbid = m.mbid)";
+// The account fence serializes all writes before these statements run.
+const CLAIM_BATCH: &str = "INSERT INTO public.member_playlist_batches (playlist_id, request_key) \
+    VALUES ($1, $2) ON CONFLICT DO NOTHING";
+const BATCH_TRACKS: &str = "SELECT jsonb_build_object('added_mbids', ARRAY(SELECT track_mbid \
+    FROM public.member_playlist_tracks WHERE playlist_id = $1 AND enhance_key = $2 ORDER BY position))::text";
+const ENHANCE: &str = "INSERT INTO public.member_playlist_tracks \
+    (playlist_id, track_mbid, position, added_at, enhance_key) \
+    SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
+      WHERE playlist_id = $1) + row_number() OVER (ORDER BY m.ord) - 1, $3, $4 \
+    FROM (SELECT DISTINCT ON (u.mbid) u.mbid, u.ord \
+      FROM unnest($2::text[]) WITH ORDINALITY AS u(mbid, ord) ORDER BY u.mbid, u.ord) m \
+    WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks t \
+      WHERE t.playlist_id = $1 AND t.track_mbid = m.mbid)";
+const UNDO_ENHANCE: &str = "DELETE FROM public.member_playlist_tracks \
+    WHERE playlist_id = $1 AND enhance_key = $2";
+
 const REMOVE: &str =
     "DELETE FROM public.member_playlist_tracks WHERE playlist_id = $1 AND track_mbid = $2";
 const IS_PERMUTATION: &str = "SELECT (SELECT count(*) FROM unnest($2::text[])) \
@@ -533,6 +551,51 @@ async fn write(
                 return Ok(Outcome::Invalid(why));
             }
             return playlist(tx, user, id).await;
+        }
+        Command::Enhance(id, key, tracks) => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            let args = [text(&id), text(&key)];
+            // A consumed key stays consumed even after Undo or individual removals.
+            if changed(tx, CLAIM_BATCH, &args).await? {
+                tx.execute_typed(
+                    ENHANCE,
+                    &[
+                        text(&id),
+                        (&tracks, Type::TEXT_ARRAY),
+                        (&now, Type::INT8),
+                        text(&key),
+                    ],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                if count(tx, COUNT_TRACKS, id).await? > MAX_TRACKS as i64 {
+                    return Ok(Outcome::Invalid("playlist is full"));
+                }
+                if let Some(why) = over_track_limit(tx, user).await? {
+                    return Ok(Outcome::Invalid(why));
+                }
+            }
+            let mut body = document(tx, READ, &[text(&user), text(&id)])
+                .await?
+                .ok_or(StoreError)?;
+            body["added_mbids"] =
+                document(tx, BATCH_TRACKS, &args).await?.ok_or(StoreError)?["added_mbids"].clone();
+            Outcome::Done(body)
+        }
+        Command::UndoEnhance(id, key) => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            tx.execute_typed(UNDO_ENHANCE, &[text(&id), text(&key)])
+                .await
+                .map_err(|_| StoreError)?;
+            Outcome::Done(
+                document(tx, READ, &[text(&user), text(&id)])
+                    .await?
+                    .ok_or(StoreError)?,
+            )
         }
         Command::RemoveTrack(id, mbid) => {
             if !touch(tx, user, id, now).await? {

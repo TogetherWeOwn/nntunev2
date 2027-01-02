@@ -320,6 +320,32 @@ function createMemberPlaylists() {
 	let epoch = 0;
 	let loading: Promise<void> | undefined;
 	let refreshing: Promise<void> | undefined;
+	// Retry an unanswered Enhance with the key and songs that may already have reached the server.
+	const enhancements = new Map<string, { key: string; songs?: readonly string[]; busy: boolean }>();
+	const pendingKey = 'nntune.playlists.enhance.v1';
+	// The auth generation changes on sign-out and on every new sign-in.
+	function restoreEnhancements() {
+		try {
+			const raw = window.sessionStorage.getItem(pendingKey);
+			if (!raw) return;
+			const { owner, batches } = JSON.parse(raw);
+			if (!owner || owner !== generation()) return window.sessionStorage.removeItem(pendingKey);
+			for (const [id, key, songs] of batches) {
+				if (typeof id === 'string' && typeof key === 'string' && isMbid(key) &&
+					Array.isArray(songs) && songs.length && songs.length <= 10 && songs.every((song) => typeof song === 'string' && isMbid(song))) {
+					enhancements.set(id, { key, songs, busy: false });
+				}
+			}
+		} catch {} // Invalid or unavailable storage leaves in-page retries intact.
+	}
+	function saveEnhancements() {
+		try {
+			const owner = heldAccountSession()?.generation;
+			const batches = [...enhancements].flatMap(([id, { key, songs }]) => songs?.length ? [[id, key, songs]] : []);
+			if (owner && batches.length) window.sessionStorage.setItem(pendingKey, JSON.stringify({ owner, batches }));
+			else window.sessionStorage.removeItem(pendingKey);
+		} catch {} // Storage can be full or denied.
+	}
 	const lanes = new Map<string, Promise<void>>();
 	let edits: Promise<void> | undefined;
 	let pendingWrites = 0;
@@ -399,6 +425,8 @@ function createMemberPlaylists() {
 		recheckAfter = RECHECK_MS;
 		tracks = new Map();
 		confirmed.clear();
+		enhancements.clear();
+		saveEnhancements();
 		playlistDialogs.close();
 		clearToasts();
 		if (restart) queueMicrotask(() => void load());
@@ -768,6 +796,7 @@ function createMemberPlaylists() {
 			try {
 				await readLibrary(at);
 				if (at !== epoch) return;
+				restoreEnhancements();
 				phase = { kind: 'loaded' };
 				void registerSignOutWorker();
 				watch();
@@ -834,6 +863,25 @@ function createMemberPlaylists() {
 		const run = queue(send, id, lane);
 		void run.then(answered, answered);
 		return run;
+	}
+
+	/** Batch replies include the playlist state at the time of the mutation. */
+	async function writeBatch<T extends PlaylistDetail>(send: (api: PlaylistClient) => Promise<T>, id: string, at: number) {
+		const run = write(async (api) => {
+			const since = replies;
+			try {
+				return { playlist: await send(api), since };
+			} catch (cause) {
+				if (at === epoch && !refused(cause) && !missing(cause)) confirmed.delete(id);
+				throw cause;
+			}
+		}, id);
+		const mine = lanes.get(id);
+		const { playlist, since } = await run;
+		if (!current(at)) return;
+		const alone = lanes.get(id) === mine && !waiting.some((ask) => ask.id === id);
+		await reconcile(at, playlist, since, alone);
+		return playlist;
 	}
 
 	/** Like `write`, for what the browser keeps until the server has it. Leaving the page does not lose that. */
@@ -1249,6 +1297,53 @@ function createMemberPlaylists() {
 			}
 		},
 
+		async enhanceTracks(id: string, suggest: () => Promise<readonly string[]>) {
+			account.prepare();
+			const at = epoch, message = 'We couldn’t enhance this playlist. Try again.';
+			if (gone(id, message)) return;
+			const pending = enhancements.get(id);
+			const batch = pending ?? { key: crypto.randomUUID(), busy: false };
+			if (batch.busy) return;
+			batch.busy = true;
+			enhancements.set(id, batch);
+			try {
+				batch.songs ??= await suggest();
+				if (!current(at)) return;
+				if (!batch.songs.length) {
+					enhancements.delete(id);
+					pushToast('We have no new songs to suggest for this playlist yet.');
+					return;
+				}
+				const songs = batch.songs;
+				saveEnhancements();
+				const result = await writeBatch((api) => api.enhancePlaylistTracks(id, songs, batch.key), id, at);
+				if (!result || !current(at)) return;
+				enhancements.delete(id);
+				saveEnhancements();
+				return {
+					added: result.added_mbids,
+					undo: async () => {
+						if (!current(at)) return;
+						try {
+							await writeBatch((api) => api.undoPlaylistEnhance(id, batch.key), id, at);
+						} catch (cause) {
+							if (current(at)) fail(cause, 'We couldn’t undo Enhance. Try again.');
+						}
+					}
+				};
+			} catch (cause) {
+				if (!current(at)) return;
+				// A refused retry can still have an earlier attempt in flight.
+				if (!batch.songs || missing(cause) || (!pending && refused(cause))) {
+					enhancements.delete(id);
+					saveEnhancements();
+				}
+				fail(cause, message);
+			} finally {
+				batch.busy = false;
+			}
+		},
+
 		removeTrack(id: string, mbid: RecordingId) {
 			const at = epoch, have = tracks.get(id), without = (order: readonly string[]) => order.filter((entry) => entry !== mbid);
 			let before: readonly string[] | undefined;
@@ -1272,7 +1367,7 @@ function createMemberPlaylists() {
 		},
 
 		reorderTracks(id: string, order: readonly string[], from?: readonly string[]) {
-			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (known) => api.reorderPlaylistTracks(id, order, known && (from ?? known)), () => order), id);
+			return change('We couldn’t save the new order.', () => setTracks(id, order), (api) => sendTracks(id, (known) => api.reorderPlaylistTracks(id, order, from ?? known), () => order), id);
 		},
 
 		/** With a `draft`, a photo that was sent before and has landed is not sent again: it can have been removed on another device since. */
