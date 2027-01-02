@@ -99,7 +99,7 @@ CASTS = {
 SLOW_FILTERS = {
     ("catalogue_search.rs", "mb_search_artist"): {7},
     ("catalogue_search.rs", "mb_search_album"): {5, 6, 7, 9, 11},
-    ("catalogue_search.rs", "mb_search_track"): {5, 7, 8, 10, 12, 13},
+    ("catalogue_search.rs", "mb_search_track"): {7, 8, 10, 12, 13},
 }
 # Statements that name the album's artist next to a song, by file and digest. Editing one ends its exception.
 ALBUM_CREDITS = {
