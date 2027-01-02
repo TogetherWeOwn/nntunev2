@@ -1,10 +1,9 @@
 use std::io::{BufRead, Write};
 
 use nntune_core::digest_geometry::DigestGeometry;
-use nntune_piece::PieceGeometry;
 use nntune_stream::{
     clock::{Admit, Bucket},
-    piece::{plan_piece, sealer, PieceReply},
+    piece::{route_piece, sealer, PieceReply},
     range::plan_encrypted_range,
 };
 
@@ -17,8 +16,7 @@ fn main() {
             Some("piece") => {
                 let [size, duration, n] =
                     [(); 3].map(|()| words.next().expect("word").parse::<u64>().expect("number"));
-                let geometry = PieceGeometry::new(size, duration).expect("geometry");
-                let Ok(plan) = plan_piece(&geometry, n as u32) else {
+                let Ok(plan) = route_piece(size, duration, n as u32) else {
                     writeln!(stdout, "none").expect("stdout");
                     continue;
                 };

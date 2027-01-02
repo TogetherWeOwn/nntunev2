@@ -564,6 +564,17 @@ impl PiecePlan {
     }
 }
 
+/// Only range planning uses the relative index. Keep the route index in the
+/// sealed header so a short piece cannot stand in for a ten-second piece.
+pub fn route_piece(len: u64, duration_ms: u64, index: u32) -> Result<PiecePlan, ApiError> {
+    let (n, geometry) = match index.checked_sub(nntune_piece::SHORT_PIECE_BASE) {
+        Some(n) => (n, PieceGeometry::short(len, duration_ms)),
+        None => (index, PieceGeometry::new(len, duration_ms)),
+    };
+    let geometry = geometry.map_err(|_| ApiError::internal_error())?;
+    plan_piece(&geometry, n)
+}
+
 pub fn plan_piece(geometry: &PieceGeometry, n: u32) -> Result<PiecePlan, ApiError> {
     let range = geometry
         .piece_range(PieceIndex(n))
@@ -1364,6 +1375,20 @@ mod tests {
         assert_eq!((reply.status, reply.retry_after_secs), (429, Some(2)));
         assert_eq!(reply.body, r#"{"error":"piece_budget_exhausted"}"#);
         assert_eq!(ProbeReply::from(PieceOutcome::NoPlay).status, 404);
+    }
+
+    #[test]
+    fn short_ranges_charge_only_the_bytes_served_and_keep_the_final_tail() {
+        let plan = |n| route_piece(48_003, 24_000, n).expect("short piece");
+        assert_eq!(plan(0).range, 0..20_001);
+        assert_eq!(plan(500_000).range, 0..4_000);
+        assert_eq!(plan(500_001).cost_ms, 2_000);
+        assert_eq!(plan(500_011).range, 44_000..48_003);
+        assert_eq!(plan(500_011).cost_ms, 2_002);
+        assert_eq!(
+            route_piece(48_003, 24_000, 500_012),
+            Err(ApiError::not_found())
+        );
     }
 
     #[test]

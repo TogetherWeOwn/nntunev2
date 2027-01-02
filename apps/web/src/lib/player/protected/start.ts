@@ -123,7 +123,7 @@ export function createProtectedStarter(fetchPiece: ApiClient['fetchPlayPiece'], 
 				};
 				let playback;
 				try {
-					playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs, protocol: keys.protocol,
+					playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs, protocol: keys.protocol, shortPieces: true,
 						fetchPiece: (n, signal, read) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal, read, isPlaying) });
 				} catch (error) {
 					if (!cannotRun(error) || renewing) throw error;

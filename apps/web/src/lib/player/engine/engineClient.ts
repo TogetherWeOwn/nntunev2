@@ -203,7 +203,7 @@ export class EngineClient implements PlayerEngine {
 		return { clientPub: hex(pub) };
 	}
 
-	async open(args: { trackId: string; playId: string; serverPub: string; durationMs: number; fetchPiece: PieceFetch; protocol?: number }): Promise<EnginePlayback> {
+	async open(args: { trackId: string; playId: string; serverPub: string; durationMs: number; fetchPiece: PieceFetch; shortPieces?: boolean; protocol?: number }): Promise<EnginePlayback> {
 		if (args.protocol !== undefined && args.protocol !== this.protocol) throw new EngineError('unsupported', `protocol ${args.protocol}`);
 		const serverPub = unhex(args.serverPub);
 		if (!serverPub || serverPub.length !== 65 || !Number.isFinite(args.durationMs) || args.durationMs <= 0) throw new EngineError('auth', 'bad play parameters');
@@ -229,6 +229,7 @@ export class EngineClient implements PlayerEngine {
 				session,
 				durationMs: args.durationMs,
 				fetchPiece: args.fetchPiece,
+				shortPieces: args.shortPieces === true,
 				link: this.link,
 				context: this.context,
 				setVolume: (v) => this.volume.gain.setTargetAtTime(v, this.context.currentTime, 0.01),

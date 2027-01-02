@@ -6,6 +6,10 @@ import { PieceMap } from './pieceMap.js';
 import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch, PieceReader } from './types.js';
 
 export const PIECE_MS = 10_000;
+// Keep the full route number through the worklet. Only the local map is zero-based.
+const SHORT_BASE = 500_000;
+const SHORT_MS = 2_000;
+const SHORT_AHEAD_MS = 900;
 const FETCH_WHEN_AHEAD_MS = 5_000;
 /** Someone who stays this long after a start or jump is listening. Until then the next piece may be paid for and never heard. */
 const STAYED_MS = 2_000;
@@ -47,6 +51,7 @@ export interface PlaybackArgs {
 	session: number;
 	durationMs: number;
 	fetchPiece: PieceFetch;
+	shortPieces?: boolean;
 	link: WorkletLink;
 	context: AudioContext;
 	setVolume: (v: number) => void;
@@ -63,9 +68,12 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private readonly setVolumeNode: (v: number) => void;
 	private readonly idle: (resting: boolean) => void;
 	private readonly cache = new PieceCache();
-	private readonly map: PieceMap;
-	private readonly lastIndex: number;
-	private readonly maxIndex: number;
+	private readonly allowShort: boolean;
+	private canShorten = false;
+	private shortPieces = false;
+	private map: PieceMap;
+	private lastIndex: number;
+	private maxIndex: number;
 
 	private status: WorkletStatus | null = null;
 	private current: EngineState = 'loading';
@@ -101,6 +109,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.fetchPiece = args.fetchPiece;
 		this.setVolumeNode = args.setVolume;
 		this.idle = args.idle;
+		this.allowShort = args.shortPieces === true && args.durationMs < SHORT_BASE * SHORT_MS;
 		this.map = new PieceMap(args.durationMs, PIECE_MS);
 		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
 		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
@@ -334,10 +343,26 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.budgetWait = false;
 	}
 
+	private useShortPieces(job: SeekJob): void {
+		this.dropFlight();
+		this.cache.clear();
+		this.canShorten = false;
+		this.shortPieces = true;
+		const ms = SHORT_MS;
+		this.map = new PieceMap(this.durationMs, ms);
+		this.lastIndex = Math.ceil(this.durationMs / ms) - 1;
+		this.maxIndex = this.lastIndex + (this.durationMs % ms === 0 ? 1 : 0);
+		job.piece = this.map.pieceAt(job.ms);
+	}
+
 	private async restartSeek(job: SeekJob): Promise<void> {
 		await this.until(() => this.status?.hasInfo === true);
 		if (this.seekJob !== job) return;
 		this.leave(job.piece);
+		// Keep the normal request cadence until a jump would buy a new piece.
+		if (this.canShorten && !this.cache.has(job.piece) && this.flight?.n !== job.piece) {
+			this.useShortPieces(job);
+		}
 		job.seq = ++this.seekCalls;
 		const reply = await this.link.call({ type: 'seek', session: this.session, seq: job.seq, ms: job.ms, allowLate: job.piece === 0 });
 		const code = faultCode(reply.code ?? 0);
@@ -376,8 +401,12 @@ export class Playback extends EventTarget implements EnginePlayback {
 		}
 	}
 
+	private routeIndex(n: number): number {
+		return this.shortPieces ? SHORT_BASE + n : n;
+	}
+
 	private sendPiece(n: number, bytes: ArrayBuffer, first: boolean, last: boolean): void {
-		this.send({ type: 'piece', n, bytes, nowS: Math.floor(Date.now() / 1000), first, last }, [bytes]);
+		this.send({ type: 'piece', n: this.routeIndex(n), bytes, nowS: Math.floor(Date.now() / 1000), first, last }, [bytes]);
 	}
 
 	private finishInput(): void {
@@ -430,6 +459,10 @@ export class Playback extends EventTarget implements EnginePlayback {
 			const abort = new AbortController();
 			const parts: Uint8Array<ArrayBuffer>[] = [];
 			const read: PieceReader = async (response) => {
+				// Old workers and access denials send identical 404s. Negotiate before seeking.
+				if (n === 0 && !abort.signal.aborted && !this.shortPieces) {
+					this.canShorten = this.allowShort && response.headers.get('x-nntune-short-pieces') === '1';
+				}
 				if (!this.link.pieceParts) return response.arrayBuffer();
 				const body = response.body!.getReader();
 				for (;;) {
@@ -440,9 +473,9 @@ export class Playback extends EventTarget implements EnginePlayback {
 				}
 			};
 			const sentAt = performance.now();
-			const reply = this.fetchPiece(n, abort.signal, read)
+			const reply = this.fetchPiece(this.routeIndex(n), abort.signal, read)
 				.then((piece) => {
-					if (piece.kind === 'piece') {
+					if (piece.kind === 'piece' && !abort.signal.aborted) {
 						this.cache.put(n, piece.bytes);
 						this.loadMs = performance.now() - sentAt;
 					}
@@ -506,7 +539,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		const ahead = this.bufferedUntilMs() - s.positionMs;
 		// After a short landing piece, a cached successor may already need the full load time.
 		const early = this.pushed > this.landed.piece || s.positionMs - this.landed.ms >= STAYED_MS;
-		const enough = FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
+		const enough = this.shortPieces && !early ? SHORT_AHEAD_MS * this.rate : FETCH_WHEN_AHEAD_MS + (early ? this.loadMs * this.rate : 0);
 		if (ahead <= enough || (s.starved && s.queued === 0)) {
 			await this.feed(next);
 		}

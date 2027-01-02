@@ -2,7 +2,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import type { PlayPiece } from '../../api/client.js';
+import { ApiClient, type PlayPiece } from '../../api/client.js';
 import type { Scoped, WorkletLink, WorkletStatus } from './link.js';
 import { CACHE_PIECES } from './pieceCache.js';
 import { Playback } from './playback.js';
@@ -40,7 +40,8 @@ afterEach(() => void vi.useRealTimers());
 /** A worklet that reports after every message and every 250 ms. `starts` holds where each piece begins. The frame on
  * that border needs both pieces, so decoding that begins at a piece begins one frame later. `answers` holds the pieces
  * a test sends by hand, one entry for each request. The first part of a piece holds its first second. */
-async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true, audioEndMs = starts.at(-1)!) {
+async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arriving[]> = {}, pieceParts = true, audioEndMs = starts.at(-1)!, shortPieces = false, refusal?: number) {
+	const startOf = (n: number) => n >= 500_000 ? (n - 500_000) * 2_000 : starts[n]!;
 	const requests: number[] = [];
 	const sent: string[] = [];
 	const pieces: WeakRef<ArrayBuffer>[] = [];
@@ -58,15 +59,15 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 	};
 	const decode = (n: number) => {
 		if (status.lateMs >= 0) return;
-		const start = n === 0 ? 0 : starts[n]! + FRAME_MS;
-		const end = Math.min(starts[n + 1]!, audioEndMs);
+		const start = n === 0 ? 0 : startOf(n) + FRAME_MS;
+		const end = Math.min(startOf(n + 1), audioEndMs);
 		status.hasInfo = true;
 		if (n === first && start >= end) Object.assign(status, { starved: true, queued: 0 });
 		else if (n === first && start > target && !allowLate) status.lateMs = start;
 		else {
 			if (end > target) status.seekReady = true;
 			status.decodedUntilMs = Math.min(end, status.positionMs + RING_MS);
-			if (end < status.positionMs + RING_MS) Object.assign(status, { starved: true, queued: 0 });
+			if (n < 500_000 && end < status.positionMs + RING_MS) Object.assign(status, { starved: true, queued: 0 });
 		}
 		if (finished && status.starved && status.queued === 0 && !status.seekReady) status.state = 'ended';
 		report();
@@ -109,6 +110,7 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 		playId: 'play',
 		session: 1,
 		durationMs: starts.at(-1)!,
+		shortPieces,
 		link: link as unknown as WorkletLink,
 		context: { state: 'running', currentTime: 0, resume: async () => {} } as unknown as AudioContext,
 		setVolume: () => {},
@@ -122,9 +124,19 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 				signal.addEventListener('abort', cancel);
 				setTimeout(() => {
 					signal.removeEventListener('abort', cancel);
+					if (n === 500_016 && refusal) {
+						const client = new ApiClient({ baseUrl: '', fetchFn: async () => Response.json(
+							{ code: refusal === 404 ? 'not_found' : 'forbidden', message: 'not found', retryable: false },
+							{ status: refusal }
+						) });
+						return resolve(client.fetchPlayPiece('track', 'tab', 'play', n, signal, read));
+					}
 					if (n * 10_000 >= starts.at(-1)!) return resolve({ kind: 'not_found' });
 					const bytes = new ArrayBuffer(8);
 					pieces.push(new WeakRef(bytes));
+					if (refusal && n === 0) return resolve(read(new Response(bytes, {
+						headers: { 'x-nntune-short-pieces': '1' }
+					})).then((bytes) => ({ kind: 'piece' as const, bytes })));
 					resolve({ kind: 'piece', bytes });
 				}, fetchMs);
 			});
@@ -143,8 +155,8 @@ async function open(starts = EVEN, fetchMs = 100, answers: Record<number, Arrivi
 	};
 	const listen = async (ms: number) => {
 		status.positionMs += ms;
-		status.decodedUntilMs = Math.min(starts[last + 1]!, status.positionMs + RING_MS);
-		status.queued = last + 2 - starts.findIndex((start) => start > status.decodedUntilMs);
+		status.decodedUntilMs = Math.min(startOf(last + 1), status.positionMs + RING_MS);
+		status.queued = last >= 500_000 ? 0 : last + 2 - starts.findIndex((start) => start > status.decodedUntilMs);
 		await vi.advanceTimersByTimeAsync(300);
 	};
 	return { playback, requests, sent, pieces, started, jump, listen };
@@ -584,4 +596,28 @@ test('the current Play still pauses the worklet if the context fails to resume',
 	await vi.advanceTimersByTimeAsync(500);
 	await blocked;
 	expect(commands).toEqual([true, false]);
+});
+
+test('an older worker without the capability serves only normal pieces', async () => {
+	const { requests, jump } = await open(EVEN, 100, {}, true, EVEN.at(-1)!, true);
+	await jump(3_000);
+	expect(requests).toEqual([0]);
+	await jump(31_000);
+	expect(requests).toEqual([0, 3]);
+	await jump(51_000);
+	expect(requests).toEqual([0, 3, 5]);
+});
+
+test.each([404, 401, 403])('a refused short successor fails without retrying a normal piece (HTTP %s)', async (status) => {
+	const piece = arriving();
+	const { playback, requests, listen } = await open(EVEN, 100, { 500_015: [piece] }, false, EVEN.at(-1)!, true, status);
+	const landed = playback.seek(31_000);
+	await piece.end();
+	await vi.advanceTimersByTimeAsync(200);
+	await landed;
+	expect(requests).toEqual([0, 500_015]);
+	await listen(500);
+	await vi.advanceTimersByTimeAsync(500);
+	expect(requests).toEqual([0, 500_015, 500_016]);
+	expect(playback.state).toBe('error');
 });
