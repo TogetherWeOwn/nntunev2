@@ -154,15 +154,24 @@ for (const action of ['Play next', 'Add to queue'] as const) {
 			await queueIds(page, ['cur-1', PLAY_ID, 'vis-1']);
 			await openAlbumAndAct(page, action, alreadyQueued(page, action));
 
-			const hiddenReloaded = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/me/hidden');
-			await page.goto('/library/tracks');
-			await hiddenReloaded;
-			await expect(page.getByTestId('library-item')).toHaveCount(3);
-			await openQueue(page);
-			await expect(page.getByTestId('queue-item')).toHaveCount(3);
-			await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'cur-1');
-
-			await nextButton(page).click();
+			const hiddenRequested = Promise.withResolvers<void>();
+			const releaseHidden = Promise.withResolvers<void>();
+			await page.route('**/v1/me/hidden', async (route) => {
+				hiddenRequested.resolve();
+				await releaseHidden.promise;
+				await route.fulfill({ json: fixture() });
+			});
+			try {
+				await page.goto('/library/tracks');
+				await expect(page.getByTestId('library-item')).toHaveCount(3);
+				await openQueue(page);
+				await expect(page.getByTestId('queue-item')).toHaveCount(3);
+				await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'cur-1');
+				await hiddenRequested.promise;
+				await nextButton(page).click();
+			} finally {
+				releaseHidden.resolve();
+			}
 			await expect(currentQueueRow(page)).toHaveAttribute('data-track-id', 'vis-1');
 		});
 	}

@@ -36,10 +36,11 @@ for (const exactJob of [false, true]) {
 		await seedLibrary(page);
 		const recording = 'abcd0000-0000-4000-8000-000000000001';
 		const id = recording.toUpperCase(), target = exactJob ? id : recording;
+		const rows = [{ id, like_target_id: target, title: 'Coral Horizon' },
+			{ id: 'opaque-invalid', like_target_id: null, title: 'Legacy Track' }];
 		await page.route('**/api/library', (route) => route.fulfill({
 			headers: { 'x-nntune-session-binding': BINDING },
-			json: [{ id, like_target_id: target, title: 'Coral Horizon' },
-				{ id: 'opaque-invalid', like_target_id: null, title: 'Legacy Track' }]
+			json: rows
 		}));
 		let saved = false;
 		const reply = Promise.withResolvers<void>();
@@ -67,9 +68,12 @@ for (const exactJob of [false, true]) {
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
 		reply.resolve();
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'true');
-		const reread = page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/me/likes');
+		const added = 'abcd0000-0000-4000-8000-000000000002';
+		rows.push({ id: added, like_target_id: added, title: 'After the Tide' });
 		await pageAction(page, 'Refresh');
-		await reread;
+		// The old heart stays visible while Refresh works. A new row's heart proves
+		// the refreshed preferences have been published before the next press.
+		await expect(page.getByRole('button', { name: 'Like After the Tide', exact: true })).toBeVisible();
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'true');
 		await trackLike.click();
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'false');

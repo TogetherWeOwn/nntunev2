@@ -38,6 +38,7 @@ export type MediaSelection = {
 	prepare?: (trackId: string, isCurrent: () => boolean, publish: (source: BrowserPlaybackSource) => void,
 		options?: { resume?: boolean; retry?: boolean; autoAdvance?: boolean; retireSuperseded?: (retire: () => void) => void; onMissing?: (reason: MissingGrantReason) => void; onOffline?: () => void }) => Promise<boolean>;
 	canResumeOffline?: () => boolean;
+	waitForHidden?: () => Promise<boolean> | undefined;
 	retireSuperseded?: () => boolean;
 	flush: () => Promise<void>;
 	browseCopy: { invalidate: () => void };
@@ -485,15 +486,59 @@ export function createMediaController(
 		};
 	}
 
-	function nextFromQueue(origin: 'button' | 'system' = 'button'): void {
+	function playingFrom(base: QueueState): boolean {
+		const transport = selection?.prepare && transportTarget();
+		return !!transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
+			transport.matches(() => queue.snapshot === base);
+	}
+
+	type NextOrigin = 'button' | 'system';
+	let waitingNext: { base: QueueState; latest: () => boolean; presses: NextOrigin[] } | undefined;
+
+	function nextFromQueue(origin: NextOrigin = 'button'): void {
+		const base = queue.snapshot;
+		if (!selection || base.currentIndex < 0 || base.currentIndex >= base.tracks.length - 1) return;
+		// A step ignored during a grant must not take the turn of a waiting Play.
+		if (grantBusy() && !pendingGrant?.approved && playingFrom(base)) return;
+		// Share the deadline, but keep each step unless another control took over.
+		if (waitingNext?.base === base && waitingNext.latest()) {
+			waitingNext.presses.push(origin);
+			return;
+		}
+		const waiting = selection.waitForHidden?.();
+		if (waiting) {
+			const batch = waitingNext = { base, latest: claimPlay(false), presses: [origin] };
+			void waiting.then((sameListener) => {
+				if (waitingNext === batch) waitingNext = undefined;
+				if (!sameListener || !batch.latest() || queue.snapshot !== base) return;
+				// Active playback needs one grant for the final song. Opening Play follows each selection.
+				if (playingFrom(base)) return advanceFromQueue(origin, batch.presses.length);
+				for (const press of batch.presses) {
+					const before = queue.snapshot;
+					advanceFromQueue(press);
+					if (queue.snapshot === before) break;
+				}
+			});
+			return;
+		}
+		advanceFromQueue(origin);
+	}
+
+	function advanceFromQueue(origin: NextOrigin, count = 1): void {
 		if (!selection) return;
 		transition.settle();
 		const base = queue.snapshot;
-		const next = nextTrack(base, skip);
+		const step = (state: QueueState, hidden?: SkipTrack) => {
+			for (let i = 0; i < count; i++) {
+				const next = nextTrack(state, hidden);
+				if (next === state) break;
+				state = next;
+			}
+			return state;
+		};
+		const next = step(base, skip);
 		if (next === base) return;
-		const transport = selection.prepare && transportTarget();
-		if (transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
-			transport.matches(() => queue.snapshot === base)) {
+		if (playingFrom(base)) {
 			// Keep reporting the start to Connect while native play() settles, but let Next supersede it.
 			if (grantBusy() && !pendingGrant?.approved) return;
 			const target = currentTrack(next);
@@ -501,7 +546,7 @@ export function createMediaController(
 			if (!source?.isCurrent()) return;
 			claimPlay();
 			void graph.wake();
-			return void startPick(next, source, (to, _source, edited) => prepareQueueStep(to, nextTrack, { edited }), stepFrom(base, nextTrack));
+			return void startPick(next, source, (to, _source, edited) => prepareQueueStep(to, step, { edited }), stepFrom(base, step));
 		}
 		if (queue.snapshot !== base) return;
 		selectStep(() => {

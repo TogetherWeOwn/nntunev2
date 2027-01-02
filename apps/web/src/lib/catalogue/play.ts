@@ -6,7 +6,7 @@ import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { claimPlay, type Claim } from '../latest.js';
 import { appendTracks, currentTrack, insertTracks, markTrackIdentity, planTracksNext, type QueueState, type Suggestion, type Track } from '../player/queue.js';
-import { hidden } from '../settings/hidden.svelte.js';
+import { hidden, HIDDEN_WAIT_MS } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { type CatalogueTrack } from './client.js';
 import type { PickedId, PlayId } from './ids.js';
@@ -36,8 +36,6 @@ export const mayQueue = (player: Player, ids: readonly PlayId[], owner: AccountS
 
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
 
-/** A hidden list that is slow or down holds up Play for this long at most. */
-const HIDDEN_WAIT_MS = 2_000;
 /** And so does a newer control, sent to another device, that has no answer yet. */
 const CONTROL_WAIT_MS = 2_000;
 

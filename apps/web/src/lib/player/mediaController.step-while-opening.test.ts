@@ -76,6 +76,39 @@ test.each(steps)('%s carries pending Play between adjacent copies of the same so
 	expect(media.audio?.paused).toBe(false);
 });
 
+test('two Next presses while hidden songs load during playback start the third song', async () => {
+	const hidden = Promise.withResolvers<boolean>();
+	const fixture = setup(60, true, undefined, () => hidden.promise);
+	add(fixture, 'third');
+	await fixture.media.playCurrent();
+	expect(fixture.media.audio?.paused).toBe(false);
+	fixture.media.nextFromQueue('system');
+	fixture.media.nextFromQueue('system');
+	expect(selected(fixture)).toBe('first');
+	hidden.resolve(true);
+	await vi.waitFor(() => expect(selected(fixture)).toBe('third'));
+	expect(opened(fixture)).toEqual(['first', 'third']);
+	expect(fixture.media.audio?.paused).toBe(false);
+});
+
+test('two Next presses while hidden songs load carry the opening Play to the third song', async () => {
+	const hidden = Promise.withResolvers<boolean>();
+	const fixture = setup(60, true, undefined, () => hidden.promise);
+	add(fixture, 'third');
+	const grant = fixture.delayGrant();
+	const pressed = fixture.media.playCurrent();
+	await grant.started;
+	fixture.media.nextFromQueue('system');
+	fixture.media.nextFromQueue('system');
+	expect(selected(fixture)).toBe('first');
+	hidden.resolve(true);
+	await hidden.promise;
+	grant.reply(undefined);
+	await pressed;
+	await vi.waitFor(() => expect(opened(fixture)).toEqual(['first', 'third']));
+	expect(selected(fixture)).toBe('third');
+});
+
 test('Next pressed twice before the answer starts only the last song', async () => {
 	const fixture = await opening();
 	fixture.media.nextFromQueue('system');

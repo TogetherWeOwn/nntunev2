@@ -12,7 +12,7 @@ import { createMediaController, type MediaSelection, type PlaybackStatus } from 
 import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type MovedTo, type QueueCommitKind } from './queueController.js';
 
-type PlayerEffects = Pick<MediaSelection, 'flush'>;
+type PlayerEffects = Pick<MediaSelection, 'flush' | 'waitForHidden'>;
 
 type LibraryCommit = {
 	sources: LibrarySources;

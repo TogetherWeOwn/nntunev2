@@ -16,7 +16,7 @@ export function grantReply(mode: string, tab: string) {
 	return Response.json(mode === 'extra field' ? { ...current, grant: 'synthetic' } : current);
 }
 
-export function setup(privateTtlSeconds = 60, bound = true, skip?: SkipTrack) {
+export function setup(privateTtlSeconds = 60, bound = true, skip?: SkipTrack, waitForHidden?: () => Promise<boolean>) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'first', signal: lifetime.signal,
 		isCurrent: () => !lifetime.signal.aborted, run: async (work) => !lifetime.signal.aborted ? work() : undefined };
@@ -40,7 +40,7 @@ export function setup(privateTtlSeconds = 60, bound = true, skip?: SkipTrack) {
 		return Response.json(receipt(session_id, track_id, `play-${starts.length}`));
 	};
 	const fetchFn = vi.fn(respond);
-	const player = createPlayerController(initial, { flush: async () => { if (src() && !media.audio) attach(); } },
+	const player = createPlayerController(initial, { waitForHidden, flush: async () => { if (src() && !media.audio) attach(); } },
 		(node, source) => node.getAttribute('src') === source, { fetchFn }, skip);
 	onTestFinished(() => player.destroy());
 	const { media, queue } = player;
