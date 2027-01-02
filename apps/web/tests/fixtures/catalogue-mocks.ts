@@ -122,7 +122,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 			});
 		}
 		if (parts[2] === 'release-groups') {
-			const album = albums.find((row) => row.mbid === parts[3]);
+			const album = albums.find((row) => row.mbid === parts[3] || row.release_mbid === parts[3]);
 			if (!album) return json(route, { error: 'not found' }, 404);
 			return json(route, {
 				album: strip(album),

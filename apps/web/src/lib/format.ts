@@ -1,3 +1,7 @@
+export function isPresent<T>(value: T | null | undefined): value is T {
+	return value != null;
+}
+
 export function formatDuration(totalSeconds: number): string {
 	const whole = Math.max(0, Math.floor(totalSeconds));
 	const hours = Math.floor(whole / 3600);

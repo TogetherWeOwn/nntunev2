@@ -6,7 +6,7 @@ use nntune_music_source::record::Line;
 use nntune_music_source::transport::HttpRequest;
 use nntune_music_source::{MatchOutcome, MusicSourceConfig};
 
-use nntune_test_music_source::StubConfig;
+use nntune_test_music_source::{StubConfig, DEFAULT_UPC};
 
 use super::fixtures::{block_on, decoded_flac, recording, REC, REL};
 use super::live_stub_tests::{pulled, Wire, BASE, KEY, T0};
@@ -216,7 +216,8 @@ fn stub_deps_on(wire: Wire) -> StubDeps {
         medium_no: 1,
         track_no: 1,
     };
-    mirror.outcomes.insert("trk-3".into(), outcome);
+    // `trk-3` has no barcode, so its album's name and code confirm the release.
+    mirror.albums.insert("trk-3".into(), outcome);
     let hints = TargetHints {
         isrcs: vec!["ZZNNT2600003".into()],
         barcodes: vec![],
@@ -312,7 +313,7 @@ fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
     hints.isrcs = vec!["ZZNNT2600001".into()];
     d.mirror.hints.insert(REL.into(), hints);
     d.mirror.outcomes.insert(
-        "trk-1".into(),
+        format!("trk-1@{DEFAULT_UPC}/1"),
         MatchOutcome::Match {
             release_mbid: REL.into(),
             recording_mbid: REC.into(),
@@ -426,7 +427,9 @@ fn one_slot_for_two(lose_reply: bool) -> StubDeps {
         medium_no: 1,
         track_no: 1,
     };
-    d.mirror.outcomes.insert("trk-1".into(), outcome);
+    d.mirror
+        .outcomes
+        .insert(format!("trk-1@{DEFAULT_UPC}/1"), outcome);
     block_on(run_tick(&d, T0 as i64)).unwrap();
     let second = Target {
         kind: TargetKind::Recording,
@@ -458,7 +461,7 @@ fn play(d: &mut StubDeps, id: &str, tracks: &[&str]) {
         next_tick(d);
         assert!(block_on(d.store.source_slots_held()).unwrap() <= 1);
     }
-    panic!("{id} never became playable");
+    panic!("{id} never became playable: {:?}", d.store.job(id));
 }
 
 #[test]

@@ -1,6 +1,9 @@
+import { createQueueController } from './queueController.js';
 import { describe, expect, it } from 'vitest';
 import {
 	addTrack,
+	appendTracks,
+	insertTracksNext,
 	clearQueue,
 	createQueue,
 	currentTrack,
@@ -12,7 +15,8 @@ import {
 	removeTrack,
 	restoreQueue,
 	selectTrack,
-	serializeQueue
+	serializeQueue,
+	type Track
 } from './queue.js';
 
 describe('demo fixture', () => {
@@ -24,6 +28,22 @@ describe('demo fixture', () => {
 });
 
 describe('queue navigation', () => {
+	it('keeps the surviving copy through enrichment and insertion without restoring the removed copy', () => {
+		const track = DEMO_TRACKS[0]!;
+		for (const edit of [appendTracks, insertTracksNext]) {
+			const picked = selectTrack(createQueue([track, track]), 1);
+			const queue = createQueueController(picked);
+			const kept = queue.entry(), removed = queue.entry(selectTrack(picked, 0));
+			const one = removeTrack(picked, 0);
+			queue.publish(one, queue.begin(one, 'remove'), undefined, (at) => at === 0 ? undefined : at - 1);
+			const next = edit(one, [{ ...track, artistMbid: 'artist' }, DEMO_TRACKS[1]!]);
+			queue.publish(next, queue.begin(next, 'replace'));
+			expect(next.tracks[0]?.artistMbid).toBe('artist');
+			expect(queue.withEntry(kept)?.currentIndex).toBe(0);
+			expect(queue.withEntry(removed)).toBeUndefined();
+		}
+	});
+
 	it('plays through next/prev and clamps at both ends (no wrap)', () => {
 		let q = createQueue(DEMO_TRACKS);
 		expect(currentTrack(q)?.id).toBe(DEMO_TRACKS[0]?.id);
@@ -136,11 +156,15 @@ describe('in-session persistence', () => {
 		);
 	});
 
-	it('falls back when the stored order repeats a track id', () => {
-		const raw = '{"orderIds":["demo-track","demo-track"],"currentId":"demo-track"}';
-		const restored = restoreQueue(raw, DEMO_TRACKS);
-		expect(restored).toEqual(createQueue(DEMO_TRACKS));
-		expect(new Set(restored.tracks.map((t) => t.id)).size).toBe(restored.tracks.length);
+	it('restores a song queued twice on the copy that was playing', () => {
+		const [a, b] = DEMO_TRACKS as [Track, Track];
+		const q = { tracks: [a, b, b, a], currentIndex: 2 };
+		expect(restoreQueue(serializeQueue(q), DEMO_TRACKS)).toEqual(q);
+	});
+
+	it('restores a queue saved before entries had positions', () => {
+		const raw = '{"orderIds":["third-light","demo-track"],"currentId":"demo-track"}';
+		expect(restoreQueue(raw, DEMO_TRACKS)).toEqual({ tracks: [DEMO_TRACKS[2], DEMO_TRACKS[0]], currentIndex: 1 });
 	});
 
 	it('restores a cleared queue instead of resurrecting the fixture', () => {

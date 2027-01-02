@@ -61,7 +61,7 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
         "premise: the Hyperdrive connect_raw call site must still exist"
     );
 
-    let connect = slice_between(&http, "async fn connect(", "impl MbRepo for PgRepo");
+    let connect = slice_between(&http, "async fn connect(", "async fn track_titles(");
     assert!(
         connect.contains("connect_raw"),
         "the connect slice must still contain the connect_raw call site"
@@ -111,7 +111,11 @@ fn every_connect_and_query_call_site_uses_the_deadline_helper() {
         search_budgeted == 1,
         "search must feed its deadline from Self::db_budget(), found {search_budgeted}"
     );
-    let release = slice_between(&http, "async fn release_recordings(", "fn entity_from_row");
+    let release = slice_between(
+        &http,
+        "async fn release_recordings_mirror(",
+        "impl MbRepo for PgRepo",
+    );
     let release_deadlines = release.matches("with_db_deadline(").count();
     assert!(
         release_deadlines == 2,
@@ -151,9 +155,9 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
     );
     let connect_stages = http.matches("RepoStage::Connect").count();
     assert!(
-        connect_stages == 5,
-        "binding/socket/config/connect_raw/SET failures must be staged Connect: \
-         expected exactly 5, found {connect_stages}"
+        connect_stages == 6,
+        "binding/socket/config/connect_raw/SET/layout failures must be staged Connect: \
+         expected exactly 6, found {connect_stages}"
     );
     let query_stages = http.matches("RepoStage::Query").count();
     assert!(
@@ -173,11 +177,11 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
         "deadline expiry must surface as the Timeout stage"
     );
 
-    let connect = slice_between(&http, "async fn connect(", "impl MbRepo for PgRepo");
+    let connect = slice_between(&http, "async fn connect(", "async fn track_titles(");
     let connect_in_connect = connect.matches("RepoStage::Connect").count();
     assert!(
-        connect_in_connect == 5,
-        "all 5 Connect stages must live in the connect slice, found {connect_in_connect}"
+        connect_in_connect == 6,
+        "all 6 Connect stages must live in the connect slice, found {connect_in_connect}"
     );
     let lookup = slice_between(&http, "async fn lookup(", "async fn search(");
     let lookup_query = lookup.matches("RepoStage::Query").count();
@@ -185,13 +189,17 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
         lookup_query == 1,
         "lookup must stage its driver failure as Query once, found {lookup_query}"
     );
-    let search = slice_between(&http, "async fn search(", "async fn release_recordings(");
+    let search = slice_between(&http, "async fn search_mirror(", "fn hit_from_row(");
     let search_query = search.matches("RepoStage::Query").count();
     assert!(
         search_query == 1,
         "search must stage its driver failure as Query once, found {search_query}"
     );
-    let release = slice_between(&http, "async fn release_recordings(", "fn entity_from_row");
+    let release = slice_between(
+        &http,
+        "async fn release_recordings_mirror(",
+        "impl MbRepo for PgRepo",
+    );
     let release_query = release.matches("RepoStage::Query").count();
     assert!(
         release_query == 2,
@@ -266,7 +274,10 @@ fn readme_documents_the_deadline_and_staged_failure_line() {
 #[test]
 fn search_sets_each_tier_floor_inside_a_bounded_read_only_transaction() {
     let http = http_layer_source();
-    let search = slice_between(&http, "async fn search(", "async fn release_recordings(");
+    let entry = slice_between(&http, "async fn search(", "async fn release_recordings(");
+    assert!(entry.contains("let search = search_mirror("));
+    assert!(entry.contains("with_db_deadline(Self::db_budget(), search)"));
+    let search = slice_between(&http, "async fn search_mirror(", "fn hit_from_row(");
     let mut last = 0;
     for needle in [
         "impl SearchTier for PgSearchTier",
@@ -280,7 +291,7 @@ fn search_sets_each_tier_floor_inside_a_bounded_read_only_transaction() {
     ] {
         assert_eq!(search.matches(needle).count(), 1, "exactly one `{needle}`");
         let at = search.find(needle).unwrap();
-        assert!(at > last, "`{needle}` is out of order in PgRepo::search");
+        assert!(at > last, "`{needle}` is out of order in search_mirror");
         last = at;
     }
 }

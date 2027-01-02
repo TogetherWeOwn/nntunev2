@@ -3,5 +3,5 @@
 	import Library from '../../../src/routes/library/(saved)/+page.svelte';
 </script>
 
-<Library />
+<Library data={{ unresolvedAlbum: false }} />
 <PlaylistDialogs />

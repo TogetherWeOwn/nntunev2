@@ -180,16 +180,29 @@ describe('library refresh body cap', () => {
 
 describe('within-cap and adjacent refresh behavior (controls)', () => {
 	it('parses a valid payload of exactly cap bytes', async () => {
-		const { refresher } = makeRefresher();
-		const body = trackedTextStream(payloadOfBytes(CAP, 'exact'), CHUNK);
+		const { refresher, storage } = makeRefresher();
+		const payload = payloadOfBytes(CAP, 'exact');
+		const expected: unknown = JSON.parse(payload);
+		const body = trackedTextStream(payload, CHUNK);
 
 		await refresher.refresh(fetchReturning(body));
 
-		expect(refresher.state.items.map((i) => i.id)).toEqual(['exact']);
+		expect(refresher.state.items).toEqual(expected);
 		expect(refresher.state.staleAt).toBeNull();
 		expect(refresher.state.loadError).toBeNull();
 		expect(refresher.state.loading).toBe(false);
 		expect(body.deliveredChunks).toBe(body.totalChunks);
+		const snapshot = loadSnapshot(storage);
+		expect(snapshot?.items).toEqual([]);
+
+		const oversized = trackedTextStream(payloadOfBytes(CAP + 1, 'one-over'), CHUNK);
+		await refresher.refresh(fetchReturning(oversized));
+
+		expect(refresher.state.items).toEqual(expected);
+		expect(refresher.state.staleAt).toBe(snapshot?.savedAt);
+		expect(refresher.state.loadError).toBeNull();
+		expect(refresher.state.loading).toBe(false);
+		expect(loadSnapshot(storage)).toEqual(snapshot);
 	});
 
 	it('still treats a small invalid-shape 200 payload as unreachable', async () => {

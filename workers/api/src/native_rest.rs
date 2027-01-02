@@ -346,6 +346,7 @@ pub(crate) fn like_track_target(path: &str) -> Option<&str> {
 pub(crate) enum PlaylistRoute<'a> {
     Playlists,
     Import,
+    ImportKey,
     Playlist(&'a str),
     Duplicate(&'a str),
     Tracks(&'a str),
@@ -375,6 +376,7 @@ pub(crate) fn playlist_route(path: &str) -> Option<PlaylistRoute<'_>> {
     Some(match parts[..] {
         ["me", "playlists"] => Playlists,
         ["me", "playlists", "import"] => Import,
+        ["me", "playlists", "import", "key"] => ImportKey,
         ["me", "playlists", id] if handle(id) => Playlist(id),
         ["me", "playlists", id, "duplicate"] if handle(id) => Duplicate(id),
         ["me", "playlists", id, "tracks"] if handle(id) => Tracks(id),
@@ -412,6 +414,8 @@ pub(crate) enum BrowserSessionRoute<'a> {
     DeviceSync,
     #[cfg(not(feature = "browser-playback-worker"))]
     DeviceCommand(&'a str),
+    #[cfg(not(feature = "browser-playback-worker"))]
+    DeviceHandoff(&'a str),
     #[cfg(not(feature = "browser-playback-worker"))]
     DeviceRemove(&'a str),
     PlayIssue,
@@ -460,6 +464,8 @@ pub(crate) fn browser_route<'a>(
                 .map(PlayEnd);
             #[cfg(not(feature = "browser-playback-worker"))]
             let end = device_target(path, "/commands").map(DeviceCommand).or(end);
+            #[cfg(not(feature = "browser-playback-worker"))]
+            let end = device_target(path, "/handoff").map(DeviceHandoff).or(end);
             end
         }
         ("PUT", path) => like_track_target(path).map(LikeTrack),
