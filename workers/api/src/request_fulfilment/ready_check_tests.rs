@@ -84,6 +84,8 @@ fn releases(mbids: &[&str]) -> Vec<Request> {
         kind: "release".into(),
         mbid: (*mbid).to_owned(),
         title: "Album".into(),
+        release: None,
+        position: None,
     };
     mbids.iter().map(request).collect()
 }
@@ -172,15 +174,15 @@ fn album(songs: Vec<Track>) -> Fake {
         .iter()
         .map(|track| {
             serde_json::json!({
-                "mbid": track.mbid, "title": track.title, "medium_no": 1,
+                "mbid": track.mbid, "title": track.title, "medium_no": track.disc,
                 "track_no": track.number, "release_mbid": REL, "available": false
             })
         })
         .collect();
     let page = serde_json::from_value(serde_json::json!({
         "album": {"mbid": "group", "title": "Album", "art_url": "/art"},
-        "requested": REL, "group": [REL, "sibling"],
-        "editions": [{"releases": [REL], "title": "Album", "countries": [], "tracks": tracks}]
+        "requested": REL,
+        "editions": [{"release": REL, "title": "Album", "countries": [], "tracks": tracks}]
     }))
     .unwrap();
     Fake {
@@ -194,6 +196,7 @@ fn copy_on(release: &str) -> Audio {
     Audio {
         release: Some(release.into()),
         track_id: Some("copy".into()),
+        position: None,
     }
 }
 
@@ -214,12 +217,62 @@ fn a_song_is_missing_even_when_another_with_its_title_plays() {
         ..songs[0].clone()
     });
     let mut fake = album(songs);
-    fake.playable.add(REC.into(), copy_on(REL));
-    fake.playable.add("second".into(), copy_on(REL));
+    for track in album_tracks() {
+        let mut copy = copy_on(REL);
+        copy.position = Some((track.disc, track.number));
+        fake.playable.add(track.mbid, copy);
+    }
     let mut totals = Totals::default();
     block_on(check(&fake, &releases(&[REL]), 0, 5, &mut totals));
     assert_eq!(fake.queued(), ["mono"]);
     assert_eq!((totals.matched, totals.short, totals.queued), (2, 1, 1));
+}
+
+#[test]
+fn exact_position_hourly_check_reports_a_misplaced_single() {
+    let mut fake = album(vec![album_tracks().remove(0)]);
+    let mut copy = copy_on(REL);
+    copy.position = Some((2, 3));
+    fake.playable.add(REC.into(), copy);
+    let mut totals = Totals::default();
+    block_on(check(&fake, &releases(&[REL]), 0, 5, &mut totals));
+    assert_eq!((totals.matched, totals.short), (0, 1));
+    assert_eq!(fake.queued(), [REL]);
+}
+
+#[test]
+fn every_disc_and_track_needs_its_own_copy_there() {
+    const OTHER: &str = "second";
+    let at = |disc, mbid: &str| Track {
+        disc,
+        number: 1,
+        mbid: mbid.into(),
+        title: "Intro".into(),
+    };
+    for (case, second, copies, matched, queued) in [
+        (
+            "both in place",
+            OTHER,
+            vec![(1, REC), (2, OTHER)],
+            2,
+            vec![],
+        ),
+        ("same title", OTHER, vec![(1, REC)], 1, vec![OTHER]),
+        ("repeat in place", REC, vec![(1, REC), (2, REC)], 2, vec![]),
+        ("repeat without disc 2", REC, vec![(1, REC)], 1, vec![REL]),
+        ("nothing plays", OTHER, vec![], 0, vec![REC, OTHER]),
+    ] {
+        let mut fake = album(vec![at(1, REC), at(2, second)]);
+        for (disc, mbid) in copies {
+            let mut copy = copy_on(REL);
+            copy.position = Some((disc, 1));
+            fake.playable.add(mbid.into(), copy);
+        }
+        let mut totals = Totals::default();
+        block_on(check(&fake, &releases(&[REL]), 0, 5, &mut totals));
+        assert_eq!((totals.tracks, totals.matched), (2, matched), "{case}");
+        assert_eq!(fake.queued(), queued, "{case}");
+    }
 }
 
 #[test]
@@ -248,6 +301,7 @@ fn ready_release_with_only_sibling_audio_fetches_the_requested_edition() {
         [(nntune_music_source::FetchKind::Album, "alb-1".into())]
     );
     complete(&worker, &job.request_id, vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&worker, POLL_SECS)).unwrap();
     block_on(run_tick(&worker, POLL_SECS)).unwrap();
     assert_eq!(
         worker.store.job(&job.request_id).unwrap().state,

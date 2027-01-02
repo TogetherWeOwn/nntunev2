@@ -152,6 +152,17 @@ fn swapped_files() -> Vec<JobFile> {
     files
 }
 
+fn samples(recording: u8) -> super::import::Decoded {
+    super::import::Decoded {
+        sha256: [recording; 32],
+        sample_rate: 44_100,
+        bits_per_sample: 16,
+        channels: 2,
+        channel_mask: None,
+        samples: 8_820_000,
+    }
+}
+
 /// Runs one request to its end. The source lists `found` for `query` and delivers `files`.
 async fn request(
     mirror: Mirrored,
@@ -162,6 +173,7 @@ async fn request(
     let mut deps = Deps {
         settings: FulfilmentSettings {
             enabled: true,
+            start_imports: true,
             ..FulfilmentSettings::default()
         },
         source: MemorySource::default(),
@@ -173,10 +185,35 @@ async fn request(
     let queued = enqueue_request(&deps, "r1", target, Requester::SuperAdmin, 0).await;
     assert_eq!(queued, Ok(EnqueueOutcome::Queued));
     run_tick(&deps, 0).await.unwrap();
+    for release_no in [1, 5, 6, 7] {
+        let target = release(release_no);
+        let listed = deps.mirror.tracklist(&target).await.unwrap().unwrap();
+        let approved: Vec<_> = listed
+            .tracks
+            .into_iter()
+            .map(|t| super::placement::Reference {
+                at: (t.medium_no, t.track_no),
+                audio: samples(t.recording_mbid[24..].parse().unwrap()),
+                recording: t.recording_mbid,
+            })
+            .collect();
+        deps.ingest.approved.insert(target.mbid, approved);
+    }
+    for file in &files {
+        let at = file.disc_number.zip(file.track_number).unwrap();
+        let recording = if let Some(isrc) = &file.isrc {
+            isrc.as_str()[5..].parse().unwrap()
+        } else {
+            BARE.iter().find(|(_, slot, ..)| *slot == at).unwrap().0 as u8
+        };
+        deps.ingest
+            .decoded
+            .insert(file.file_id.as_str().into(), samples(recording));
+    }
     if let Some(job) = deps.source.jobs.borrow_mut().get_mut("sj-r1") {
         job.state = JobState::Completed { files };
     }
-    for tick in 1..=4 {
+    for tick in 1..=12 {
         run_tick(&deps, tick * POLL_SECS).await.unwrap();
     }
     let state = deps.store.job("r1").unwrap().state;
@@ -233,10 +270,18 @@ async fn requests_keep_their_edition() {
     let mismatch = State::Failed {
         reason: "album_tracklist_mismatch".into(),
     };
-    for files in [swapped_files(), album_files()[..3].to_vec()] {
+    for (files, expected) in [
+        (swapped_files(), mismatch),
+        (
+            album_files()[..3].to_vec(),
+            State::Failed {
+                reason: super::transitions::NOT_ON_SOURCE.into(),
+            },
+        ),
+    ] {
         let answer = (ean(1), listed());
         let (state, pulled) = request(mirror().await, release(1), answer, files).await;
-        assert_eq!((state, pulled.len()), (mismatch.clone(), 0));
+        assert_eq!((state, pulled.len()), (expected, 0));
     }
 
     let mut contradicted = pulled[0].clone();
@@ -266,21 +311,34 @@ async fn requests_keep_their_edition() {
         (3, (2, 1), 200_500, 1, "Fixture Band", "Night Drive"),
         (7, (1, 2), 140_000, 5, "Various Artists", "City Hits"),
     ] {
-        let answer = (code(n).as_str().to_owned(), vec![song(n, at, ms)]);
-        let files = vec![job_file(Some(n), at)];
+        let answer = (
+            code(n).as_str().to_owned(),
+            vec![on(release, song(n, at, ms))],
+        );
+        let files = match release {
+            1 => album_files(),
+            _ => vec![job_file(Some(2), (1, 1)), job_file(Some(7), (1, 2))],
+        };
+        let count = files.len();
+        let wanted = job_file(Some(n), at).file_id;
         let (state, pulled) = request(mirror().await, recording(n), answer, files).await;
-        assert_eq!((state, pulled.len()), (State::Playable, 1));
-        let tags = tags(&mirror_now, &pulled[0]).await.unwrap();
+        assert_eq!((state, pulled.len()), (State::Playable, count));
+        let selected = pulled
+            .iter()
+            .find(|f| f.file.file_id == wanted.as_str())
+            .unwrap();
+        let tags = tags(&mirror_now, selected).await.unwrap();
         assert_eq!((tags.0, tags.1), (id('e', release), id('c', n)));
         assert_eq!((tags.5.as_str(), tags.6.as_str()), (credit, album));
     }
 
     // No artist and no occurrence: matched, but ingest is refused rather than guessed.
-    for (n, ms) in [(8, 150_000), (6, 130_000)] {
-        let answer = (code(n).as_str().to_owned(), vec![song(n, (1, 1), ms)]);
-        let files = vec![job_file(Some(n), (1, 1))];
-        let (_, pulled) = request(mirror().await, recording(n), answer, files).await;
-        let refused = tags(&mirror_now, &pulled[0]).await.unwrap_err();
+    for n in [8, 6] {
+        let mut file = pulled[0].clone();
+        file.release_mbid = None;
+        file.file.recording_mbid = Some(id('c', n));
+        file.file.isrc = Some(code(n).to_string());
+        let refused = tags(&mirror_now, &file).await.unwrap_err();
         assert!(!refused.retryable);
         assert_eq!(refused.code, "fulfilment_occurrence_unconfirmed");
     }
@@ -425,14 +483,14 @@ async fn editions(mirror: &Mirrored) {
         (1, album_files(), album(1, &whole, true)),
         (3, album_files(), album(3, &whole, true)),
         (1, extra, album(1, &whole, true)),
-        (1, twice, album(1, &whole, true)),
+        (1, twice, Ok(None)),
         (
             1,
             deluxe.to_vec(),
             album(4, &[(1, 1), (1, 2), (1, 3)], false),
         ),
         (4, album_files(), album(1, &whole, false)),
-        (1, swapped_files(), Ok(None)),
+        (1, swapped_files(), album(1, &whole, true)),
         (1, album_files()[..3].to_vec(), Ok(None)),
         (1, vec![], Ok(None)),
     ] {
@@ -482,7 +540,7 @@ async fn editions(mirror: &Mirrored) {
     files[0].isrc = Some(code(2));
     assert_eq!(
         mirror.album_files_match(&bare, &files).await,
-        album(7, &[], false)
+        album(7, &positions, true)
     );
 }
 

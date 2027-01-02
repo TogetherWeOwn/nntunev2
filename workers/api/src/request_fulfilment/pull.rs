@@ -1,4 +1,5 @@
 use futures_util::{Stream, StreamExt};
+use nntune_core::flac_check::FlacCheck;
 use nntune_music_source::transport::{HttpRequest, Method};
 use nntune_music_source::{MusicSourceConfig, SignedLink};
 use sha2::{Digest, Sha256};
@@ -121,6 +122,30 @@ where
     }
     let bytes = declared_bytes;
     Ok(VerifiedFile { bytes, sha256 })
+}
+
+/// [`verify_stream`] that also decodes the whole body as FLAC and checks its
+/// audio checksum, so a release is checked file by file before any of it is
+/// published.
+pub async fn verify_flac_stream<S, E>(
+    body: S,
+    declared_bytes: u64,
+    declared_sha256: Option<&str>,
+) -> Result<VerifiedFile, HandoffError>
+where
+    S: Stream<Item = Result<Vec<u8>, E>>,
+{
+    let (mut flac, mut decoded) = (FlacCheck::default(), true);
+    let body = body.inspect(|chunk| {
+        if let Ok(chunk) = chunk {
+            decoded &= flac.push(chunk);
+        }
+    });
+    let verified = verify_stream(body, declared_bytes, declared_sha256).await?;
+    match decoded && flac.finish() {
+        true => Ok(verified),
+        false => Err(refuse("fulfilment_invalid_flac")),
+    }
 }
 
 pub fn held_to<B>(body: B, verified: &VerifiedFile) -> impl Stream<Item = Result<Vec<u8>, ()>>

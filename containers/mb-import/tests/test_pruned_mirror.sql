@@ -5,6 +5,7 @@
 \ir ../../../migrations/0064_mb_cc0_refresh_state.sql
 \ir ../../../migrations/0065_mb_mirror_slim.sql
 \ir ../../../migrations/0105_mb_track_title.sql
+\ir ../../../migrations/0114_mb_release_disambiguation.sql
 
 CREATE EXTENSION roaringbitmap WITH SCHEMA public;
 
@@ -21,11 +22,11 @@ INSERT INTO public.mb_url (mbid, url) VALUES
     ('40000000-0000-0000-0000-000000000001', 'https://example.test/performer'),
     ('40000000-0000-0000-0000-000000000002', 'https://example.test/video'),
     ('40000000-0000-0000-0000-000000000003', 'https://example.test/audio');
-INSERT INTO public.mb_release (mbid, title) VALUES
-    ('00000000-0000-0000-0000-000000000001', 'Original'),
-    ('00000000-0000-0000-0000-000000000002', 'Reissue'),
-    ('00000000-0000-0000-0000-000000000003', 'No known tracks'),
-    ('80000000-0000-0000-0000-000000000001', 'Different UUID prefix');
+INSERT INTO public.mb_release (mbid, title, disambiguation) VALUES
+    ('00000000-0000-0000-0000-000000000001', 'Original', 'first pressing'),
+    ('00000000-0000-0000-0000-000000000002', 'Reissue', 'second pressing'),
+    ('00000000-0000-0000-0000-000000000003', 'No known tracks', NULL),
+    ('80000000-0000-0000-0000-000000000001', 'Different UUID prefix', NULL);
 UPDATE public.mb_release SET caa_url =
     'https://coverartarchive.org/release/00000000-0000-0000-0000-000000000001/front-250'
 WHERE mbid = '00000000-0000-0000-0000-000000000001';
@@ -286,6 +287,12 @@ REVOKE SELECT ON mb_pruned.mb_track FROM compact_test_reader;
 GRANT SELECT ON mb_pruned.mb_track TO PUBLIC;
 \ir ../compact-delta.sql
 
+INSERT INTO mb_pruned.delta_release (mbid, artist_mbid, title, release_type, year, caa_url,
+                                    release_group_mbid, disambiguation)
+SELECT mbid, artist_mbid, title, release_type, year, caa_url, release_group_mbid, disambiguation || ' (corrected)'
+FROM mb_pruned.mb_release
+WHERE mbid = '00000000-0000-0000-0000-000000000002';
+
 INSERT INTO mb_pruned.delta_track (release_mbid, medium_no, track_no, recording_mbid, title, deleted) VALUES
     ('00000000-0000-0000-0000-000000000002', 1, 1, NULL, NULL, true),
     ('00000000-0000-0000-0000-000000000002', 2, 1, '10000000-0000-0000-0000-000000000002', 'New edit', false),
@@ -306,6 +313,14 @@ VALUES ('10000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-0000000
 
 SET ROLE compact_test_reader;
 DO $$ BEGIN
+    IF (SELECT array_agg(disambiguation ORDER BY mbid)
+        FROM mb_pruned.mb_release_lookup(ARRAY[
+            '00000000-0000-0000-0000-000000000001',
+            '00000000-0000-0000-0000-000000000002',
+            '00000000-0000-0000-0000-000000000003'
+        ]::uuid[])) IS DISTINCT FROM ARRAY['first pressing', 'second pressing (corrected)', NULL] THEN
+        RAISE EXCEPTION 'release lookup lost a packed, replaced or null disambiguation';
+    END IF;
     IF (SELECT count(*) = 1 AND bool_and(is_video AND url_mbid = '40000000-0000-0000-0000-000000000001')
         FROM mb_pruned.mb_recording_urls('10000000-0000-0000-0000-000000000001')) IS NOT TRUE THEN
         RAISE EXCEPTION 'expected only the new video after reclassifying the old link as audio';

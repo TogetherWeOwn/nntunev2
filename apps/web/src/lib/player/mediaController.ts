@@ -30,12 +30,15 @@ type PlayOutcome = 'playing' | 'blocked' | 'error' | undefined;
 type QueueAuthority = Pick<ReturnType<typeof createQueueController>,
 	'snapshot' | 'subscribe' | 'revision' | 'revoke' | 'isCurrent' | 'purging' | 'sourceForQueuedPlay' | 'entry' | 'withEntry' | 'choices'>;
 
+export type MissingGrantReason = 'foreign' | 'superseded';
+
 export type MediaSelection = {
 	commit: (queue: QueueState, grant?: BrowserPlaybackSource) => boolean;
 	streamFor?: (track: Track | null) => string;
 	prepare?: (trackId: string, isCurrent: () => boolean, publish: (source: BrowserPlaybackSource) => void,
-		options?: { retry?: boolean; autoAdvance?: boolean; retireSuperseded?: (retire: () => void) => void; onMissing?: () => void; onOffline?: () => void }) => Promise<boolean>;
+		options?: { retry?: boolean; autoAdvance?: boolean; retireSuperseded?: (retire: () => void) => void; onMissing?: (reason: MissingGrantReason) => void; onOffline?: () => void }) => Promise<boolean>;
 	canResumeOffline?: () => boolean;
+	retireSuperseded?: () => boolean;
 	flush: () => Promise<void>;
 	browseCopy: { invalidate: () => void };
 	announce: (message: string, replay?: boolean) => void;
@@ -271,7 +274,14 @@ export function createMediaController(
 			!matches(() => playIntent === previousIntent && sameTrack())) return;
 		accepted?.();
 		if (trackId && selection?.prepare && !recoverPosition) {
-			return preparePlay(trackId, matches, () => startCurrent(true, true), { retry: true });
+			const { attachment, duration, elapsed, seeking } = get(absoluteSeek);
+			const seconds = attachment === attachmentVersion && duration > 0 && !seeking ? elapsed : audio.currentTime;
+			const reopened = reopenSuperseded(target, seconds);
+			if (reopened) return reopened;
+			return preparePlay(trackId, matches, () => startCurrent(true, true), {
+				retry: true,
+				onSuperseded: () => reopenSuperseded(target, seconds)
+			});
 		}
 		++playIntent;
 		cancelPendingReconnect();
@@ -322,6 +332,21 @@ export function createMediaController(
 		}
 	}
 
+	function reopenSuperseded(
+		target: ReturnType<typeof transportTarget>,
+		position?: number,
+		refused?: () => Promise<void> | undefined
+	): Promise<void> | undefined {
+		if (!selection?.retireSuperseded) return;
+		const track = currentTrack(queue.snapshot);
+		const seconds = position ?? (target && !target.audio.ended ? target.audio.currentTime : 0);
+		if (!selection.retireSuperseded()) return;
+		if (track && Number.isFinite(seconds) && seconds > 0) {
+			captureShareSeek(++positionIntent, { trackId: track.id, seconds }, () => !destroyed && !queue.purging);
+		}
+		return playCurrent(refused);
+	}
+
 	/**
 	 * Resume only while this tab holds playback. Otherwise call the refusal handler to reclaim it.
 	 * Without a grant, wait for the other device to stop before starting afresh. `accepted` runs once this is known to do something.
@@ -357,6 +382,7 @@ export function createMediaController(
 					if (grantBusy()) return Promise.resolve();
 					accepted?.();
 					const done = preparePlay(id, target.matches, () => startCurrent(false), {
+						onSuperseded: () => reopenSuperseded(target, undefined, refused),
 						retry: true,
 						refused: refused ?? (() => selection.reclaim?.('missing')),
 						offline: allowOffline && selection.canResumeOffline?.() ? () => startCurrent(false) : undefined
@@ -600,9 +626,9 @@ export function createMediaController(
 	}
 
 	async function preparePlay(trackId: string, isEligible: () => boolean, publish: (source: BrowserPlaybackSource) => Promise<void>,
-		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory, refused, offline, wanted, edited }:
+		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.', advisory, refused, offline, wanted, edited, onSuperseded }:
 		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string; advisory?: () => void;
-			refused?: () => Promise<void> | undefined; offline?: () => Promise<void> | undefined; wanted?: () => boolean; edited?: Edited } = {}) {
+			refused?: () => Promise<void> | undefined; offline?: () => Promise<void> | undefined; wanted?: () => boolean; edited?: Edited; onSuperseded?: () => Promise<void> | undefined } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
 		const intent = playIntent, revision = queue.revision, position = positionIntent, version = attachmentVersion, { choices } = queue;
 		const sameIntent = () => !destroyed && !queue.purging && pendingGrant === request &&
@@ -611,7 +637,7 @@ export function createMediaController(
 		// An edit makes this grant one for another queue, but the member still expects the music to go on.
 		// Going to another copy of the same song keeps the attachment, but it is a newer choice and not an edit.
 		const followEdit = () => sameIntent() && !queue.isCurrent(revision) && queue.choices === choices ? request.edited?.() : undefined;
-		let playback: Promise<void> | undefined, declined = false, missing = false, unreachable = false, follow: ReturnType<typeof followEdit>;
+		let playback: Promise<void> | undefined, declined = false, missing: MissingGrantReason | undefined, unreachable = false, follow: ReturnType<typeof followEdit>;
 		const request: NonNullable<typeof pendingGrant> = {
 			trackId, retry: retry === true, advisory: advisory !== undefined, autoAdvance: autoAdvance === true, intent, edited,
 			awaited: () => current() || (!playback && !!followEdit())
@@ -624,7 +650,7 @@ export function createMediaController(
 				if (retry && pendingGrant === request) pendingGrant = undefined;
 				playback = publish(grant);
 			}, {
-				retry, autoAdvance, onMissing: () => { missing = true; },
+				retry, autoAdvance, onMissing: (reason) => { missing = reason; },
 				onOffline: offline ? () => { unreachable = true; } : undefined,
 				retireSuperseded: retireSuperseded || advisory ? (retire) => {
 					const own = pendingGrant === request && !request.advisory;
@@ -643,7 +669,7 @@ export function createMediaController(
 			return settleReplaced();
 		}
 		// Only a missing play can require a new grant. A lone device may still resume its loaded song while offline; HTTP refusals leave it paused.
-		if (declined && !advisory) await ((missing && refused?.()) || (unreachable && offline?.()) || selection.announce(failureMessage, true));
+		if (declined && !advisory) await ((missing === 'superseded' && onSuperseded?.()) || (missing === 'foreign' && refused?.()) || (unreachable && offline?.()) || selection.announce(failureMessage, true));
 	}
 
 	async function playSelected(

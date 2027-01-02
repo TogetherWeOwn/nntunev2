@@ -78,15 +78,20 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
         "sha256":"abababababababababababababababababababababababababababababababab"}"#,
     )
     .unwrap();
-    let pulled = PulledFile {
+    let mut pulled = PulledFile {
         request_id: "r1".into(),
         source_job_id: "sj-r1".into(),
         link,
         file,
         release_mbid: None,
     };
-    let ticket = now(ingest.submit(&pulled)).unwrap();
-    assert_eq!(now(ingest.submit(&pulled)), Ok(ticket.clone()));
+    let unproven = now(ingest.submit(&pulled)).unwrap_err().code;
+    assert_eq!(unproven, "fulfilment_proof_missing");
+    let audio = super::fixtures::audio_of("f1");
+    pulled.file.proof = Some(super::fixtures::proof(super::fixtures::REL, (1, 1), audio));
+    let (ticket, staged) = now(ingest.submit(&pulled)).unwrap();
+    assert_eq!(staged, None);
+    assert_eq!(now(ingest.submit(&pulled)), Ok((ticket.clone(), None)));
     assert_eq!(ingest.submitted.borrow().len(), 1);
     assert_eq!(now(ingest.poll(&ticket)), Ok(IngestStatus::Playable));
     assert_eq!(now(ingest.poll("nope")).unwrap_err().code, "unknown_ticket");

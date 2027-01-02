@@ -257,7 +257,7 @@ pub(crate) async fn reserve_verification(
         .execute_typed(
             "UPDATE public.ingest_session_completion_claims SET verification_state = 'reserved'
          WHERE session_id = $1::text::uuid AND request_sha256 = $2 AND map_id = $3::text::uuid
-           AND verification_state = 'available' AND NOT validation_started",
+           AND verification_state = 'available'",
             &[
                 (&intent.session, Type::TEXT),
                 (&request.hash.as_slice(), Type::BYTEA),

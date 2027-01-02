@@ -165,6 +165,11 @@ function openClient(systemActions?: ReturnType<typeof captureSystemActions>) {
 			if (!next) throw new Error('The lock screen has no Next');
 			next();
 		},
+		'system-previous': () => {
+			const previous = systemActions?.get('previoustrack');
+			if (!previous) throw new Error('The lock screen has no Previous');
+			previous();
+		},
 		'previous': () => press('p'),
 		'restart': () => press('0'),
 		'jump-back': () => press('j'),
@@ -267,7 +272,8 @@ afterEach(() => vi.restoreAllMocks());
 test.each(scenarios)('$id: $title', async ({ given, steps }) => {
 	vi.spyOn(hidden, 'known').mockResolvedValue(true);
 	// The others also prove that the player works in a browser without lock screen controls.
-	const client = openClient(steps.some((step) => step.do === 'system-next') ? captureSystemActions() : undefined);
+	const usesSystemActions = steps.some((step) => step.do === 'system-next' || step.do === 'system-previous');
+	const client = openClient(usesSystemActions ? captureSystemActions() : undefined);
 	await client.given(given);
 	check(client.observe(), given, 'given');
 	for (const [index, step] of steps.entries()) {

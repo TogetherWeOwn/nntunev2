@@ -22,7 +22,7 @@ fn recording(n: usize) -> String {
 fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
     let (h, cookie, _) = counts_harness();
     for n in 1..=2 {
-        h.store.browser_playable.borrow_mut().push((recording(n), crate::catalogue::Audio { release: None, track_id: Some(format!("track-{n}")) }));
+        h.store.browser_playable.borrow_mut().push((recording(n), crate::catalogue::Audio { release: None, track_id: Some(format!("track-{n}")), position: None }));
     }
     let hit = |n: usize| crate::catalogue_search::TrackHit {
         mbid: recording(n),
@@ -39,6 +39,7 @@ fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
         available: false,
         track_id: None,
         explicit: None,
+        position: None,
     };
     h.store.detail_page.replace(Some(crate::catalogue_detail::Page::Artist(
         crate::catalogue_detail::ArtistPage {
@@ -78,7 +79,7 @@ fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
 fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() {
     const ARTIST: &str = "bbbbbbbb-0000-4000-8000-000000000001";
     let (h, cookie, _) = counts_harness();
-    h.store.browser_playable.borrow_mut().push((recording(1), crate::catalogue::Audio { release: Some("held".into()), track_id: Some("track-1".into()) }));
+    h.store.browser_playable.borrow_mut().push((recording(1), crate::catalogue::Audio { release: Some("held".into()), track_id: Some("track-1".into()), position: None }));
     h.store.play_counts.replace(Some(crate::play_counts::Plays {
         tracks: [("track-1".to_owned(), 7)].into(),
         monthly_listeners: Some(5),
@@ -124,7 +125,7 @@ fn a_shown_song_keeps_its_play_and_count_whatever_the_artists_song_list_holds() 
     assert_eq!(reads(49_999, "", &["missing", "held"]), 1);
     // More copies than one read returns, so the artist's releases are asked for as well, then
     // the page's own songs.
-    let elsewhere = |n| (recording(1), crate::catalogue::Audio { release: Some(format!("elsewhere {n}")), track_id: Some(format!("copy-{n}")) });
+    let elsewhere = |n| (recording(1), crate::catalogue::Audio { release: Some(format!("elsewhere {n}")), track_id: Some(format!("copy-{n}")), position: None });
     h.store.browser_playable.borrow_mut().extend((0..40_000).map(elsewhere));
     assert_eq!(reads(49_999, "", &["missing", "held"]), 3);
     // If one of those fails, the page shows what the reads before it found. Without the first,
@@ -208,7 +209,7 @@ fn seed_daylist(h: &Harness, listened: std::ops::RangeInclusive<usize>) {
             artist_mbid: Some(artist.clone()),
             artist_name: Some(format!("Artist {}", &artist[artist.len() - 1..])),
         });
-        h.store.browser_playable.borrow_mut().push((recording(n), crate::catalogue::Audio { release: None, track_id: Some(format!("new-{n}")) }));
+        h.store.browser_playable.borrow_mut().push((recording(n), crate::catalogue::Audio { release: None, track_id: Some(format!("new-{n}")), position: None }));
         let play = |days: u64| crate::daylist_plan::Play {
             track_id: format!("old-{n}"),
             mbid: recording(n),

@@ -3,9 +3,11 @@ use std::cell::RefCell;
 use futures_util::stream::{self, LocalBoxStream};
 use futures_util::{Stream, StreamExt};
 use nntune_music_source::transport::HttpRequest;
-use nntune_music_source::{HttpMusicSource, MatchBasis, MatchOutcome, MusicSourceConfig};
+use nntune_music_source::{HttpMusicSource, MatchOutcome, MusicSourceConfig};
 
-use super::fixtures::{block_on, recording, REC};
+use nntune_test_music_source::StubConfig;
+
+use super::fixtures::{block_on, decoded_flac, recording, REC, REL};
 use super::live_stub_tests::{pulled, Wire, BASE, KEY, T0};
 use super::memory::{MemoryMirror, MemoryStore};
 use super::*;
@@ -31,16 +33,55 @@ impl Download for StubDownload {
 struct KeepSink {
     kept: RefCell<Vec<(String, Vec<u8>)>>,
     wait_for_second: std::cell::Cell<bool>,
+    /// The originals of the stub catalogue's tracks, recorded as references.
+    references: RefCell<Vec<placement::Reference>>,
+}
+
+/// Lists these catalogue tracks on `REL` and records their originals as the
+/// references there, decoded from the stub's own catalogue rather than from
+/// anything delivered.
+fn references(mirror: &mut MemoryMirror, sink: &KeepSink, ids: &[&str]) {
+    let catalogue = StubConfig::with_default_catalogue(KEY).catalogue;
+    let listed: Vec<_> = (catalogue.iter())
+        .filter(|t| ids.contains(&t.source_id.as_str()))
+        .collect();
+    *sink.references.borrow_mut() = (listed.iter())
+        .map(|t| placement::Reference {
+            at: (t.disc_number, t.track_number),
+            recording: format!("{REL}/{}", t.source_id),
+            audio: decoded_flac(&t.flac),
+        })
+        .collect();
+    let tracks = (listed.iter())
+        .map(|t| nntune_music_source::MbListedTrack {
+            medium_no: t.disc_number,
+            track_no: t.track_number,
+            recording_mbid: format!("{REL}/{}", t.source_id),
+            title: t.title.clone(),
+            length_ms: Some(t.duration_ms),
+        })
+        .collect();
+    mirror.tracklist = Some(nntune_music_source::MbTracklist {
+        release_mbid: REL.into(),
+        artist: "Stub Artist".into(),
+        tracks,
+        elsewhere: Some(Vec::new()),
+    });
 }
 
 impl IngestSink for KeepSink {
-    async fn ingest<B: Stream<Item = Result<Vec<u8>, ()>>>(
+    async fn ingest<B, O>(
         &self,
         ticket: &str,
         _file: SinkFile<'_>,
-        _verified: &VerifiedFile,
-        body: B,
-    ) -> Result<(), HandoffError> {
+        _: &super::stored_import::Imported,
+        open: O,
+    ) -> Result<Option<super::Staged>, HandoffError>
+    where
+        B: Stream<Item = Result<Vec<u8>, ()>>,
+        O: AsyncFn() -> Result<B, HandoffError>,
+    {
+        let body = open().await?;
         let chunks: Vec<_> = body.collect().await;
         let bytes = chunks.into_iter().collect::<Result<Vec<_>, _>>();
         let bytes = bytes.map_err(|()| HandoffError {
@@ -48,7 +89,7 @@ impl IngestSink for KeepSink {
             code: "sink_aborted",
         })?;
         self.kept.borrow_mut().push((ticket.into(), bytes.concat()));
-        Ok(())
+        Ok(None)
     }
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
         let kept = self.kept.borrow().iter().position(|(t, _)| t == ticket);
@@ -63,13 +104,16 @@ impl IngestSink for KeepSink {
     async fn serving(&self, _: SinkFile<'_>) -> Result<Option<String>, HandoffError> {
         Ok(None)
     }
-    async fn adopt_twin(
-        &self,
-        _: &str,
-        _: SinkFile<'_>,
-        _: &VerifiedFile,
-    ) -> Result<Option<String>, HandoffError> {
-        Ok(None)
+    async fn release(&self, _: &str, _: &[super::Entry]) -> Result<(), HandoffError> {
+        Ok(())
+    }
+    async fn approved(&self, _: &str) -> Result<Vec<placement::Reference>, HandoffError> {
+        Ok(self.references.borrow().clone())
+    }
+    async fn audio(&self, ticket: &str) -> Result<Option<import::Decoded>, HandoffError> {
+        let kept = self.kept.borrow();
+        let stored = kept.iter().find(|(t, _)| t == ticket);
+        Ok(stored.map(|(_, bytes)| decoded_flac(bytes)))
     }
 }
 
@@ -161,9 +205,11 @@ impl FulfilmentDeps for StubDeps {
 fn stub_deps() -> StubDeps {
     let wire = Wire::new(900);
     let mut mirror = MemoryMirror::default();
-    let outcome = MatchOutcome::RecordingMatch {
+    let outcome = MatchOutcome::Match {
+        release_mbid: REL.into(),
         recording_mbid: REC.into(),
-        basis: MatchBasis::Isrc,
+        medium_no: 1,
+        track_no: 1,
     };
     mirror.outcomes.insert("trk-3".into(), outcome);
     let hints = TargetHints {
@@ -184,10 +230,11 @@ fn stub_deps() -> StubDeps {
     };
     let settings = FulfilmentSettings {
         enabled: true,
+        start_imports: true,
         ..FulfilmentSettings::default()
     };
     let (source, store) = (wire.source(KEY), MemoryStore::default());
-    let d = StubDeps {
+    let mut d = StubDeps {
         wire,
         clock_available: true,
         settings,
@@ -196,6 +243,7 @@ fn stub_deps() -> StubDeps {
         mirror,
         ingest,
     };
+    references(&mut d.mirror, &d.ingest.sink, &["trk-3"]);
     let queued = enqueue_request(&d, "r1", recording(), Requester::SuperAdmin, T0 as i64);
     assert_eq!(block_on(queued), Ok(EnqueueOutcome::Queued));
     d.store.calls.borrow_mut().clear();
@@ -229,7 +277,7 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
             "acquire t-2 {}..{} after [due], fetching v{fetched_version}",
             second.0, second.1
         ),
-        format!("release t-2 after [due due due], playable v{playable_version}"),
+        format!("release t-2 after [due due due due], playable v{playable_version}"),
     ];
     assert_eq!(*lease.log.borrow(), want);
     assert!(lease.held.borrow().is_none());
@@ -243,12 +291,12 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
     assert!(seen.iter().all(|s| s.authorized && !s.url.contains(KEY)));
     let listings = seen.iter().filter(|s| s.url.ends_with("/files")).count();
     let pulls = seen.iter().filter(|s| s.url.contains(".flac")).count();
-    assert_eq!((listings, pulls), (1, 2), "{seen:?}");
+    // Heard once, then decoded, digested and uploaded as its stored FLAC.
+    assert_eq!((listings, pulls), (1, 4), "{seen:?}");
 }
 
 #[test]
 fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
-    use super::fixtures::REL;
     let mut d = stub_deps();
     d.store = MemoryStore::default();
     let target = Target {
@@ -267,6 +315,7 @@ fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
             track_no: 1,
         },
     );
+    references(&mut d.mirror, &d.ingest.sink, &["trk-1", "trk-2"]);
     let job = enqueue_request(&d, "r1", target, Requester::SuperAdmin, T0 as i64);
     assert_eq!(block_on(job), Ok(EnqueueOutcome::Queued));
     let lease = Lease::new(&d.store);

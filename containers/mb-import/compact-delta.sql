@@ -129,13 +129,14 @@ $$;
 ALTER FUNCTION mb_pruned.mb_release_lookup(uuid[]) RENAME TO base_release_lookup;
 CREATE FUNCTION mb_pruned.mb_release_lookup(wanted uuid[])
 RETURNS TABLE (mbid uuid, artist_mbid uuid, title text, release_type text, year smallint,
-               caa_url text, release_group_mbid uuid)
+               caa_url text, release_group_mbid uuid, disambiguation text)
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
     SELECT b.* FROM mb_pruned.base_release_lookup(wanted) b
     WHERE NOT EXISTS (SELECT FROM mb_pruned.delta_release d WHERE d.mbid = b.mbid)
     UNION ALL
-    SELECT d.mbid, d.artist_mbid, d.title, d.release_type, d.year, d.caa_url, d.release_group_mbid
+    SELECT d.mbid, d.artist_mbid, d.title, d.release_type, d.year, d.caa_url, d.release_group_mbid,
+           d.disambiguation
     FROM mb_pruned.delta_release d WHERE d.mbid = ANY(wanted) AND NOT d.deleted
 $$;
 

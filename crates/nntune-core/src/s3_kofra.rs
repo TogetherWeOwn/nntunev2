@@ -18,15 +18,8 @@ impl<'a> KofraPin<'a> {
         }
         let (address, rest) = pin.strip_prefix("kofra:")?.split_once(':')?;
         let (etag, version) = rest.split_once(':')?;
-        let tag = etag.strip_prefix('"')?.strip_suffix('"')?;
-        if address.len() != 64
-            || !address
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            || !(1..=128).contains(&tag.len())
-            || !tag
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !b"\",:".contains(&b))
+        if !content_address(address)
+            || !strong_etag(etag)
             || version == "null"
             || !version.bytes().all(|b| b.is_ascii_graphic() && b != b',')
         {
@@ -59,6 +52,26 @@ impl<'a> KofraPin<'a> {
     pub fn matches(self, etag: Option<&str>, version: Option<&str>) -> bool {
         etag == Some(self.etag) && self.version == version.filter(|version| *version != "null")
     }
+}
+
+/// An NNTune media content address: 64 lowercase hex digits, safe as the last key segment.
+pub(crate) fn content_address(address: &str) -> bool {
+    address.len() == 64
+        && address
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A quoted strong entity-tag that cannot break a `:`-separated pin.
+pub(crate) fn strong_etag(etag: &str) -> bool {
+    etag.strip_prefix('"')
+        .and_then(|tag| tag.strip_suffix('"'))
+        .is_some_and(|tag| {
+            (1..=128).contains(&tag.len())
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !b"\",:".contains(&b))
+        })
 }
 
 #[cfg(test)]

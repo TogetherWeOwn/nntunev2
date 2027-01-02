@@ -124,17 +124,20 @@ class JobTest(unittest.TestCase):
             patch.object(job, "publish", side_effect=published) as publish,
             patch.object(job, "stage_packet") as stage,
             patch.object(job, "backfill_links", return_value=3) as backfill,
+            patch.object(job, "backfill_titles", return_value=0) as titles,
             patch.object(job, "refresh_search_views", return_value=True) as views,
         ):
             order.attach_mock(publish, "publish")
             order.attach_mock(stage, "stage")
             order.attach_mock(backfill, "backfill")
+            order.attach_mock(titles, "titles")
             order.attach_mock(feed.download, "download")
             job.cycle(args, report)
         db = connect.return_value
         self.assertEqual(order.mock_calls, [
             call.publish(db, self.work),
             call.backfill(db, self.work),
+            call.titles(db, self.work),
             call.download(190837, "synthetic-only", args.keyring, args.signer, self.work),
             call.stage(db, "first", self.work),
             call.publish(db, self.work),

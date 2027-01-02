@@ -112,6 +112,7 @@ leave the order unchanged by chance.
 | `play`, `pause`, `next`, `previous`, `restart`, `jump-back`, `jump-forward`, `clear`, `sleep-at-end-of-song` | Use that control once |
 | `press-repeat` | Press Repeat once |
 | `system-next` | Press Next on the lock screen or a headset once |
+| `system-previous` | Press Previous on the lock screen or a headset once |
 | `shuffle-upcoming` | Press Shuffle and check all of `expect` after each press. Retry only if the order stayed the same and every other check passed. Fail after 10 unchanged orders. |
 | `seek` | Drag the seek bar to `to` seconds |
 | `set-volume`, `press-mute`, `set-speed` | Set the volume (0 to 1) or speed to `to`, or press Mute once |
