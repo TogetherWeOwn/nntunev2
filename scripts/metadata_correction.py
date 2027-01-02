@@ -327,6 +327,46 @@ class Receipt(TypedDict):
     transaction: NotRequired[str]
 
 
+def validate_saved(entry: object, index: int, legacy: bool) -> None:
+    label = f"receipt saved entry at index {index}"
+    if not isinstance(entry, dict):
+        raise CorrectionError(f"{label} must be an object")
+    row = cast(dict[str, object], entry)
+    table = row.get("table")
+    if table == "library":
+        if set(row) != {"table", "key", "old", "new"} or not isinstance(row["key"], str):
+            raise CorrectionError(f"{label} has an invalid library entry")
+        for field in ("old", "new"):
+            ids = row[field]
+            if not isinstance(ids, list) or not all(
+                item is None or isinstance(item, str) for item in cast(list[object], ids)
+            ):
+                raise CorrectionError(f"{label} has an invalid {field} array")
+        return
+
+    schema = next(((owner, column) for name, owner, column, *_ in SAVED if name == table), None)
+    if schema is None:
+        raise CorrectionError(f"{label} has an unknown table")
+    action, source = ("moved", "old") if "moved" in row else ("removed", "kept")
+    versions = ("version",) if legacy else ("version", "prior_version")
+    for field in versions:
+        value = row.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 1 << 32:
+            raise CorrectionError(f"{label} has an invalid {field}")
+    if set(row) != {"table", action, source, *versions}:
+        raise CorrectionError(f"{label} has unexpected or missing fields")
+    owner, column = schema
+    data = row[action]
+    if not isinstance(data, dict):
+        raise CorrectionError(f"{label} has an invalid {action} row")
+    saved = cast(dict[str, object], data)
+    if not all(isinstance(saved.get(key), str) for key in owner):
+        raise CorrectionError(f"{label} has an invalid owner")
+    for recording in (row[source], saved.get(column)):
+        if not isinstance(recording, str) or not RECEIPT_ID.fullmatch(recording):
+            raise CorrectionError(f"{label} has an invalid recording UUID")
+
+
 def read_receipt(path: str) -> Receipt:
     try:
         receipt = cast(Receipt, json.loads(Path(path).read_text()))
@@ -347,6 +387,8 @@ def read_receipt(path: str) -> Receipt:
             value = cast(dict[str, object], track).get(field)
             if not isinstance(value, str) or not RECEIPT_ID.fullmatch(value):
                 raise CorrectionError(f"receipt track at index {index} has an invalid {field} UUID")
+    for index, entry in enumerate(receipt["saved"]):
+        validate_saved(entry, index, "transaction" not in receipt)
     return receipt
 
 
@@ -414,7 +456,11 @@ FROM public.tracks WHERE id IN (SELECT value::uuid FROM jsonb_array_elements_tex
         # distinguishes that case from a retry after the whole rollback committed.
         if recordings != newest or not any(newest_transaction.get(key) == int(xmin) for key, _, xmin in current):
             return {"rolled_back": rolled_back, "tracks": 0}
-    if recordings != newest:
+    # Reapplying the same plans reproduces the IDs, but writes new track tuples.
+    # Check each track against the last receipt that touched it, before any restore.
+    if recordings != newest or any(
+        key in newest_transaction and newest_transaction[key] != int(xmin) for key, _, xmin in current
+    ):
         raise CorrectionError("some of these tracks have changed since the receipts were written")
 
     # The locked tables keep the restored tuple locations valid until commit. PostgreSQL

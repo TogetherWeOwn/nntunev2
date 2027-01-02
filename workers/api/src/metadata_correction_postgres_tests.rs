@@ -265,6 +265,24 @@ mod metadata_correction {
         .unwrap();
     }
 
+    async fn assert_refused_without_writes(db: &Client, receipts: &[&str], reason: &str) {
+        async fn snapshot(db: &Client) -> Vec<String> {
+            let mut state = Vec::new();
+            for table in STATE.into_iter().chain(["tracks"]) {
+                let sql = format!(
+                    "SELECT COALESCE(jsonb_agg(jsonb_build_array(t.xmin, t) ORDER BY t.ctid), '[]')::text FROM public.{table} t"
+                );
+                state.push(db.query_one(&sql, &[]).await.unwrap().get(0));
+            }
+            state
+        }
+
+        let before = snapshot(db).await;
+        let error = script(receipts).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(snapshot(db).await, before);
+    }
+
     async fn chained_rollback(db: &Client, folder: &std::path::Path) {
         let receipt = |name: &str| folder.join(name).to_str().unwrap().to_owned();
         let original = rows(db, &STATE).await;
@@ -305,6 +323,22 @@ mod metadata_correction {
         assert!(script(&["--rollback", &older]).is_err());
         assert!(script(&["--rollback", &older, &newer]).is_err());
 
+        let incomplete = receipt("chain-incomplete");
+        let mut bad: Value = serde_json::from_slice(&std::fs::read(&newer).unwrap()).unwrap();
+        bad["saved"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["table"] == "account_taste" && row.get("moved").is_some())
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("prior_version")
+            .unwrap();
+        std::fs::write(&incomplete, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert_refused_without_writes(db, &["--rollback", &incomplete, &older], "prior_version")
+            .await;
+
         // Force a failure in the older step after the newer step has run its SQL.
         let interrupted = receipt("chain-interrupted");
         let mut bad: Value = serde_json::from_slice(&std::fs::read(&older).unwrap()).unwrap();
@@ -312,9 +346,9 @@ mod metadata_correction {
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find(|row| row["table"] == "member_playlist_tracks" && row.get("moved").is_some())
+            .find(|row| row["table"] == "member_playlist_tracks" && row.get("removed").is_some())
             .unwrap();
-        changed["version"] = "invalid-xid".into();
+        changed["removed"]["position"] = "invalid-position".into();
         std::fs::write(&interrupted, serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(script(&["--rollback", &newer, &interrupted])
             .unwrap_err()
@@ -333,6 +367,22 @@ mod metadata_correction {
             0
         );
         assert_eq!(rows(db, &STATE).await, saved);
+
+        // The same A -> B -> C plans now have fresh track and save versions.
+        replace_harbour_in_the_mirror(db, 50, 40).await;
+        let (first, second) = (receipt("reapply-older"), receipt("reapply-newer"));
+        apply_current_plan(&first);
+        replace_harbour_in_the_mirror(db, 40, 50).await;
+        apply_current_plan(&second);
+        assert_eq!(rows(db, &STATE).await, corrected);
+        assert_eq!(rows(db, &["tracks"]).await, corrected_tracks);
+        assert_refused_without_writes(db, &["--rollback", &newer, &older], "changed since").await;
+        assert_eq!(
+            script(&["--rollback", &second, &first]).unwrap()["tracks"],
+            3
+        );
+        assert_eq!(rows(db, &STATE).await, saved);
+        assert_eq!(rows(db, &["tracks"]).await, tracks);
 
         db.execute(
             "DELETE FROM member_playlist_tracks WHERE track_mbid = $1",
