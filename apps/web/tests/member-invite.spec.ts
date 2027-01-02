@@ -185,14 +185,17 @@ for (const boundary of ['library signal', 'auth fence']) test(`${boundary} clear
 	await page.goto('/account/invites');
 	const create = page.getByRole('button', { name: 'Create invite' });
 	const field = page.getByRole('textbox', { name: 'Signup link' });
-	let signOuts = 0;
+	const failure = page.getByTestId('toast').filter({ hasText: 'Could not sign out. Please try again.' });
 	async function authTransition() {
 		if (boundary === 'library signal') return page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
 			key: 'nntune.library.auth-transition.v1', newValue: 'synthetic-session-change', storageArea: localStorage
 		})));
 		await page.getByRole('button', { name: 'Account menu' }).click();
 		await page.getByRole('menuitem', { name: 'Sign out' }).click();
-		await expect(page.getByText('Could not sign out. Please try again.')).toHaveCount(++signOuts);
+		// Retiring the playlist session can clear earlier toasts. Require a new one for each attempt.
+		const fresh = failure.and(page.locator(':not([data-seen])'));
+		await expect(fresh).toBeVisible();
+		await fresh.evaluate((toast) => toast.setAttribute('data-seen', ''));
 	}
 	const paid = page.getByText('Paid progress:', { exact: false });
 	await expect(paid).toBeVisible();

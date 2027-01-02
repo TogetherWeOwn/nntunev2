@@ -1,5 +1,8 @@
+import { untrack } from 'svelte';
 import type { ApiClient, MemberLibrary, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
-import { AUTH_GENERATION_KEY, AUTH_LOCK, observeAccountSession } from '../auth-fence.js';
+import {
+	AUTH_GENERATION_KEY, AUTH_LOCK, currentListener, generation, heldAccountSession, isSameListener, observeAccountSession, signInMarks
+} from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
 import {
@@ -26,7 +29,8 @@ export interface SavedItem {
 	pinnedAt?: number;
 }
 
-export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
+/** `alias` is another ID the same entry may have been saved under. Unsaving removes both. */
+export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'> & { alias?: string };
 
 export const MAX_SAVED_ITEMS = 500;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
@@ -111,7 +115,17 @@ function importBatches<T>(rows: readonly T[]): T[][] {
 }
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
-const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? undefined;
+
+/** Who made a change that no sign-in could be named for yet: the generation of that moment, and the marks of sign-ins that storage had refused by then. */
+type Maker = { from: string | null; marks?: string; known: Promise<void> };
+function makerNow(): Maker {
+	const maker: Maker = { from: currentListener().generation, known: signInMarks().then((marks) => void (maker.marks = marks)) };
+	return maker;
+}
+function stillHere({ from, marks }: Maker): boolean {
+	const session = heldAccountSession();
+	return from === generation() || (!!session && marks !== undefined && isSameListener(session, from, marks));
+}
 
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
@@ -120,7 +134,8 @@ function createSavedStore() {
 	/** The sign-in that what is loaded belongs to. */
 	let signIn: string | null = null;
 	let watching = false;
-	let unsavedGeneration: string | undefined;
+	/** Of the first change that waits for a key. */
+	let unsavedBy: Maker | undefined;
 	let hydratedKey: string | null = null;
 	let ready: Promise<unknown> = Promise.resolve();
 	let writes: Promise<unknown> = Promise.resolve();
@@ -129,11 +144,10 @@ function createSavedStore() {
 
 	function reload(adopt = false) {
 		if (!adopt) attempted = false;
-		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
-		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
+		const unsaved = adopt && !loadedKey && (!unsavedBy || stillHere(unsavedBy)) ? items : [];
 		loadedKey = currentKey();
 		signIn = loadedKey && libraryScopeBinding(browserStorage('session'));
-		if (loadedKey || !adopt) unsavedGeneration = undefined;
+		unsavedBy = undefined;
 		try {
 			({ items, legacy } = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] });
 		} catch {
@@ -147,7 +161,10 @@ function createSavedStore() {
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
 		}
 		watch();
+		const imports = !browserStorage('session')?.getItem(`${IMPORTED_KEY}.${loadedKey}`);
 		hydrate();
+		// The first read of a tab sends up all that only this device has. Later ones do not, so what could not be sent without a key goes now.
+		if (loadedKey && !imports) for (const item of unsaved) put(item, undefined);
 	}
 
 	function watch() {
@@ -171,10 +188,9 @@ function createSavedStore() {
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
 		if (!loadedKey) {
-			return void ensureScope().then((generation) => {
-				unsavedGeneration ??= generation;
-				sync();
-			}, () => {});
+			// Someone else can sign in before the server says whose this is, so who made it is kept now.
+			const { known } = (unsavedBy ??= makerNow());
+			return void Promise.all([ensureScope(), known]).then(sync, () => {});
 		}
 		store();
 	}
@@ -235,7 +251,7 @@ function createSavedStore() {
 		account.prepare();
 		const owner = await account.capture();
 		if (!owner) throw new Error('No account session');
-		return (await import('./saved-account.js')).accountApi(owner);
+		return (await import('../api/client.js')).accountApi(owner);
 	}
 
 	function hydrate() {
@@ -244,6 +260,7 @@ function createSavedStore() {
 		hydratedKey = key;
 		touched = false;
 		const queued = writes, mine = signIn;
+		const deviceItems = untrack(() => items);
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
 		/** Only the answer itself can tell whose rows it has: the cookie of someone else can have come before it and be gone again. */
@@ -258,7 +275,7 @@ function createSavedStore() {
 				let { items: rows, signIn: of } = own(await api.getMemberLibrary());
 				if (!session?.getItem(imported)) {
 					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
-					const missing = items.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
+					const missing = deviceItems.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
 					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
 						if (!mine) throw new Error('No proof of whose these are');
 						({ items: rows, signIn: of } = own(await api.importMemberLibrary(batch, mine)));
@@ -314,8 +331,10 @@ function createSavedStore() {
 			savedAt: existing?.savedAt ?? Date.now(), ...(existing?.pinnedAt && { pinnedAt: existing.pinnedAt })
 		};
 		commit(existing ? items.map((entry) => (entry === existing ? item : entry)) : [item, ...items]);
-		push(item.kind, id, existing, (api, signIn) => api.putMemberLibraryItem(item.kind, id, toWire(item), signIn));
+		put(item, existing);
 	}
+	const put = (item: SavedItem, before: SavedItem | undefined) =>
+		push(item.kind, item.id, before, (api, signIn) => api.putMemberLibraryItem(item.kind, item.id, toWire(item), signIn));
 
 	function remove(kind: SavedKind, rawId: string) {
 		sync();
@@ -366,6 +385,7 @@ function createSavedStore() {
 			sync();
 			if (has(item.kind, item.id)) {
 				remove(item.kind, item.id);
+				if (item.alias && has(item.kind, item.alias)) remove(item.kind, item.alias);
 				return false;
 			}
 			upsert(item);

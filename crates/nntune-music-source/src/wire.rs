@@ -66,6 +66,8 @@ pub struct WireJob {
     pub catalog_id: String,
     pub status: String,
     #[serde(default)]
+    pub failure_reason: Option<String>,
+    #[serde(default)]
     pub tracks: Vec<WireJobTrack>,
 }
 
@@ -182,6 +184,8 @@ pub enum JobState {
     Running,
     /// Cancellation ends the attempt even if some tracks finished.
     Cancelled,
+    /// A restore of the source's ledger ended it, whatever it had done. It never runs again.
+    Undone,
     Completed {
         files: Vec<JobFile>,
     },
@@ -198,6 +202,7 @@ impl std::fmt::Debug for JobState {
             Self::Queued => f.write_str("Queued"),
             Self::Running => f.write_str("Running"),
             Self::Cancelled => f.write_str("Cancelled"),
+            Self::Undone => f.write_str("Undone"),
             Self::Completed { files } => f.debug_struct("Completed").field("files", files).finish(),
             Self::Failed { .. } => f.write_str("Failed { reason: <redacted> }"),
         }
@@ -306,6 +311,9 @@ impl TryFrom<WireJob> for FetchJob {
         let state = match w.status.as_str() {
             "queued" => JobState::Queued,
             "running" => JobState::Running,
+            "cancelled" if w.failure_reason.as_deref() == Some("ledger_restored") => {
+                JobState::Undone
+            }
             "cancelled" => JobState::Cancelled,
             "done" | "partial" => {
                 let done = w.tracks.into_iter().filter(|t| t.status == "done");
@@ -405,6 +413,9 @@ mod tests {
         assert_eq!(job("partial", failed), Err(err));
         assert_eq!(job("queued", "").unwrap().state, JobState::Queued);
         assert_eq!(job("cancelled", done).unwrap().state, JobState::Cancelled);
+        let undone = r#"{"id":"j1","type":"album","catalog_id":"a1","status":"cancelled","failure_reason":"ledger_restored"}"#;
+        let undone: WireJob = serde_json::from_str(undone).unwrap();
+        assert_eq!(FetchJob::try_from(undone).unwrap().state, JobState::Undone);
         assert!(job("canceled", "").is_err());
 
         let fail = job("failed", failed).unwrap();

@@ -1,14 +1,10 @@
 <script lang="ts">
 	import '#lib/design/page.css';
 	import { flushSync, onMount, tick } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError, type MemberInviteHistory, type MemberInviteSummary } from '#lib/api/client.js';
-	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
-	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
+	import { ApiError, type MemberInviteHistory, type MemberInviteSummary } from '#lib/api/client.js';
+	import { listener, type ListenerOwner as Fence } from '#lib/listener/index.svelte.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 
-	const account = observeAccountSession(clear);
-	const clientFor = (owner: Fence) => new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 	let copying = $state(false);
 	let invite = $state<{ link: string; expires: Date; isCurrent: () => boolean } | null>(null);
@@ -71,8 +67,8 @@
 		const attempt = new AbortController();
 		historyRead = attempt;
 		try {
-			const sent = await fence.run(() => attempt.signal.aborted ? undefined : {
-				result: clientFor(fence).readMemberInviteHistory(cursor, attempt.signal).then(
+			const sent = await fence.session.run(() => attempt.signal.aborted ? undefined : {
+				result: fence.api.readMemberInviteHistory(cursor, attempt.signal).then(
 					(data) => ({ data }), (cause: unknown) => ({ status: readFailure(cause) })
 				)
 			});
@@ -81,7 +77,7 @@
 				return;
 			}
 			const result = await sent.result;
-			const applied = await fence.run(() => {
+			const applied = await fence.session.run(() => {
 				if (attempt.signal.aborted) return;
 				if ('data' in result) {
 					const { invites, next_cursor } = result.data;
@@ -106,8 +102,9 @@
 		}
 	}
 
-	async function readSummary(issuedFence?: Fence) {
-		account.prepare();
+	async function readSummary(source: Fence | 'load' | 'refresh') {
+		const issuedFence = typeof source === 'string' ? undefined : source;
+		if (!issuedFence && activeOwner && !activeOwner.isCurrent()) clear();
 		clearHistory();
 		reading?.abort();
 		const attempt = new AbortController();
@@ -115,15 +112,17 @@
 		summary = { kind: 'loading', fence: issuedFence };
 		if (issuedFence) void readHistory(issuedFence);
 		try {
-			const fence = issuedFence ?? await account.capture();
-			const sent = fence && await fence.run(() => attempt.signal.aborted ? undefined : {
-				result: clientFor(fence).readMemberInvites(attempt.signal).then(
+			if (!issuedFence) activeOwner = undefined;
+			const fence = issuedFence ?? await (source === 'refresh' ? listener.forPress(attempt.signal) : listener.acquire(attempt.signal));
+			if (fence && !attempt.signal.aborted) activeOwner = fence;
+			const sent = fence && await fence.session.run(() => attempt.signal.aborted ? undefined : {
+				result: fence.api.readMemberInvites(attempt.signal).then(
 					(data) => ({ data }), (cause: unknown) => ({ status: readFailure(cause) })
 				)
 			});
 			if (!fence || !sent) return;
 			const result = await sent.result;
-			await fence.run(() => {
+			await fence.session.run(() => {
 				if (attempt.signal.aborted) return;
 				if ('data' in result) {
 					summary = { kind: 'ready', data: result.data, fence };
@@ -147,10 +146,13 @@
 		}
 	}
 
+	let activeOwner: Fence | undefined;
+
 	function clear() {
 		clearHistory();
 		reading?.abort();
 		reading = undefined;
+		activeOwner = undefined;
 		summary = { kind: 'retry' };
 		request?.abort();
 		request = undefined;
@@ -161,9 +163,11 @@
 	}
 
 	onMount(() => {
-		const unsubscribe = subscribeLocalAuthTransition(clear);
-		void readSummary();
-		return () => { account.dispose(); unsubscribe(); clear(); };
+		const offSwitch = listener.onSwitch((reason, retired) => {
+			if (reason !== 'expired' || (retired && retired === activeOwner)) clear();
+		});
+		void readSummary('load');
+		return () => { offSwitch(); clear(); };
 	});
 
 	async function issue() {
@@ -173,7 +177,7 @@
 		request = attempt;
 		error = notice = '';
 		try {
-			const sent = await fence.run(() => attempt.signal.aborted ? undefined : { result: clientFor(fence).issueMemberInvite(attempt.signal) });
+			const sent = await fence.session.run(() => attempt.signal.aborted ? undefined : { result: fence.api.issueMemberInvite(attempt.signal) });
 			if (!sent) {
 				if (!attempt.signal.aborted) {
 					clearHistory();
@@ -183,7 +187,7 @@
 				return;
 			}
 			const { code, expires_at } = await sent.result;
-			await fence.run(() => {
+			await fence.session.run(() => {
 				if (attempt.signal.aborted) return;
 				const link = new URL('/signup', window.location.origin);
 				link.hash = new URLSearchParams({ invite: code }).toString();
@@ -250,7 +254,7 @@
 
 <svelte:window
 	onpagehide={() => flushSync(clear)}
-	onpageshow={({ persisted }) => { if (persisted) { clear(); void readSummary(); } }}
+	onpageshow={({ persisted }) => { if (persisted) { clear(); void readSummary('load'); } }}
 	onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }}
 />
 
@@ -290,7 +294,7 @@
 		{#if summary.kind === 'signed-out'}
 			<a href="/login">Sign in</a>
 		{:else if summary.kind !== 'loading' && summary.kind !== 'deleting'}
-			<button class="nt-button nt-button--ghost" type="button" onclick={() => readSummary()}>Refresh summary</button>
+			<button class="nt-button nt-button--ghost" type="button" onclick={() => readSummary('refresh')}>Refresh summary</button>
 		{/if}
 	{/if}
 </section>

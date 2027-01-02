@@ -59,7 +59,7 @@ impl<'a> Browser<'a> {
         let sync = r#"{"device_id":"tab-1","label":"Chrome on Mac","kind":"desktop"}"#;
         [
             self.send(named, "POST", "/v1/me/playlists", r#"{"name":"Mix"}"#, &[]),
-            self.send(named, "PUT", &format!("/v1/me/hidden/tracks/{SONG}"), r#"{"title":"One","artist":"Two"}"#, &[]),
+            self.send(named, "PUT", &format!("/v1/me/hidden/tracks/{SONG}"), r#"{"title":"One","artist":"Two"}"#, &[("x-nntune-session-binding", &binding)]),
             self.send(named, "POST", "/v1/me/devices/sync", sync, &[("x-nntune-session-binding", &binding)]),
         ]
         .iter()

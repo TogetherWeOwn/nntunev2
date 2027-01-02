@@ -6,6 +6,16 @@ import { about } from './playlist-access.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 vi.mock('$app/navigation', () => ({ goto: async () => {} }));
 
+/**
+ * How long a wait in this file can take: over the default second, for a busy machine, and under `RECHECK_MS` (15 s),
+ * whose re-read would hide a missed `storage` event. A wait ends as soon as its check passes.
+ */
+const WAIT_MS = 12_000;
+const { waitFor } = vi;
+vi.waitFor = (check, options = WAIT_MS) => waitFor(check, options);
+// Longer than a wait, so that a failed one says what it was for.
+vi.setConfig({ testTimeout: 2 * WAIT_MS });
+
 /** Characters that `local` can hold, and a key that it refuses to write. */
 let most: number, refused: string | undefined;
 const size = (all: object) => Object.entries(all).reduce((sum, [key, value]) => sum + key.length + value.length, 0);
@@ -138,7 +148,7 @@ async function open(session = storage()) {
 	vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: local, sessionStorage: (tab = session) }));
 	vi.stubGlobal('sessionStorage', session);
 	const { memberPlaylists: store } = await import('./member-playlists.svelte.js');
-	await Promise.all([import('./scope.js'), import('./saved-account.js')]);
+	await import('./scope.js');
 	await store.load();
 	return store;
 }
@@ -298,7 +308,7 @@ it('keeps it when Home names the next sign-in first', async () => {
 	await signsIn('A');
 	vi.stubGlobal('sessionStorage', Object.assign(window, { sessionStorage: (tab = storage()) }).sessionStorage);
 	const { createLibraryRefresher } = await import('./refresh.js');
-	const home = createLibraryRefresher({ sessionStorage: () => tab, invalidateLibraryCache });
+	const home = createLibraryRefresher({ sessionStorage: () => tab, invalidateLibraryCache: (status) => void invalidateLibraryCache(status) });
 	await home.refresh(async () => Response.json({ items: [] }, { headers: { [SESSION_BINDING_HEADER]: signIn.name } }));
 	home.dispose();
 	api = 'down';

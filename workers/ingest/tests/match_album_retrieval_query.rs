@@ -124,6 +124,28 @@ fn artist_heavy_identity_retrieves_by_short_album_title_alone() {
         "retrieval q={sent:?}: a title-only search must be sent the album \
          title, not the whole Artist - Album identity"
     );
+
+    let catalogue = vec![
+        hit(WRONG_ARTIST, "Go", Some("Someone Else Entirely"), 0.0),
+        hit(CORRECT, "Go", Some(LONG_ARTIST), 0.0),
+    ];
+    for (query, expected_q, expected_mbid) in [
+        (
+            "The International Noise Conspiracy Orchestra Collective \u{2013} Go",
+            "Go",
+            Some(CORRECT),
+        ),
+        (
+            "The International Noise Conspiracy Orchestra Collective\u{2013}Go",
+            "The International Noise Conspiracy Orchestra Collective\u{2013}Go",
+            None,
+        ),
+    ] {
+        assert!(validate_match_query(query).is_some());
+        let (_, picked) = retrieve_then_pick(query, &catalogue);
+        assert_eq!(picked.as_deref(), expected_mbid, "query {query:?}");
+        assert_eq!(retrieval_q(query), expected_q, "query {query:?}");
+    }
 }
 
 #[test]

@@ -1,11 +1,7 @@
-//! Workers KV allows 1 write per second to the same key and returns 429
-//! otherwise, so every state transition of a delivery is applied to the
-//! in-memory checkpoint and persisted exactly once (see [`plan_settlement`])
-//! just before the message is settled.
-
 use futures_util::{Stream, StreamExt};
 use worker::{Date, Env, MessageBuilder, MessageExt, QueueRetryOptionsBuilder};
 
+use crate::checkpoint::{Commit, Revision};
 use crate::dispatch::{
     content_sha256_hex, make_job_id, validate_user_id, INGEST_QUEUE_BINDING, PAYLOAD_KEY_PREFIX,
     PAYLOAD_KV_BINDING,
@@ -56,7 +52,7 @@ fn verify_budget_elapsed(started_ms: u64, now_ms: u64) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Settlement {
+pub(crate) enum Settlement {
     Ack,
     Continue,
     RetryAfter(u32),
@@ -373,7 +369,12 @@ async fn load_upload_parse(
     Ok((parsed, files))
 }
 
-async fn run_step(env: &Env, msg: &QueueMsg, cp: &mut JobCheckpoint) -> Result<(), JobError> {
+async fn run_step(
+    env: &Env,
+    msg: &QueueMsg,
+    cp: &mut JobCheckpoint,
+    revision: &Revision,
+) -> Result<(), JobError> {
     if cp.state == JobState::Queued {
         advance_checkpoint(cp, false);
     }
@@ -384,7 +385,7 @@ async fn run_step(env: &Env, msg: &QueueMsg, cp: &mut JobCheckpoint) -> Result<(
         return run_transcode_step(env, msg, cp).await;
     }
     if matches!(cp.state, JobState::Matching | JobState::Writing) {
-        return run_match_write(env, msg, cp).await;
+        return run_match_write(env, msg, cp, revision).await;
     }
     if !(cp.source == JobSource::NzbUpload
         && matches!(
@@ -1018,8 +1019,10 @@ async fn resolve_library_write(
 
 trait MatchWriteRuntime {
     async fn resolve(&self, msg: &QueueMsg) -> Result<crate::queue::LibraryWrite, JobError>;
-    async fn meter(&self, msg: &QueueMsg, stage: &'static str) -> Result<(), ()>;
-    async fn upsert(&self, write: &crate::queue::LibraryWrite) -> Result<(), JobError>;
+    async fn meter_match(&self, msg: &QueueMsg) -> Result<(), ()>;
+    type Receipt;
+    async fn upsert(&self, write: &crate::queue::LibraryWrite) -> Result<Self::Receipt, JobError>;
+    async fn meter_write(&self, msg: &QueueMsg, receipt: Self::Receipt) -> Result<(), ()>;
     fn artwork_enabled(&self) -> bool {
         false
     }
@@ -1027,6 +1030,7 @@ trait MatchWriteRuntime {
 }
 
 struct EdgeMatchWrite<'a> {
+    revision: &'a Revision,
     env: &'a Env,
     trace_id: &'a str,
 }
@@ -1036,8 +1040,14 @@ impl MatchWriteRuntime for EdgeMatchWrite<'_> {
         resolve_library_write(self.env, msg, self.trace_id).await
     }
 
-    async fn meter(&self, msg: &QueueMsg, stage: &'static str) -> Result<(), ()> {
-        crate::try_meter(self.env, msg, stage, crate::metering::MeterOutcome::Ok).map_err(|_| ())
+    async fn meter_match(&self, msg: &QueueMsg) -> Result<(), ()> {
+        crate::try_meter(
+            self.env,
+            msg,
+            crate::MeterStage::Match,
+            crate::metering::MeterOutcome::Ok,
+        )
+        .map_err(|_| ())
     }
 
     fn artwork_enabled(&self) -> bool {
@@ -1057,16 +1067,19 @@ impl MatchWriteRuntime for EdgeMatchWrite<'_> {
         }
     }
 
-    async fn upsert(&self, write: &crate::queue::LibraryWrite) -> Result<(), JobError> {
+    type Receipt = (tokio_postgres::Client, crate::checkpoint::WriteReceipt);
+
+    async fn upsert(&self, write: &crate::queue::LibraryWrite) -> Result<Self::Receipt, JobError> {
         crate::library::with_db_deadline(
             async {
-                let client = crate::library_db_client(self.env, self.trace_id)
+                let unavailable =
+                    || JobError::transient(ERR_WRITE_FAILED, "library database unavailable");
+                let mut client = crate::library_db_client(self.env, self.trace_id)
                     .await
-                    .map_err(|()| {
-                        JobError::transient(ERR_WRITE_FAILED, "library database unavailable")
-                    })?;
+                    .map_err(|()| unavailable())?;
+                let tx = client.transaction().await.map_err(|_| unavailable())?;
                 let params = crate::library::upsert_params(write);
-                let affected = client
+                let affected = tx
                     .execute(
                         crate::library::upsert_library_sql(),
                         &[
@@ -1098,7 +1111,14 @@ impl MatchWriteRuntime for EdgeMatchWrite<'_> {
                             JobError::transient(ERR_WRITE_FAILED, "library database unavailable")
                         }
                     })?;
-                crate::library::upsert_job_result(affected)
+                crate::library::upsert_job_result(affected)?;
+                let receipt = self
+                    .revision
+                    .commit_write(tx, params.job_id)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(unavailable)?;
+                Ok((client, receipt))
             },
             worker::Delay::from(std::time::Duration::from_millis(
                 crate::library::LIBRARY_DB_DEADLINE_MS,
@@ -1106,6 +1126,18 @@ impl MatchWriteRuntime for EdgeMatchWrite<'_> {
             || JobError::transient(ERR_WRITE_FAILED, "library database unavailable"),
         )
         .await
+    }
+
+    async fn meter_write(
+        &self,
+        msg: &QueueMsg,
+        (client, receipt): Self::Receipt,
+    ) -> Result<(), ()> {
+        receipt
+            .deliver(&client, |stage| {
+                crate::try_meter(self.env, msg, stage, crate::metering::MeterOutcome::Ok)
+            })
+            .await
     }
 }
 
@@ -1117,9 +1149,9 @@ async fn execute_write_with<R: MatchWriteRuntime>(
 ) -> Result<(), JobError> {
     crate::library::validate_library_write(write)
         .map_err(|_| JobError::permanent(ERR_WRITE_FAILED, "library write failed validation"))?;
-    runtime.upsert(write).await?;
+    let receipt = runtime.upsert(write).await?;
     runtime
-        .meter(msg, "write")
+        .meter_write(msg, receipt)
         .await
         .map_err(|()| JobError::transient(ERR_WRITE_FAILED, "meter write unavailable"))?;
     advance_checkpoint(cp, false);
@@ -1134,7 +1166,7 @@ async fn run_match_write_with<R: MatchWriteRuntime>(
     let write = runtime.resolve(msg).await?;
     if cp.state == JobState::Matching {
         runtime
-            .meter(msg, "match")
+            .meter_match(msg)
             .await
             .map_err(|()| JobError::transient(ERR_MATCH_FAILED, "meter write unavailable"))?;
         advance_checkpoint(cp, false);
@@ -1159,10 +1191,12 @@ async fn run_match_write(
     env: &Env,
     msg: &QueueMsg,
     cp: &mut JobCheckpoint,
+    revision: &Revision,
 ) -> Result<(), JobError> {
     let trace_id = nntune_logging::resolve_trace_id(msg.trace_id.as_deref());
     run_match_write_with(
         &EdgeMatchWrite {
+            revision,
             env,
             trace_id: &trace_id,
         },
@@ -1301,7 +1335,7 @@ impl TranscodeRuntime for EdgeTranscode<'_> {
         crate::try_meter(
             self.env,
             msg,
-            "transcode",
+            crate::MeterStage::Transcode,
             crate::metering::MeterOutcome::Ok,
         )
         .map_err(|_| ())
@@ -1478,13 +1512,13 @@ async fn run_transcode_step(
     .await
 }
 
-fn plan_settlement(
+pub(crate) fn plan_settlement(
     msg: &QueueMsg,
     cp: &mut JobCheckpoint,
     step: Result<(), JobError>,
-    step_ran: bool,
+    needs_save: bool,
 ) -> (bool, Settlement) {
-    let persist = step_ran || !matches!(cp.state, JobState::Done | JobState::Failed);
+    let persist = needs_save || !crate::jobs::is_terminal(cp.state);
     match decide_checkpoint(msg, cp, step) {
         Ok(Disposition::Ack) => (persist, Settlement::Ack),
         Ok(Disposition::Continue) => (true, Settlement::Continue),
@@ -1501,11 +1535,16 @@ fn persist_retry_delay_ms(failed_attempts: u32) -> Option<u64> {
     }
 }
 
-async fn persist(env: &Env, cp: &JobCheckpoint, trace_id: &str) -> bool {
+async fn persist(
+    env: &Env,
+    revision: &Revision,
+    cp: &JobCheckpoint,
+    trace_id: &str,
+) -> Option<Commit> {
     let mut failed_attempts = 0;
     loop {
-        match crate::checkpoint::put(env, cp).await {
-            Ok(()) => return true,
+        match crate::checkpoint::put(env, revision, cp).await {
+            Ok(commit) => return Some(commit),
             Err(_) => {
                 failed_attempts += 1;
                 crate::emit(
@@ -1518,22 +1557,30 @@ async fn persist(env: &Env, cp: &JobCheckpoint, trace_id: &str) -> bool {
                     Some(delay_ms) => {
                         worker::Delay::from(std::time::Duration::from_millis(delay_ms)).await;
                     }
-                    None => return false,
+                    None => return None,
                 }
             }
         }
     }
 }
 
+pub(crate) fn after_commit(settlement: Settlement, commit: Commit) -> Settlement {
+    match commit {
+        Commit::Saved => settlement,
+        // The winner may only have published Queued. Re-read before settling.
+        Commit::Superseded => Settlement::RetryAfter(UNPERSISTED_RETRY_SECS),
+    }
+}
+
 async fn process_message(env: &Env, msg: &QueueMsg) -> Settlement {
-    let mut cp = match crate::checkpoint::get(env, &msg.job_id).await {
-        Ok(Some(cp)) => {
+    let (revision, mut cp) = match crate::checkpoint::read(env, &msg.job_id).await {
+        Ok((revision, Some(cp))) => {
             if !checkpoint_matches(msg, &cp) {
                 return Settlement::RetryAfter(UNPERSISTED_RETRY_SECS);
             }
-            cp
+            (revision, cp)
         }
-        Ok(None) => crate::checkpoint::initial(msg),
+        Ok((revision, None)) => (revision, crate::checkpoint::initial(msg)),
         Err(_) => {
             crate::emit(
                 nntune_logging::Level::Error,
@@ -1545,22 +1592,24 @@ async fn process_message(env: &Env, msg: &QueueMsg) -> Settlement {
         }
     };
 
-    let step_ran = !matches!(cp.state, JobState::Done | JobState::Failed);
-    let step = if step_ran {
-        run_step(env, msg, &mut cp).await
-    } else {
+    let step = if crate::jobs::is_terminal(cp.state) {
         Ok(())
+    } else {
+        run_step(env, msg, &mut cp, &revision).await
     };
-    let (must_persist, settlement) = plan_settlement(msg, &mut cp, step, step_ran);
-    if must_persist
-        && !persist(
+    let (must_persist, mut settlement) = plan_settlement(msg, &mut cp, step, revision.needs_save());
+    if must_persist {
+        settlement = match persist(
             env,
+            &revision,
             &cp,
             &nntune_logging::resolve_trace_id(msg.trace_id.as_deref()),
         )
         .await
-    {
-        return Settlement::RetryAfter(UNPERSISTED_RETRY_SECS);
+        {
+            Some(commit) => after_commit(settlement, commit),
+            None => return Settlement::RetryAfter(UNPERSISTED_RETRY_SECS),
+        };
     }
     match settlement {
         Settlement::Continue => {
@@ -1940,19 +1989,26 @@ mod tests {
             Ok(crate::matching::library_write_for(msg, None, Vec::new()))
         }
 
-        async fn meter(&self, _msg: &QueueMsg, stage: &'static str) -> Result<(), ()> {
-            self.calls.borrow_mut().push(match stage {
-                "match" => "meter:match",
-                _ => "meter:write",
-            });
-            if self.fail_meter_stage == Some(stage) {
+        async fn meter_match(&self, _msg: &QueueMsg) -> Result<(), ()> {
+            self.calls.borrow_mut().push("meter:match");
+            if self.fail_meter_stage == Some("match") {
                 return Err(());
             }
             Ok(())
         }
 
+        type Receipt = ();
+
         async fn upsert(&self, _write: &crate::queue::LibraryWrite) -> Result<(), JobError> {
             self.calls.borrow_mut().push("upsert");
+            Ok(())
+        }
+
+        async fn meter_write(&self, _msg: &QueueMsg, (): ()) -> Result<(), ()> {
+            self.calls.borrow_mut().push("meter:write");
+            if self.fail_meter_stage == Some("write") {
+                return Err(());
+            }
             Ok(())
         }
     }

@@ -5,11 +5,12 @@ import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js'
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { PlayId } from '../catalogue/ids.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import type { UnsyncedDevice } from './devicesApi.js';
 import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
-import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
-import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
+import { clearQueue, currentTrack, isIdentityEnrichment, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
+import { createQueueController, type LibrarySources, type MovedTo, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
 
@@ -25,6 +26,11 @@ type PlaybackBinding = {
 	active?: PlaybackSession;
 	loading?: Promise<PlaybackSession | undefined>;
 };
+type GrantLease =
+	| { readonly kind: 'none' }
+	| { readonly kind: 'current'; readonly source: BrowserPlaybackSource }
+	| { readonly kind: 'contested'; readonly source: BrowserPlaybackSource }
+	| { readonly kind: 'superseded'; readonly source: BrowserPlaybackSource };
 
 export function createPlayerController(
 	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: PlaybackElement, source: string) => boolean,
@@ -36,10 +42,12 @@ export function createPlayerController(
 	let privateListening = $state.raw<PrivateListeningState>();
 	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
-	let grantExpiry: BrowserPlaybackSource['expired'];
+	let lease: GrantLease = { kind: 'none' };
+	let reclaim: MediaSelection['reclaim'];
+	let offlineResume: (() => boolean) | undefined;
 	function setActiveGrant(grant?: BrowserPlaybackSource) {
-		grantExpiry = grant?.expired;
 		activeGrant = grant;
+		lease = grant ? { kind: 'current', source: grant } : { kind: 'none' };
 	}
 	function streamFor(track: Track | null): string {
 		if (!browserPlayback) return resolveStreamUrl(track);
@@ -75,9 +83,9 @@ export function createPlayerController(
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
 	/** After a purge, only songs that the verified session brings may enter the queue. False if `owner` is not that session. */
-	function admitSongs(owner: AccountSession | undefined, ids: readonly PlayId[]): boolean {
+	function admitSongs(owner: AccountSession, ids: readonly PlayId[]): boolean {
 		if (!awaitingLibrary) return true;
-		if (!owner?.isCurrent() || browserSession?.owner !== owner) return false;
+		if (!owner.isCurrent() || browserSession?.owner !== owner) return false;
 		for (const id of ids) admitted.add(id);
 		return true;
 	}
@@ -119,35 +127,99 @@ export function createPlayerController(
 			if (!destroyed && !queue.purging && generation === browseCopyGeneration) browseCopyFeedback = { status, fallbackUrl };
 		}
 	};
+	let besides = false;
 	const media = createMediaController(queue, {
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
-		grantExpired: (id) => activeGrant?.trackId === id && grantExpiry?.() === true,
-		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded } = {}) => {
+		reclaim: (reason, play, next) => reclaim?.(reason, play, next),
+		retireSuperseded: browserPlayback ? retireSupersededGrant : undefined,
+		canResumeOffline: () => !activeGrant?.protectedPlay && (offlineResume?.() ?? true),
+		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded, onMissing, onOffline } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
-			const before = activeGrant;
+			const held = lease;
+			const before = held.kind === 'none' ? undefined : held.source;
 			const playId = retry && before?.trackId === id ? before.playId : undefined;
-			if (retry && !playId) return false;
+			if (retry && (!playId || held.kind === 'superseded')) {
+				if (held.kind === 'superseded' && before?.trackId === id && current()) onMissing?.('superseded');
+				return false;
+			}
 			const session = entry.active ?? await loadBrowserSession(entry);
 			if (!session || browserSession !== entry || !current()) return false;
+			if (retry && lease.kind === 'superseded' && lease.source === before) {
+				onMissing?.('superseded');
+				return false;
+			}
 			return session.open(id, current, (source) => {
-				if (retry) grantExpiry = source.expired;
+				if (retry && lease.kind === 'contested' && lease.source === before) lease = { kind: 'current', source: lease.source };
 				publish(source);
-			}, playId,
-				retireSuperseded && before && (() => {
+			}, {
+				playId, autoAdvance, beside: besides,
+				onDispatched: before ? () => {
+					if (lease.kind === 'current' && lease.source === before) lease = { kind: 'contested', source: lease.source };
+				} : undefined,
+				onIssued: before ? (issuedPlayId) => {
+					if (lease.kind !== 'none' && lease.source === before && (id !== before.trackId || issuedPlayId !== before.playId)) {
+						lease = { kind: 'superseded', source: lease.source };
+					}
+				} : undefined,
+				onOffline: !before?.protectedPlay ? onOffline : undefined,
+				onDiscarded: retireSuperseded && before ? () => retireSuperseded(() => {
 					const track = currentTrack(queue.snapshot);
-					if (!retireSuperseded() || activeGrant !== before || track?.id !== before.trackId) return;
-					setActiveGrant();
-					retireNativeHost();
-					media.clearSeekFeedback();
-					if (before.isCurrent() && currentTrack(queue.snapshot)?.id === track.id && !activeGrant) {
-						media.bindPausedTransport(track);
+					if (activeGrant !== before || track?.id !== before.trackId) return;
+					if (retireActiveGrant(track, before.isCurrent)) {
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}), autoAdvance);
+				}) : undefined,
+				onMissing: retry && before ? (stillCurrent) => {
+					if ((lease.kind === 'contested' || lease.kind === 'superseded') && lease.source === before) {
+						lease = { kind: 'superseded', source: lease.source };
+						if (stillCurrent) onMissing?.('superseded');
+					} else if (stillCurrent) {
+						onMissing?.('foreign');
+					}
+				} : undefined
+			});
 		} : undefined
 	}, matchesNative, skip);
+	/** A start for which the API has said that there is room beside the devices that play. It is refused once there is none. */
+	async function startBeside(start: () => Promise<void> | undefined): Promise<void> {
+		besides = true;
+		try { await start(); } finally { besides = false; }
+	}
+	/** What the API would answer to a new start of this track here, or with `resume` to the play that is selected, if there is one. */
+	async function mayPlay(trackId: string | undefined, resume = false): Promise<'yes' | 'room' | 'missing' | 'no'> {
+		ensurePlaybackSession();
+		const entry = browserSession;
+		const session = entry && (entry.active ?? await loadBrowserSession(entry));
+		if (!session || !trackId || browserSession !== entry) return 'no';
+		const held = lease;
+		if (resume && (held.kind === 'current' || held.kind === 'contested') && held.source.trackId === trackId) {
+			const result = await session.check(trackId, held.source.playId);
+			if (browserSession !== entry) return 'no';
+			if (result === 'yes' && lease.kind === 'contested' && lease.source === held.source) {
+				lease = { kind: 'current', source: held.source };
+			}
+			if (result !== 'missing' || (held.kind !== 'contested' && lease.kind !== 'superseded') || lease.kind === 'none' || lease.source !== held.source) {
+				return result;
+			}
+			lease = { kind: 'superseded', source: held.source };
+		}
+		return session.check(trackId);
+	}
+	/** The same for a new start while device sync gives no answer. It also asks the member's other devices to pause. */
+	async function stopOthers(trackId: string | undefined, visit: number): ReturnType<PlaybackSession['stopOthers']> {
+		ensurePlaybackSession();
+		const entry = browserSession, session = entry && (entry.active ?? await loadBrowserSession(entry));
+		return session && trackId && browserSession === entry ? session.stopOthers(trackId, visit) : { free: 'no' };
+	}
+	/** Tells the start route what this device does while device sync gives no answer. */
+	async function report(visit: number, device: UnsyncedDevice): Promise<'heard' | 'stop' | 'unknown'> {
+		const session = browserSession?.active, track = currentTrack(queue.snapshot);
+		return session && track ? session.report(track.id, visit, device) : 'unknown';
+	}
+	/** Whether the play that this page opened last, for this song or already for the next one, is still the member's newest. */
+	const holdsPlay = async () => browserSession?.active?.holds() ?? 'no';
 	const playbackStatus = fromStore(media.playbackStatus);
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
@@ -155,9 +227,8 @@ export function createPlayerController(
 		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
 	});
 
-	function playQueued(id: string): void {
+	function playQueued(index: number): void {
 		const snapshot = queue.snapshot;
-		const index = snapshot.tracks.findIndex((track) => track.id === id);
 		const track = snapshot.tracks[index];
 		if (!track) return;
 		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
@@ -176,13 +247,25 @@ export function createPlayerController(
 		media.reset();
 	}
 
-	function stopPlayback(): void {
-		const track = currentTrack(queue.snapshot);
-		if (!activeGrant || !track) return;
+	function retireActiveGrant(track: Track | null, stillCurrent = () => true): boolean {
 		setActiveGrant();
 		retireNativeHost();
 		media.clearSeekFeedback();
-		media.bindPausedTransport(track);
+		const retained = !!track && stillCurrent() && currentTrack(queue.snapshot)?.id === track.id && !activeGrant;
+		if (retained) media.bindPausedTransport(track);
+		return retained;
+	}
+
+	function stopPlayback(): void {
+		const track = currentTrack(queue.snapshot);
+		if (!activeGrant || !track) return;
+		retireActiveGrant(track);
+	}
+
+	function retireSupersededGrant(): boolean {
+		if (lease.kind !== 'superseded') return false;
+		retireActiveGrant(currentTrack(queue.snapshot));
+		return true;
 	}
 
 	function purgeAtAuthBoundary(): void {
@@ -209,8 +292,9 @@ export function createPlayerController(
 		media.destroy();
 	}
 
-	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource): boolean {
+	function commitQueue(next: QueueState, kind: QueueCommitKind, library?: LibraryCommit, grant?: BrowserPlaybackSource, moved?: MovedTo): boolean {
 		if ((library && !library.isCurrent()) || grant?.isCurrent() === false || destroyed || queue.purging ||
+			(kind === 'enrich' && !isIdentityEnrichment(queue.snapshot, next)) ||
 			(!library && awaitingLibrary && !next.tracks.every(({ id }) => admitted.has(id)))) return false;
 		const receipt = queue.begin(next, kind, !!library);
 		let version = media.attachmentVersion;
@@ -251,7 +335,7 @@ export function createPlayerController(
 		if (kind === 'replace') announceQueue('');
 		if (!isCurrent()) return false;
 		if (grant || trackChanged) setActiveGrant(grant);
-		queue.publish(next, receipt, library?.sources);
+		queue.publish(next, receipt, library?.sources, moved);
 		if (isCurrent() && trackChanged && after && canPrepare && !nextSource) media.bindPausedTransport(after);
 		if (!isCurrent()) return false;
 		const selected = currentTrack(queue.snapshot);
@@ -279,8 +363,12 @@ export function createPlayerController(
 		return true;
 	}
 
-	function replaceQueue(next: QueueState): boolean {
-		return commitQueue(next, 'replace');
+	function replaceQueue(next: QueueState, moved?: MovedTo): boolean {
+		return commitQueue(next, 'replace', undefined, undefined, moved);
+	}
+
+	function enrichQueue(next: QueueState): boolean {
+		return commitQueue(next, 'enrich');
 	}
 
 	function moveQueuedTrack(from: number, to: number): boolean {
@@ -288,7 +376,8 @@ export function createPlayerController(
 		const moved = state.tracks[from];
 		if (moved === undefined) return false;
 		const next = moveTrack(state, from, to);
-		if (next === state || !commitQueue(next, 'move')) return false;
+		if (next === state || !commitQueue(next, 'move', undefined, undefined,
+			(at) => at === from ? to : at > from && at <= to ? at - 1 : at < from && at >= to ? at + 1 : at)) return false;
 		announceQueue(`${moved.title} moved to ${to + 1} of ${next.tracks.length}`);
 		return true;
 	}
@@ -300,7 +389,8 @@ export function createPlayerController(
 		const next = removeTrack(state, index);
 		if (next === state) return false;
 		const title = removed.title?.trim() ? removed.title : removed.id;
-		if (!commitQueue(next, 'remove')) return false;
+		if (!commitQueue(next, 'remove', undefined, undefined,
+			(at) => at === index ? undefined : at > index ? at - 1 : at)) return false;
 		announceQueue(`${title} removed from the queue.`, true);
 		return true;
 	}
@@ -320,10 +410,21 @@ export function createPlayerController(
 		streamFor, bindBrowserPlayback, admitSongs, get needsAdmission() { return awaitingLibrary; }, get sessionOwner() { return browserSession?.owner; }, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
 		get device() { return device; },
-		setPrivateListening,
+		/** Connect brings the member's playback here when Play finds it elsewhere; returns the undo. */
+		reclaimWith(handler: NonNullable<MediaSelection['reclaim']>, canOffline?: () => boolean): () => void {
+			reclaim = handler;
+			offlineResume = canOffline;
+			return () => {
+				if (reclaim === handler) {
+					reclaim = undefined;
+					offlineResume = undefined;
+				}
+			};
+		},
+		setPrivateListening, startBeside, mayPlay, stopOthers, report, holdsPlay,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),
-		reconcileLibrary, replaceQueue, purgeAtAuthBoundary, destroy
+		reconcileLibrary, replaceQueue, enrichQueue, purgeAtAuthBoundary, destroy
 	};
 }

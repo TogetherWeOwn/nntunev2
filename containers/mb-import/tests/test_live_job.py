@@ -9,7 +9,6 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -106,7 +105,7 @@ class JobTest(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["input"], output.getvalue())
 
     def test_cycle_recovers_checkpoint_and_follows_advancing_feed(self):
-        args = SimpleNamespace(work=self.work, token_file=self.work / "token",
+        args = job.RunArgs(work=self.work, token_file=self.work / "token",
                                keyring=self.work / "keyring", signer="A" * 40)
         feed = Mock()
         feed.latest.side_effect = [190837, 190838, 190838]
@@ -135,22 +134,22 @@ class JobTest(unittest.TestCase):
             job.cycle(args, report)
         db = connect.return_value
         self.assertEqual(order.mock_calls, [
-            call.publish(db, self.work),
+            call.publish(db, self.work, False),
             call.backfill(db, self.work),
             call.titles(db, self.work),
             call.download(190837, "synthetic-only", args.keyring, args.signer, self.work),
-            call.stage(db, "first", self.work),
-            call.publish(db, self.work),
+            call.stage(db, "first", self.work, False),
+            call.publish(db, self.work, False),
             call.download(190838, "synthetic-only", args.keyring, args.signer, self.work),
-            call.stage(db, "second", self.work),
-            call.publish(db, self.work),
+            call.stage(db, "second", self.work, False),
+            call.publish(db, self.work, False),
         ])
         self.assertEqual((report["sequence"], report["applied"], report["backfilled"]), (190838, 2, 3))
         views.assert_called_once_with(self.work)
         self.assertEqual(report["search_views"], "refreshed")
 
     def test_a_granted_cycle_writes_only_its_release(self):
-        args = SimpleNamespace(work=self.work, token_file=self.work / "token",
+        args = job.RunArgs(work=self.work, token_file=self.work / "token",
                                keyring=self.work / "keyring", signer="A" * 40)
         feed, report = Mock(), {}
         timestamp = datetime(2026, 11, 28, tzinfo=timezone.utc)

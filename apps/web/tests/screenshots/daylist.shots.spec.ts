@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { AUTH_GENERATION_KEY, AUTH_LOCK } from '../../src/lib/auth-fence.js';
 import { daylist, emptyDaylist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from '../fixtures/playlist-mocks.js';
+import { hideNoSongs } from '../helpers/hidden-list.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
 const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
@@ -33,6 +34,7 @@ const failure = (status: number) => ({ status, headers: { 'x-request-id': '01234
 async function open(page: Page, origin: string, reply?: object | number, api = new PlaylistApi()) {
 	await installCatalogueMocks(page);
 	await installPlaylistMocks(page, api);
+	await hideNoSongs(page);
 	if (typeof reply === 'number') await page.route('**/v1/me/daylist**', (route) => route.fulfill(failure(reply)));
 	else if (reply) await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: reply }));
 	await page.goto(origin);
@@ -401,8 +403,8 @@ for (const label of ['Play next', 'Add to queue', 'Add all to queue', 'Go to son
 		await page.evaluate(() => caches.open('nntune.auth.pending.v1.unlocked.other'));
 		if (late) await slowCaches(page, Infinity);
 		await item.click();
-		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 		await expect(page.getByRole('list', { name: 'Wednesday morning songs' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 		await expect(page.getByRole('menuitem')).toHaveCount(0);
 		await expect(playing(page)).toHaveCount(0);
 		await expect(toasts(page)).toHaveCount(0);
@@ -498,7 +500,7 @@ for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 },
 		await installCatalogueMocks(page);
 		await page.route('**/v1/me/daylist**', () => undefined);
 		await page.goto(origin);
-		await expect(page.getByRole('status')).toBeAttached();
+		await expect(page.getByRole('status').filter({ hasText: 'Loading your Daylist…' })).toBeAttached();
 		await page.screenshot({ path: `${shotDir}/daylist-loading-${name}.png` });
 		await context.close();
 	});

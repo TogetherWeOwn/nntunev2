@@ -12,14 +12,19 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple, TypedDict, cast
 from unittest.mock import DEFAULT, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import live_replay
 import staging_replay_deploy as deploy
 import title_preflight
+from recording_credit_load import load as load_credits
+from recording_display_title_load import load as load_display_titles
 from refresh import TABLES
 
 INSTALLED = {deploy.SELF: Path(deploy.__file__).read_bytes()}
@@ -38,6 +43,36 @@ def preflight_report(titles, **changes):
         part, _, key = path.partition("__")
         report[part] = {**report[part], key: value} if key else value
     return report
+
+
+class ReplayHost(TypedDict):
+    timer: str
+    env: str
+    migrated: int
+    journal: list[str]
+
+
+class CompactHost(ReplayHost):
+    active: bool
+    rows: bool
+    row_seq: str
+    compact_seq: str | None
+    installed: int
+    on_compact_status: Callable[[], None] | None
+
+
+class CompactHarness(NamedTuple):
+    ref: str
+    deploy_dir: Path
+    code: Path
+    state: CompactHost
+    output: list[str]
+    seq_digest: Callable[[int], str]
+    write_store: Callable[..., None]
+
+
+def printed_plan(output: list[str]) -> str:
+    return cast(str, json.loads(output[-1])["plan"])
 
 
 class StagingTest(unittest.TestCase):
@@ -65,6 +100,7 @@ class StagingTest(unittest.TestCase):
                 patch.object(deploy, "check_credentials"),
                 patch.object(deploy, "applier_locks", return_value=contextlib.nullcontext()),
                 patch.object(deploy, "connection", side_effect=envs * 5),
+                patch.object(deploy, "mirror_layout", return_value="row"),
                 patch.object(deploy, "mirror_state", return_value="absent"),
                 patch.object(deploy, "source_state", return_value=deploy.BASELINE),
                 patch.object(deploy, "runtime_role", return_value="replay"),
@@ -127,6 +163,7 @@ class StagingTest(unittest.TestCase):
                                    runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
                                    settled=Mock(return_value=0)),
                     patch.object(deploy, "connection", side_effect=[{"PGUSER": "migrator"}, {"PGUSER": "replay"}] * 2),
+                    patch.object(deploy, "mirror_layout", return_value="row"),
                     patch.object(deploy, "mirror_state", return_value="190836|31|digest"),
                     patch.object(deploy, "source_state", return_value="190836|31|digest"),
                     patch.object(deploy, "install", side_effect=failure), patch.object(deploy, "stop") as stop,
@@ -164,6 +201,7 @@ class StagingTest(unittest.TestCase):
                                runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
                                settled=Mock(return_value=0)),
                 patch.object(deploy, "connection", side_effect=[{"PGUSER": "migrator"}, {"PGUSER": "replay"}] * 2),
+                patch.object(deploy, "mirror_layout", return_value="row"),
                 patch.object(deploy, "mirror_state", side_effect=["190836|31|digest", "190836|31|digest",
                                                                   "190837|31|next"]),
                 patch.object(deploy, "source_state", side_effect=lambda remote: remote),
@@ -220,6 +258,7 @@ class StagingTest(unittest.TestCase):
                            source_state=Mock(side_effect=lambda remote: mirror["local"] or remote),
                            mirror_plan=Mock(side_effect=lambda env, entries: pending),
                            # A granted cycle publishes titles and replays nothing, so the mirror stays put.
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(return_value="190900|31|a"),
                            titles_confirmed=Mock(return_value=True),
                            titles_published=Mock(side_effect=lambda: store["published"])),
@@ -390,6 +429,7 @@ class StagingTest(unittest.TestCase):
                            mirror_plan=Mock(return_value={"record": [], "apply": []}),
                            connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror",
                                                                              "PGDATABASE": "postgres", "PGUSER": role}),
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(side_effect=lambda env: host["mirror"]),
                            source_state=Mock(side_effect=lambda remote: host["store"]),
                            pending_titles=Mock(side_effect=lambda local, env: None if host["titles"] == "published"
@@ -534,6 +574,7 @@ class StagingTest(unittest.TestCase):
                            runtime_role=Mock(return_value="replay"), sql=Mock(return_value="migrator"),
                            settled=Mock(return_value=0), source_state=Mock(side_effect=lambda remote: remote),
                            connection=Mock(side_effect=lambda config, role: {"PGUSER": role}),
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(side_effect=lambda env: "190900|31|b" if deploy.install.called
                                              else "190836|31|a")),
             patch("builtins.print") as printed,
@@ -643,6 +684,7 @@ class StagingTest(unittest.TestCase):
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
             patch.object(deploy, "revision", return_value=read),
             patch.multiple(deploy, mirror_entries=Mock(return_value=entries), unit_off=Mock(return_value=True),
+                           mirror_layout=Mock(return_value="row"),
                            mirror_state=Mock(return_value="x"), sql=Mock(side_effect=sql), stop=DEFAULT,
                            apply_migration=Mock(side_effect=runner),
                            connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror", "PGUSER": role}),
@@ -1035,6 +1077,66 @@ os._exit(0)"""
             with patch.object(deploy, "command", return_value=shown.encode()):
                 self.assertEqual(deploy.unit_off(deploy.SERVICE), off, shown)
 
+    def test_compact_activation_can_retry_without_starting_the_timer(self):
+        revision = "a" * 40
+        checkpoint = deploy.BASELINE
+        migrator = {"PGHOST": "mirror", "PGUSER": "migrator"}
+        runtime = {"PGUSER": "replay"}
+        receipt = deploy.compact_receipt(revision, False, checkpoint, checkpoint, migrator)
+        def read(path: str):
+            return Path(deploy.__file__).read_bytes() if path == deploy.SELF else b"fixture"
+
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (work / deploy.ARMED).touch()
+        built: dict[str, str] = {}
+
+        def artifact(_: dict[str, str], sha: str):
+            return built.setdefault("sha", sha) == sha
+
+        with contextlib.closing(sqlite3.connect(work / "source.sqlite")) as db, db:
+            db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO projection_link VALUES (?)", ((gid,) for gid in live_replay.LINKS))
+        with (
+            patch.object(deploy, "WORK", work),
+            patch.object(deploy, "DEPLOY", work),
+            patch.object(deploy, "applier_locks", side_effect=contextlib.nullcontext),
+            patch.object(deploy, "quiet"), patch.object(deploy, "check_credentials"),
+            patch.object(deploy, "compact_status", return_value=(False, checkpoint, checkpoint)) as status,
+            patch.object(deploy, "source_state", return_value=checkpoint),
+            patch.object(deploy, "title_state", return_value="unchecked") as titles,
+            patch.object(deploy, "compact_artifact", side_effect=artifact),
+            patch.object(deploy, "sql", side_effect=lambda _, query, **reader: "f" if deploy.BARCODE_LOST in query else
+                         "t|t" if reader else "migrator" if "current_user" in query else "100"),
+            patch.object(deploy, "runtime_role", return_value="replay"),
+            patch.object(deploy, "install", side_effect=[OSError, None, None, None]) as install,
+            patch.object(deploy, "activate_compact") as activate,
+            patch.object(deploy, "command") as command, patch("builtins.print"),
+        ):
+            # A build made with titles, then the same checkpoint after they were cleared, then with them again.
+            for state, reason in (("unchecked", "track_titles_unchecked"), ("published", "compact_api_reader_missing"),
+                                  ("untitled", "compact_candidate_not_ready"),
+                                  ("published", "compact_api_reader_missing")):
+                titles.return_value = state
+                with self.subTest(state), self.assertRaisesRegex(deploy.Refused, reason):
+                    deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
+            install.assert_not_called()
+            with self.assertRaises(OSError):
+                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
+            activate.assert_not_called()
+            command.assert_not_called()
+            activate.side_effect = lambda *_: setattr(status, "return_value", (True, checkpoint, checkpoint))
+            deploy.compact("compact-activate", revision, receipt, read, migrator, runtime, "api")
+            activate.assert_called_once_with(migrator, "replay", "api")
+            command.assert_not_called()
+            with self.assertRaisesRegex(deploy.Refused, "stale_compact_plan"):
+                deploy.compact("compact-resume", revision, receipt, read, migrator, runtime)
+            active_receipt = deploy.compact_receipt(revision, True, checkpoint, checkpoint, migrator)
+            deploy.compact("compact-activate", revision, active_receipt, read, migrator, runtime, "corrected")
+            activate.assert_called_with(migrator, "replay", "corrected")
+            deploy.compact("compact-resume", revision, active_receipt, read, migrator, runtime)
+            install.assert_called_with(read, runtime, None, compact=True, start=False)
+            command.assert_called_once_with("systemctl", "enable", "--now", deploy.TIMER)
+
     def test_mirror_plan_maps_schema_and_receipts(self):
         entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
                    ("0065_mb_mirror_slim.sql", "3" * 64)]
@@ -1348,7 +1450,8 @@ json.dump(state, open({str(db)!r}, "w"))
             patch.multiple(deploy, unit_off=Mock(return_value=True), check_credentials=DEFAULT,
                            applier_locks=Mock(return_value=contextlib.nullcontext()),
                            connection=Mock(side_effect=lambda config, role: {"PGHOST": "mirror", "PGUSER": role}),
-                           mirror_entries=Mock(return_value=[]), mirror_state=Mock(return_value="absent"),
+                           mirror_entries=Mock(return_value=[]), mirror_layout=Mock(return_value="row"),
+                           mirror_state=Mock(return_value="absent"),
                            source_state=Mock(return_value=deploy.BASELINE), runtime_role=Mock(return_value="replay"),
                            sql=Mock(side_effect=sql), settled=Mock(return_value=0), migrate=DEFAULT),
             patch("builtins.print"),
@@ -1370,6 +1473,354 @@ json.dump(state, open({str(db)!r}, "w"))
                 deploy.run(f"plan {'a' * 40}")
                 self.assertTrue((Path(work) / "plan.sha256").exists())
             deploy.migrate.assert_not_called()
+
+    def _compact_harness(self) -> CompactHarness:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        deploy_dir, work, code, units = root / "deploy", root / "work", root / "code", root / "units"
+        for directory in (deploy_dir, work, code, units):
+            directory.mkdir()
+        ref = "a" * 40
+        def seq_digest(n: int) -> str:
+            return f"{n}|31|{hex(n)[2:].zfill(64)}"
+        base = seq_digest(190900)
+        store_path = work / "source.sqlite"
+
+        def write_store(seq: int, outbox: bytes | None = None, titled: bool = False):
+            store_path.unlink(missing_ok=True)
+            track_name = "'A recording (live)'" if titled else "NULL"
+            with contextlib.closing(sqlite3.connect(store_path)) as db, db:
+                db.executescript(f"""CREATE TABLE state (seq INTEGER, digest TEXT, timestamp TEXT, sql BLOB);
+                    CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT);
+                    CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT, name TEXT);
+                    CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER, position INTEGER);
+                    CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER, medium INTEGER, position INTEGER, name TEXT);
+                    CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);
+                    INSERT INTO state VALUES ({seq}, '{hex(seq)[2:].zfill(64)}', '2026-12-01T00:00:00+00:00', NULL);
+                    INSERT INTO release VALUES (1, '55555555-5555-4555-8555-555555555555');
+                    INSERT INTO recording VALUES (1, '88888888-8888-4888-8888-888888888888', 'A recording');
+                    INSERT INTO medium VALUES (1, 1, 1);
+                    INSERT INTO track VALUES (1, 1, 1, 1, {track_name});
+                    INSERT INTO track_title VALUES ({seq}, 'untitled');""")
+                if outbox is not None:
+                    db.execute("UPDATE state SET sql = ?", (outbox,))
+
+        write_store(190900)
+        state: CompactHost = {"active": False, "rows": True, "row_seq": base, "compact_seq": None, "timer": "disabled",
+                 "env": "", "migrated": 0, "installed": 0, "journal": [], "on_compact_status": None}
+        def read(path: str) -> bytes:
+            return INSTALLED.get(path, b"fixture")
+
+        def connection(_: object, role: str) -> dict[str, str]:
+            return {"PGHOST": "mirror", "PGDATABASE": "postgres", "PGUSER": role}
+
+        def mirror_state(*_: object) -> str:
+            return state["row_seq"] if state["rows"] else "absent"
+
+        def compact_artifact(*_: object) -> bool:
+            return state["compact_seq"] is not None
+
+        config = SimpleNamespace(
+            lstat=lambda: SimpleNamespace(st_uid=0, st_mode=0o600),
+            is_symlink=lambda: False,
+            read_bytes=lambda: json.dumps({"api_reader": "api"}).encode(),
+        )
+        real_publish = deploy.publish
+
+        def publish(path: Path, content: bytes, mode: int = 0o644):
+            if path == Path("/etc/nntunev2/mb-replay.env"):
+                state["env"] = content.decode()
+                state["installed"] += 1
+            elif root in path.parents:
+                real_publish(path, content, mode)
+
+        def sql(env: dict[str, str], statement: str, **kwargs: object):
+            if "mb_cutover_active" in statement and "pg_namespace" in statement:
+                return f"{'t' if state['active'] else 'f'}|{'t' if state['rows'] else 'f'}"
+            if deploy.BARCODE_LOST in statement:
+                return "f"
+            if "has_table_privilege" in statement and "mb_release_barcode" in statement:
+                return "t"
+            if "has_table_privilege" in statement and "mb_recording_credit" in statement:
+                return "t"
+            if "pg_total_relation_size" in statement or "pg_database_size" in statement:
+                return "100"
+            if kwargs.get("variables"):
+                return "t|t"
+            if "current_user" in statement:
+                return "migrator"
+            return ""
+
+        def compact_status(migrator: dict[str, str]):
+            hook = state["on_compact_status"]
+            if hook:
+                state["on_compact_status"] = None
+                hook()
+            return state["active"], state["row_seq"] if state["rows"] else None, state["compact_seq"]
+
+        def command(*args: str, begin: contextlib.AbstractContextManager[None] = contextlib.nullcontext(), **_: object):
+            with begin:
+                if args[0] == "journalctl":
+                    if "--show-cursor" in args:
+                        return f"-- cursor: {len(state['journal'])}\n".encode()
+                    after, = (int(a.removeprefix("--after-cursor=")) for a in args if a.startswith("--after-cursor="))
+                    return "".join(f"{line}\n" for line in state["journal"][after:]).encode()
+                verb = args[1]
+                if verb == "show":
+                    return (b"ActiveState=active\nUnitFileState=enabled\nJob=\n"
+                            if args[-1] == deploy.TIMER and state["timer"] == "enabled"
+                            else b"ActiveState=inactive\nUnitFileState=static\nJob=\n")
+                if verb == "enable":
+                    state["timer"] = "enabled"
+                elif verb == "disable":
+                    state["timer"] = "disabled"
+                elif verb == "start":
+                    with contextlib.closing(sqlite3.connect(store_path)) as db:
+                        outbox = cast(bytes | None, db.execute("SELECT sql FROM state").fetchone()[0])
+                    if outbox and b"mb_pruned.mb_cc0_refresh_state" in outbox and "MB_MIRROR_LAYOUT=compact" not in (state["env"] or ""):
+                        raise deploy.Refused("first_cycle_failed")
+                    state["journal"].append(json.dumps({"job": "mb-live-replay", "applied": 0}))
+            return b""
+
+        def build_sql(migrator: dict[str, str], source: bytes, checkpoint: str, artifact: str):
+            with deploy.unstopped("stopped_during_compact_step"):
+                state["compact_seq"] = state["row_seq"]
+
+        def activate(migrator: dict[str, str], role: str, api_reader: str):
+            with deploy.unstopped("stopped_during_compact_step"):
+                state["active"] = True
+
+        def undo(migrator: dict[str, str]):
+            with deploy.unstopped("stopped_during_compact_step"):
+                state["active"] = False
+
+        def migrate(*_: object):
+            with deploy.unstopped("stopped_during_apply"):
+                state["migrated"] += 1
+
+        stack = self.enterContext(contextlib.ExitStack())
+        output: list[str] = []
+        stack.enter_context(patch("builtins.print", side_effect=output.append))
+        stack.enter_context(patch.multiple(
+            deploy, DEPLOY=deploy_dir, WORK=work, CODE=code, UNITS=units, CONFIG=config,
+            revision=Mock(return_value=read),
+            connection=Mock(side_effect=connection),
+            applier_locks=Mock(side_effect=contextlib.nullcontext),
+            check_credentials=DEFAULT, mirror_entries=Mock(return_value=[]),
+            mirror_plan=Mock(return_value={"record": [], "apply": []}),
+            mirror_state=Mock(side_effect=mirror_state),
+            runtime_role=Mock(return_value="replay"), settled=Mock(return_value=0),
+            compact_status=Mock(side_effect=compact_status),
+            compact_artifact=Mock(side_effect=compact_artifact),
+            compact_sql=Mock(side_effect=build_sql), activate_compact=Mock(side_effect=activate),
+            undo_compact=Mock(side_effect=undo), check_api_reader=Mock(return_value="api"),
+            compact_digest=Mock(return_value="fixture"),
+            migrate=Mock(side_effect=migrate), sql=Mock(side_effect=sql),
+            command=Mock(side_effect=command), publish=Mock(side_effect=publish),
+        ))
+        stack.enter_context(patch.object(deploy.time, "sleep"))
+        return CompactHarness(ref, deploy_dir, code, state, output, seq_digest, write_store)
+
+    def test_packed_marker_refuses_plan_and_apply_before_and_after_packed_packet(self):
+        h = self._compact_harness()
+        ref, state = h.ref, h.state
+
+        deploy.run(f"plan {ref}")
+        row_plan = h.output[-1].split()[-1]
+        deploy.run(f"apply {ref} {row_plan}")
+        self.assertEqual((state["timer"], state["migrated"]), ("enabled", 1))
+        self.assertNotIn("MB_MIRROR_LAYOUT=compact", state["env"])
+
+        deploy.run(f"rollback {ref}")
+        deploy.run(f"plan {ref}")
+        pre_switch_apply = h.output[-1].split()[-1]
+        deploy.run(f"compact-build {ref}")
+        built_plan = printed_plan(h.output)
+        deploy.run(f"compact-build {ref}")
+        self.assertEqual((state["active"], state["compact_seq"]), (False, state["row_seq"]))
+        deploy.run(f"compact-activate {ref} {built_plan}")
+        active_plan = printed_plan(h.output)
+        self.assertEqual((state["active"], state["timer"]), (True, "disabled"))
+        self.assertIn("MB_MIRROR_LAYOUT=compact", state["env"])
+
+        before = (state["migrated"], state["installed"], state["env"], state["timer"], state["active"])
+        for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}", f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+            with self.subTest(before_packet=request):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+                self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"], state["active"]),
+                                 before)
+
+        deploy.run(f"compact-activate {ref} {active_plan}")
+        self.assertEqual((state["active"], state["timer"]), (True, "disabled"))
+        deploy.run(f"compact-resume {ref} {active_plan}")
+        self.assertEqual(state["timer"], "enabled")
+        self.assertIn("MB_MIRROR_LAYOUT=compact", state["env"])
+
+        deploy.run(f"compact-pause {ref}")
+        state["compact_seq"] = h.seq_digest(190901)
+        h.write_store(190901, b"BEGIN;\nUPDATE mb_pruned.mb_cc0_refresh_state SET sequence=190901;\nCOMMIT;\n")
+        before = (state["migrated"], state["installed"], state["env"], state["timer"])
+        for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+            with self.subTest(after_packet=request):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+                self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"]), before)
+
+        state["compact_seq"] = state["row_seq"]
+        h.write_store(190900, titled=True)
+        pending_report = deploy.pending_titles(state["row_seq"], {})
+        assert pending_report is not None
+        before = (state["migrated"], state["installed"], state["env"], state["timer"], state["active"])
+        for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+            with self.subTest(waiting_titles=request):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+                self.assertFalse((h.code / deploy.GRANT).exists())
+                self.assertEqual(deploy.title_state(), "untitled")
+                self.assertEqual((state["migrated"], state["installed"], state["env"], state["timer"], state["active"]),
+                                 before)
+        deploy.run(f"compact-status {ref}")
+        deploy.run(f"compact-undo {ref} {printed_plan(h.output)}")
+        undone_plan = printed_plan(h.output)
+        self.assertEqual(state["active"], False)
+        self.assertNotIn("MB_MIRROR_LAYOUT=compact", state["env"])
+        deploy.run(f"compact-undo {ref} {undone_plan}")
+        self.assertEqual(state["active"], False)
+        self.assertNotIn("MB_MIRROR_LAYOUT=compact", state["env"])
+        deploy.run(f"plan {ref}")
+        self.assertEqual(cast(str, json.loads(h.output[-2])["title_digest"]),
+                         pending_report["title_digest"])
+        h.write_store(190900)
+        deploy.run(f"plan {ref}")
+        deploy.run(f"apply {ref} {h.output[-1].split()[-1]}")
+        self.assertEqual((state["timer"], state["migrated"]), ("enabled", 2))
+
+    def test_layout_table_gates_mirror_and_compact_commands_across_all_states(self):
+        h = self._compact_harness()
+        ref, state = h.ref, h.state
+
+        with self.assertRaisesRegex(deploy.Refused, r"compact_layout_inactive.*compact-activate"):
+            deploy.run(f"compact-retire {ref} {'0' * 64}")
+
+        deploy.run(f"compact-build {ref}")
+        deploy.run(f"compact-activate {ref} {printed_plan(h.output)}")
+        built_plan = printed_plan(h.output)
+        for request in (f"compact-build {ref}", f"mirror-apply {ref} {built_plan}", f"mirror-record {ref} {built_plan}"):
+            with self.subTest(compact_active=request):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-undo"):
+                    deploy.run(request)
+        self.assertFalse((h.deploy_dir / deploy.MIRROR_RECEIPT).exists())
+
+        state["compact_seq"] = h.seq_digest(190901)
+        h.write_store(190901)
+        deploy.run(f"compact-status {ref}")
+        with self.assertRaisesRegex(deploy.Refused, "compact_retire_requires_dependent_migrations"):
+            deploy.run(f"compact-retire {ref} {printed_plan(h.output)}")
+        state["rows"] = False  # Simulate a database retired by a later migration.
+        deploy.run(f"compact-status {ref}")
+        retired_plan = printed_plan(h.output)
+        self.assertEqual((state["active"], state["rows"]), (True, False))
+        deploy.run(f"compact-retire {ref} {retired_plan}")
+        self.assertEqual((state["active"], state["rows"]), (True, False))
+        for request in (f"plan {ref}", f"apply {ref} {'0' * 64}", f"mirror-plan {ref}",
+                        f"titles-clear {ref} {retired_plan}", f"compact-build {ref}", f"compact-activate {ref} {retired_plan}",
+                        f"compact-undo {ref} {retired_plan}"):
+            with self.subTest(retired=request):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_retired.*compact-resume"):
+                    deploy.run(request)
+        deploy.run(f"compact-resume {ref} {retired_plan}")
+        self.assertEqual(state["timer"], "enabled")
+
+        for mode, (_, allowed) in deploy.COMMANDS.items():
+            for layout in deploy.ALL_LAYOUTS - allowed:
+                with self.subTest(disallowed=(mode, layout)), self.assertRaises(deploy.Refused) as raised:
+                    deploy.require_layout(mode, layout)
+                named = [candidate for candidate in deploy.COMMANDS if candidate in str(raised.exception)]
+                self.assertTrue(named, str(raised.exception))
+                self.assertTrue(all(layout in deploy.COMMANDS[candidate][1] for candidate in named))
+        with patch.object(deploy, "sql", return_value="x|t"), \
+                self.assertRaisesRegex(deploy.Refused, "unexpected_mirror_database"):
+            deploy.mirror_layout({})
+
+    def test_rollback_withdraws_every_compact_plan_and_fresh_status_recovers(self):
+        h = self._compact_harness()
+        ref, state = h.ref, h.state
+
+        deploy.run(f"compact-build {ref}")
+        built_plan = printed_plan(h.output)
+        deploy.run(f"compact-activate {ref} {built_plan}")
+        active_plan = printed_plan(h.output)
+        deploy.run(f"compact-status {ref}")
+        status_plan = printed_plan(h.output)
+        self.assertEqual(status_plan, active_plan)
+
+        deploy.run(f"rollback {ref}")
+        before = (state["installed"], state["timer"], state["active"], state["rows"])
+        for mode in ("compact-resume", "compact-activate", "compact-undo"):
+            with self.subTest(after_rollback=mode):
+                with self.assertRaisesRegex(deploy.Refused, r"stale_compact_plan.*compact-status"):
+                    deploy.run(f"{mode} {ref} {status_plan}")
+                self.assertEqual((state["installed"], state["timer"], state["active"], state["rows"]), before)
+        state["compact_seq"] = h.seq_digest(190901)
+        h.write_store(190901)
+        with self.assertRaisesRegex(deploy.Refused, r"stale_compact_plan.*compact-status"):
+            deploy.run(f"compact-retire {ref} {status_plan}")
+        self.assertTrue(state["rows"])
+        state["compact_seq"] = state["row_seq"]
+        h.write_store(190900)
+
+        h.output.clear()
+        state["on_compact_status"] = lambda: deploy.run(f"rollback {ref}")
+        with self.assertRaisesRegex(deploy.Refused, "stopped_during_plan"):
+            deploy.run(f"compact-status {ref}")
+        self.assertEqual(len(h.output), 1)
+        self.assertIn("staging timer disabled", h.output[0])
+
+        deploy.run(f"compact-status {ref}")
+        fresh_plan = printed_plan(h.output)
+        self.assertNotEqual(fresh_plan, status_plan)
+        deploy.run(f"compact-resume {ref} {fresh_plan}")
+        self.assertEqual(state["timer"], "enabled")
+        deploy.run(f"compact-pause {ref}")
+        self.assertEqual(state["timer"], "disabled")
+        deploy.run(f"compact-resume {ref} {fresh_plan}")
+        self.assertEqual(state["timer"], "enabled")
+
+        deploy.run(f"compact-pause {ref}")
+        real_stopping = deploy.stopping
+        stopped: list[bool] = []
+
+        def stop_before_arm():
+            if not stopped:
+                stopped.append(True)
+                deploy.run(f"rollback {ref}")
+            return real_stopping()
+
+        with patch.object(deploy, "stopping", side_effect=stop_before_arm), \
+                self.assertRaisesRegex(deploy.Refused, r"stale_compact_plan.*compact-status"):
+            deploy.run(f"compact-resume {ref} {fresh_plan}")
+        self.assertEqual(state["timer"], "disabled")
+
+        deploy.run(f"compact-status {ref}")
+        undo_plan = printed_plan(h.output)
+        self.assertNotIn(undo_plan, (status_plan, fresh_plan))
+        deploy.run(f"compact-undo {ref} {undo_plan}")
+        self.assertFalse(state["active"])
+        deploy.run(f"plan {ref}")
+        row_plan = h.output[-1].split()[-1]
+        saved_receipt = (h.deploy_dir / "plan.sha256").read_bytes()
+        deploy.run(f"mirror-plan {ref}")
+        mirror_plan_digest = printed_plan(h.output)
+        saved_mirror = (h.deploy_dir / deploy.MIRROR_RECEIPT).read_bytes()
+        deploy.run(f"rollback {ref}")
+        (h.deploy_dir / "plan.sha256").write_bytes(saved_receipt)
+        with self.assertRaisesRegex(deploy.Refused, r"stale_plan.*plan"):
+            deploy.run(f"apply {ref} {row_plan}")
+        (h.deploy_dir / deploy.MIRROR_RECEIPT).write_bytes(saved_mirror)
+        with self.assertRaisesRegex(deploy.Refused, r"stale_plan.*mirror-plan"):
+            deploy.run(f"mirror-record {ref} {mirror_plan_digest}")
+        self.assertEqual(state["timer"], "disabled")
+
 
 @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
 class MirrorPostgresTest(unittest.TestCase):
@@ -1405,12 +1856,12 @@ class MirrorPostgresTest(unittest.TestCase):
             GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO {self.role['replay']};
             GRANT SELECT, UPDATE ON {deploy.CHECKPOINT} TO {self.role['replay']};""")
 
-    def sql(self, text, env=None):
+    def sql(self, text: str, env: dict[str, str] | None = None):
         return subprocess.run(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=text, env=env or self.env, text=True,
                               check=True, capture_output=True, timeout=30).stdout.strip()
 
     def add_writer_columns(self):
-        self.sql((Path(__file__).resolve().parents[3] / "migrations/0119_mb_title_confirmation.sql").read_text())
+        self.sql((Path(__file__).resolve().parents[3] / "migrations/0121_mb_title_confirmation.sql").read_text())
 
     def apply(self):
         """The readers' grant as every apply commits it, beside the replay role's grants."""
@@ -1454,6 +1905,291 @@ class MirrorPostgresTest(unittest.TestCase):
         self.assertEqual(self.granted(), {self.role["replay"]})
         self.assertEqual(self.readable(), {"replay"})
 
+    def test_postgres_compact_activation_needs_the_named_api_login_to_read_it(self):
+        self.add_writer_columns()
+        replay, api, other, group, migrator = (self.role[k] for k in ("replay", "api", "other", "readers", "worker"))
+        database = f"ts-nntunev2-reader{os.getpid()}-db"
+        rows = [f"public.mb_{name}" for name in deploy.TABLES]
+        unread = ["public.mb_recording_url", "public.mb_recording_music_video"]
+        self.sql(f"""ALTER ROLE {api} LOGIN; ALTER ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
+            GRANT SELECT ON {", ".join(rows)} TO {other}, {migrator};
+            GRANT SELECT ON {deploy.CHECKPOINT} TO {migrator};
+            GRANT SELECT ON {", ".join(row for row in rows if row not in unread)} TO {api};
+            GRANT SELECT ON {", ".join(unread)} TO {group};
+            CREATE EXTENSION roaringbitmap;""")
+        loaded = ("public.mb_recording_credit", "public.mb_recording_display_title")
+        migrations = Path(__file__).resolve().parents[3] / "migrations"
+        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql",
+                          "0091_mb_release_barcode.sql"):
+            # The grants copy those of a search view this fixture lacks.
+            self.sql((migrations / migration).read_text().partition("DO $$")[0])
+        self.sql(f"""INSERT INTO {loaded[0]} SELECT mbid, 0, mbid, 'Red', '' FROM public.mb_recording;
+            INSERT INTO {loaded[1]} VALUES ('88888888-8888-4888-8888-888888888888', 'Red Bar');
+            INSERT INTO mb_release_barcode VALUES ('55555555-5555-4555-8555-555555555555', '{1:014}');
+            GRANT SELECT, INSERT, UPDATE ON mb_release_barcode TO {migrator};
+            GRANT SELECT ON {", ".join(loaded)}, public.mb_release_barcode TO {api};
+            GRANT TRIGGER, UPDATE ON {deploy.CHECKPOINT} TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(loaded)} TO {migrator}""")
+        self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
+        self.addCleanup(self.sql, f'DROP DATABASE "{database}" WITH (FORCE)', env=self.env)
+        self.env = {**self.env, "PGDATABASE": database}
+        self.sql(f'GRANT CREATE ON DATABASE "{database}" TO {migrator}')
+        coordinator = {**self.env, "PGUSER": migrator}
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (work / deploy.ARMED).touch()
+        self.enterContext(patch.object(deploy, "DEPLOY", work))
+        packed_schema = "SELECT to_regnamespace('mb_pruned')"
+
+        def build():
+            with (patch.object(deploy, "applier_locks", contextlib.nullcontext), patch.object(deploy, "quiet"),
+                  patch.object(deploy, "title_state", return_value="untitled"),
+                  patch.object(deploy, "compact_links", return_value=deploy.COMPACT_LINKS_SHA),
+                  patch.object(deploy, "source_state", return_value=self.remote),
+                  patch.object(deploy, "compact_status", side_effect=lambda _: (
+                      False, self.remote, self.remote if self.sql(packed_schema) else None)), patch("builtins.print")):
+                deploy.compact("compact-build", "a" * 40, None, lambda path: (migrations.parent / path).read_bytes(),
+                               coordinator, None)
+
+        with patch.object(deploy, "DISK_CAP", 2 * deploy.COMPACT_RELATION_CAP):
+            with self.assertRaisesRegex(deploy.Refused, "insufficient_disk_headroom"):
+                build()
+            self.assertFalse(self.sql(packed_schema))
+
+        schema = f"SET search_path = pg_catalog; SELECT {deploy.SCHEMA}"
+        planned = self.sql(schema)
+        for right, table in ((right, table) for table, rights in ((deploy.CHECKPOINT, ("TRIGGER", "UPDATE")),
+                             ("mb_release_barcode", ("SELECT", "INSERT", "UPDATE")),
+                             *((table, ("SELECT", "INSERT", "UPDATE", "DELETE")) for table in loaded)) for right in rights):
+            kind = "barcode" if table == "mb_release_barcode" else "recording"
+            with self.subTest(f"a build without {right} on {table}"):
+                self.sql(f"REVOKE {right} ON {table} FROM {migrator}")
+                with self.assertRaisesRegex(deploy.Refused, f"compact_{kind}_rights_missing"):
+                    build()
+                self.assertEqual((self.sql(packed_schema), self.sql(schema)), ("", planned))
+                self.sql(f"GRANT {right} ON {table} TO {migrator}")
+        build()
+        self.assertEqual(self.sql(schema), planned)  # Or mirror-plan would refuse while a packed copy exists.
+        for table, function in (("mb_cc0_refresh_state", "mb_barcode_follows_release"), ("mb_release", "mb_barcodes_return"),
+                                ("mb_recording", "mb_recordings_return")):
+            with self.subTest(f"{function} on {table}"):  # Only the packed copy's own two triggers are left out.
+                self.assertNotEqual(self.sql(f"""BEGIN; CREATE TRIGGER stray AFTER UPDATE ON public.{table}
+                    FOR EACH ROW EXECUTE FUNCTION mb_pruned.{function}(); {schema}; ROLLBACK;"""), planned)
+
+        def packed():
+            """Whether the API would switch layout, and who may use the packed one."""
+            return self.sql("""SELECT EXISTS (SELECT FROM pg_class WHERE relnamespace = n.oid
+                    AND relname = 'mb_cutover_active'),
+                (SELECT string_agg(x.grantee::regrole::text, ' ' ORDER BY x.grantee::regrole::text)
+                 FROM aclexplode(n.nspacl) x WHERE x.grantee <> n.nspowner)
+                FROM pg_namespace n WHERE nspname = 'mb_pruned'""")
+
+        def refused(reason: str, step, *args: str):
+            with self.assertRaisesRegex(deploy.Refused, reason):
+                step(coordinator, *args)
+            self.assertEqual(packed(), "f|")
+
+        def switch(_):
+            """compact-activate up to its first change to the host."""
+            receipt = deploy.compact_receipt("a" * 40, False, self.remote, self.remote, coordinator)
+            with (patch.object(deploy, "applier_locks", contextlib.nullcontext), patch.object(deploy, "quiet"),
+                  patch.object(deploy, "title_state", return_value="untitled"),
+                  patch.object(deploy, "source_state", return_value=self.remote),
+                  patch.object(deploy, "compact_links", return_value=deploy.COMPACT_LINKS_SHA),
+                  patch.object(deploy, "compact_status", return_value=(False, self.remote, self.remote)),
+                  patch.object(deploy, "check_credentials"), patch.object(deploy, "runtime_role", return_value=replay),
+                  patch.object(deploy, "install", side_effect=deploy.Refused("host_changed")), patch("builtins.print")):
+                deploy.compact("compact-activate", "a" * 40, receipt, lambda path: (migrations.parent / path).read_bytes(),
+                               coordinator, None, api)
+
+        # `other` reads all ten tables throughout, and must not stand in for the API's login.
+        refused("compact_api_reader_not_scoped", deploy.check_api_reader, api)
+        self.sql(f"GRANT {group} TO {api}")
+        refused("compact_api_reader_needs_set_role", deploy.check_api_reader, api)
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql(f"GRANT {api} TO {migrator} WITH INHERIT FALSE, SET TRUE; GRANT UPDATE ON public.mb_url TO {api}")
+        refused("compact_api_reader_not_scoped", deploy.check_api_reader, api)
+        self.sql(f"REVOKE UPDATE ON public.mb_url FROM {api}")
+        deploy.check_api_reader(coordinator, api)
+        self.sql(f"UPDATE {deploy.COMPACT_STATE} SET revision = revision + 1")
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql(f"UPDATE {deploy.COMPACT_STATE} SET revision = revision - 1")
+        for kind in (1, 2):  # Artist names, then release titles.
+            with self.subTest(trigrams=kind):
+                self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = kind + 10 WHERE kind = {kind}")
+                refused("psql_failed", deploy.activate_compact, replay, api)
+                self.sql(f"UPDATE mb_pruned.mb_title_trigrams SET kind = {kind} WHERE kind = {kind + 10}")
+        # A release without a row may have a mark. These sort before every release here.
+        marks = """INSERT INTO mb_pruned.delta_release_barcode
+            SELECT lpad(to_hex(n), 32, '0')::uuid FROM generate_series(1, 1000) n"""
+        empty = "TRUNCATE mb_pruned.delta_release_barcode"
+        barcode_view = self.sql("SELECT pg_get_viewdef('mb_pruned.mb_release_barcode'::regclass)")
+        view = "CREATE OR REPLACE VIEW mb_pruned.mb_release_barcode AS "
+        for early, fault, mend in (
+            ("compact_barcode_entry_missing",
+             f"{marks}; INSERT INTO mb_pruned.delta_release_barcode SELECT release_mbid FROM mb_release_barcode", empty),
+            ("compact_barcode_entry_missing",  # A barcode for a release without a row. The trigger refuses one today.
+             f"""SET session_replication_role = replica;
+                INSERT INTO mb_pruned.delta_release_barcode VALUES ('ffffffff-ffff-4fff-8fff-ffffffffffff', '{2:014}')""",
+             empty),
+            ("host_changed", f"{view} SELECT * FROM mb_release_barcode WHERE false", view + barcode_view),
+            ("psql_failed", f"REVOKE SELECT ON mb_release_barcode FROM {migrator}",
+             f"GRANT SELECT ON mb_release_barcode TO {migrator}"),
+        ):
+            with self.subTest(fault):
+                self.sql(fault)
+                try:
+                    refused("psql_failed", deploy.activate_compact, replay, api)  # The proof, under its lock.
+                    refused(early, switch)  # What comes before the first change to the host.
+                finally:
+                    self.sql(mend)
+        for table in (*loaded, "public.mb_release_barcode"):
+            with self.subTest(hidden=table):  # From the packed view's owner alone, so its own look would miss nothing.
+                self.sql(f"""ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+                    CREATE POLICY api_only ON {table} TO {api} USING (true)""")
+                refused("psql_failed", deploy.activate_compact, replay, api)
+                self.sql(f"DROP POLICY api_only ON {table}; ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
+        self.sql(marks)
+        refused("host_changed", switch)
+        self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
+        refused("psql_failed", deploy.activate_compact, replay, api)
+        self.sql("UPDATE mb_pruned.mb_recording_track_pages SET bucket = -1 - bucket")
+
+        owner = self.role["partial"]
+        self.sql(f"""ALTER ROLE {owner} LOGIN PASSWORD 'synthetic-fixture-only';
+            ALTER TABLE public.mb_release_barcode OWNER TO {owner};
+            GRANT SELECT ON public.mb_release TO {owner}""")
+
+        def barcode(code: int, *, active: bool):
+            source = work / "barcodes.tsv"
+            source.write_text(f"55555555-5555-4555-8555-555555555555\t{code:014}\n")
+            self.assertEqual(self.sql(f"SELECT has_schema_privilege('{owner}', 'mb_pruned', 'USAGE')"), "f")
+            result = subprocess.run([sys.executable, "-I", str(Path(deploy.__file__).with_name("release_barcode_load.py")),
+                                     "load", str(source), "--pause", "0"], env={**self.env, "PGUSER": owner},
+                                    capture_output=True, text=True, timeout=30)
+            if active:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("packed barcode load requires write access", result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            return self.sql("SELECT barcode FROM public.mb_release_barcode")
+
+        self.assertEqual(barcode(2, active=False), f"{2:014}")
+        for _ in range(2):  # A retry converges on the same grants.
+            deploy.activate_compact(coordinator, replay, api)
+            self.assertEqual(packed(), "t|" + " ".join(sorted((replay, api, other))))
+        self.assertEqual(barcode(3, active=True), f"{2:014}")  # The public upsert rolled back too.
+        for reader in (api, other):
+            self.assertEqual(self.sql(f"""SET ROLE {reader};
+                SELECT name FROM mb_pruned.mb_artist_like('%First%');
+                SELECT mbid FROM mb_pruned.mb_release_like('%A release%') r(mbid)"""),
+                "First Artist\n55555555-5555-4555-8555-555555555555")
+        for reader in (api, other, replay):
+            self.assertEqual(self.sql(f"SET ROLE {reader}; SELECT barcode FROM mb_pruned.mb_release_barcode"), f"{2:014}")
+            for table in ("mb_release_barcode", "delta_release_barcode"):
+                self.assertEqual(self.sql(f"""SELECT has_table_privilege('{reader}', 'mb_pruned.{table}', 'SELECT'),
+                    has_table_privilege('{reader}', 'mb_pruned.{table}', 'INSERT, UPDATE, DELETE')"""), "t|f")
+            self.assertEqual(self.sql(f"SET ROLE {reader}; SELECT title FROM mb_pruned.mb_recording_display_title"), "Red Bar")
+            for table in (f"{kind}_recording_{name}" for kind in ("mb", "delta") for name in ("credit", "display_title")):
+                self.assertEqual(self.sql(f"""SELECT has_table_privilege('{reader}', 'mb_pruned.{table}', 'SELECT'),
+                    has_table_privilege('{reader}', 'mb_pruned.{table}', 'INSERT, UPDATE, DELETE')"""), "t|f")
+
+        def load(name: str):
+            """One credit and one display title in place of all there are, except the credits of other recordings."""
+            source = work / "loaded.tsv"
+            with patch.dict(os.environ, coordinator, clear=True):
+                source.write_text(f"{recording}\t0\t{recording}\t{name}\t\n")
+                load_credits(source, 1, 0)
+                source.write_text(f"{recording}\t{name}\n")
+                load_display_titles(source, True, 1, 0)
+
+        def shown(layout):
+            return self.sql(f"""SET ROLE {api}; TABLE {layout}.mb_recording_display_title;
+                SELECT credited_name FROM {layout}.mb_recording_credit WHERE recording_mbid = '{recording}'""")
+        recording = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        load("New")
+        self.assertEqual(shown("mb_pruned"), f"{recording}|New\nNew")
+        deploy.undo_compact(coordinator)
+        self.assertEqual(packed(), "f|")
+        self.assertEqual(barcode(4, active=False), f"{4:014}")
+        self.assertEqual(shown("public"), f"{recording}|New\nNew")  # Before any packet, replay has nothing to hand back.
+
+        def until(reached: str, running: Callable[[], bool]):
+            limit = time.monotonic() + 30
+            while self.sql(reached) != "t":
+                self.assertTrue(running(), "it ended too early")
+                self.assertLess(time.monotonic(), limit)
+                time.sleep(0.05)
+
+        @contextlib.contextmanager
+        def held(table: str, mode: str):
+            with subprocess.Popen(["psql", "-Xq"], stdin=subprocess.PIPE, env=self.env, text=True) as holder:
+                try:
+                    assert holder.stdin is not None
+                    holder.stdin.write(f"BEGIN; LOCK TABLE {table} IN {mode} MODE;\n")
+                    holder.stdin.flush()
+                    until(f"SELECT EXISTS (SELECT FROM pg_locks WHERE relation = '{table}'::regclass AND granted "
+                          f"AND mode = '{mode.title().replace(' ', '')}Lock')", lambda: holder.poll() is None)
+                    yield
+                finally:
+                    holder.kill()
+
+        def waits(work: Future[None] | Future[str], lock: str):
+            until(f"SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND {lock})", lambda: not work.done())
+
+        def reload_barcode():
+            source = work / "barcodes.tsv"
+            source.write_text(f"55555555-5555-4555-8555-555555555555\t{5:014}\n")
+            loader = Path(deploy.__file__).with_name("release_barcode_load.py")
+            subprocess.run([sys.executable, "-I", str(loader), "load", str(source), "--pause", "0"],
+                           env=coordinator, check=True, timeout=30)
+
+        with self.subTest("undo during a post-packet barcode load"), ThreadPoolExecutor() as pool:
+            deploy.activate_compact(coordinator, replay, api)
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = sequence + 1")
+            with held("mb_pruned.delta_release_barcode", "SHARE"):
+                loading = pool.submit(reload_barcode)
+                waits(loading, "relation = 'mb_pruned.delta_release_barcode'::regclass")
+                deploy.undo_compact(coordinator)
+            loading.result()
+            self.assertEqual(self.sql("SELECT barcode FROM public.mb_release_barcode"), f"{5:014}")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = sequence - 1")
+
+        for table, packet in ((t, p) for p in (False, True) for t in loaded):
+            overlay = table.replace("public.mb_", "mb_pruned.delta_")
+            name = f"{overlay} {packet}"
+            with self.subTest(loading=overlay, packet=packet), ThreadPoolExecutor() as pool:
+                deploy.activate_compact(coordinator, replay, api)
+                if packet:
+                    self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = sequence + 1")
+                # An undo gives up after 5 s. A full chunk can take longer than that.
+                replaying: Future[str] | None = None
+                with held(overlay, "SHARE"):
+                    loading = pool.submit(load, name)
+                    waits(loading, f"relation = '{overlay}'::regclass")
+                    deploy.undo_compact(coordinator)
+                    if packet:  # Replay hands the rows the overlay here, so it has to wait for what the chunk adds.
+                        replaying = pool.submit(self.sql, f"UPDATE {deploy.CHECKPOINT} SET sequence = sequence + 1")
+                        waits(replaying, "locktype = 'transactionid'")
+                loading.result()
+                if replaying is not None:
+                    replaying.result()
+                self.assertEqual(shown("public"), f"{recording}|{name}\n{name}")
+                if packet:  # Restore the build checkpoint before the next independent switch.
+                    self.sql(f"""UPDATE {deploy.CHECKPOINT} SET sequence = sequence - 1;
+                        UPDATE {deploy.COMPACT_STATE} SET sequence = sequence - 1""")
+        with self.subTest("a load while a switch compares the layouts"), ThreadPoolExecutor() as pool:
+            with held("mb_pruned.mb_title_trigrams", "ACCESS EXCLUSIVE"):
+                switching = pool.submit(deploy.activate_compact, coordinator, replay, api)
+                waits(switching, "relation = 'mb_pruned.mb_title_trigrams'::regclass")
+                loading = pool.submit(load, "Switch")
+                waits(loading, "locktype = 'transactionid'")
+            switching.result()
+            loading.result()
+            deploy.undo_compact(coordinator)
+            self.assertEqual(shown("public"), f"{recording}|Switch\nSwitch")
+        self.sql(f"TRUNCATE {', '.join(loaded)}")
+        deploy.activate_compact(coordinator, replay, api)  # Healthy before the first load of either.
+
     def test_edition_search_follows_confirmation_and_search_reader_grants(self):
         migrations = Path(__file__).resolve().parents[3] / "migrations"
         self.sql((migrations / "0077_mb_search_views.sql").read_text())
@@ -1467,7 +2203,7 @@ class MirrorPostgresTest(unittest.TestCase):
             UPDATE mb_track SET title = (SELECT string_agg(md5(i::text), '') FROM generate_series(1,250) i)
                 WHERE title IS NOT NULL;""")
         self.apply()
-        migration = (migrations / "0120_mb_search_edition.sql").read_text()
+        migration = (migrations / "0122_mb_search_edition.sql").read_text()
         self.sql(migration)
 
         def search(reader):
@@ -1552,6 +2288,264 @@ class MirrorPostgresTest(unittest.TestCase):
                 # A retry after the clear committed changes nothing more.
                 clear()
                 self.assertEqual(state(), (0, *withdrawn))
+
+    def test_postgres_compact_layout_blocks_row_apply_and_rollback_withdraws_compact_plans(self):
+        self.add_writer_columns()
+        replay, api, migrator = (self.role[name] for name in ("replay", "api", "worker"))
+        database = f"ts-nntunev2-guard{os.getpid()}-db"
+        rows = [f"public.mb_{name}" for name in deploy.TABLES]
+        loaded = ("public.mb_recording_credit", "public.mb_recording_display_title")
+        migrations = Path(__file__).resolve().parents[3] / "migrations"
+        self.sql((migrations / "0070_mb_recording_credits.sql").read_text())
+        for migration in ("0086_mb_recording_credit.sql", "0088_mb_recording_display_title.sql",
+                          "0091_mb_release_barcode.sql"):
+            self.sql((migrations / migration).read_text().partition("DO $$")[0])
+        self.sql(f"""ALTER ROLE {api} LOGIN;
+            ALTER ROLE {replay} LOGIN PASSWORD 'synthetic-fixture-only';
+            ALTER ROLE {migrator} LOGIN PASSWORD 'synthetic-fixture-only';
+            INSERT INTO {loaded[0]} SELECT mbid, 0, mbid, 'Red', '' FROM public.mb_recording;
+            INSERT INTO {loaded[1]} VALUES ('88888888-8888-4888-8888-888888888888', 'Red Bar');
+            INSERT INTO public.mb_release_barcode VALUES ('55555555-5555-4555-8555-555555555555', '{1:014}');
+            CREATE EXTENSION roaringbitmap;""")
+        self.sql(f'CREATE DATABASE "{database}" TEMPLATE {self.env["PGDATABASE"]}')
+        self.addCleanup(self.sql, f'DROP DATABASE "{database}" WITH (FORCE)', env=self.env)
+        self.env = {**self.env, "PGDATABASE": database}
+        self.sql(f"""GRANT CREATE ON DATABASE "{database}" TO {migrator};
+            GRANT TEMP ON DATABASE "{database}" TO {replay};
+            GRANT USAGE ON SCHEMA public TO {replay};
+            GRANT SELECT ON {", ".join(rows)}, {", ".join(loaded)}, public.mb_release_barcode TO {api};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(rows)} TO {replay};
+            GRANT SELECT, UPDATE ON {deploy.CHECKPOINT} TO {replay};
+            GRANT SELECT ON public.mb_import_cursor TO {migrator};
+            GRANT SELECT, TRIGGER, UPDATE ON {deploy.CHECKPOINT} TO {migrator};
+            GRANT SELECT ON {", ".join(rows)} TO {migrator};
+            GRANT SELECT, INSERT, UPDATE ON public.mb_release_barcode TO {migrator};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON {", ".join(loaded)} TO {migrator};
+            GRANT {api} TO {migrator} WITH INHERIT FALSE, SET TRUE;""")
+
+        coordinator = {**self.env, "PGUSER": migrator, "PGPASSWORD": "synthetic-fixture-only"}
+        runtime_env = {**self.env, "PGUSER": replay, "PGPASSWORD": "synthetic-fixture-only"}
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        deploy_dir, work, code, units = root / "deploy", root / "work", root / "code", root / "units"
+        for directory in (deploy_dir, work, code, units):
+            directory.mkdir()
+        store_path = work / "source.sqlite"
+        next_digest = "e" * 64
+
+        def write_store(seq: int, digest: str, outbox: bytes | None = None, titled: bool = False):
+            store_path.unlink(missing_ok=True)
+            track_name = "'A recording (live)'" if titled else "NULL"
+            with contextlib.closing(sqlite3.connect(store_path)) as db, db:
+                db.executescript(f"""CREATE TABLE state (seq INTEGER, digest TEXT, timestamp TEXT, sql BLOB);
+                    CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT);
+                    CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT, name TEXT);
+                    CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER, position INTEGER);
+                    CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER, medium INTEGER, position INTEGER, name TEXT);
+                    CREATE TABLE track_title (since INTEGER NOT NULL, state TEXT NOT NULL);
+                    INSERT INTO state VALUES ({seq}, '{digest}', '2026-12-01T00:00:00+00:00', NULL);
+                    INSERT INTO release VALUES (1, '55555555-5555-4555-8555-555555555555');
+                    INSERT INTO recording VALUES (1, '88888888-8888-4888-8888-888888888888', 'A recording');
+                    INSERT INTO medium VALUES (1, 1, 1);
+                    INSERT INTO track VALUES (1, 1, 1, 1, {track_name});
+                    INSERT INTO track_title VALUES ({seq}, 'untitled');""")
+                if outbox is not None:
+                    db.execute("UPDATE state SET sql = ?", (outbox,))
+
+        write_store(190900, "d" * 64)
+        host: ReplayHost = {"timer": "disabled", "env": "", "migrated": 0, "journal": []}
+        real_publish, real_command, real_sql = deploy.publish, deploy.command, deploy.sql
+
+        def publish(path: Path, content: bytes, mode: int = 0o644):
+            if path == Path("/etc/nntunev2/mb-replay.env"):
+                host["env"] = content.decode()
+            elif root in path.parents:
+                real_publish(path, content, mode)
+
+        def command(*args: str, begin: contextlib.AbstractContextManager[None] = contextlib.nullcontext(),
+                    env: dict[str, str] = deploy.ENV, data: bytes | None = None, timeout: int = 30, cwd: Path | None = None):
+            if args[0] == "psql":
+                return real_command(*args, begin=begin, env=env, data=data, timeout=timeout, cwd=cwd)
+            with begin:
+                if args[0] == "journalctl":
+                    if "--show-cursor" in args:
+                        return f"-- cursor: {len(host['journal'])}\n".encode()
+                    after, = (int(a.removeprefix("--after-cursor=")) for a in args if a.startswith("--after-cursor="))
+                    return "".join(f"{line}\n" for line in host["journal"][after:]).encode()
+                verb = args[1]
+                if verb == "show":
+                    return (b"ActiveState=active\nUnitFileState=enabled\nJob=\n"
+                            if args[-1] == deploy.TIMER and host["timer"] == "enabled"
+                            else b"ActiveState=inactive\nUnitFileState=static\nJob=\n")
+                if verb == "enable":
+                    host["timer"] = "enabled"
+                elif verb == "disable":
+                    host["timer"] = "disabled"
+                elif verb == "start":
+                    with contextlib.closing(sqlite3.connect(store_path)) as db:
+                        outbox = cast(bytes | None, db.execute("SELECT sql FROM state").fetchone()[0])
+                    if outbox and b"mb_pruned.mb_cc0_refresh_state" in outbox and "MB_MIRROR_LAYOUT=compact" not in (host["env"] or ""):
+                        raise deploy.Refused("first_cycle_failed")
+                    host["journal"].append(json.dumps({"job": "mb-live-replay", "applied": 0}))
+            return b""
+
+        def pg_sql(env: dict[str, str], statement: str, *, variables: tuple[str, ...] = (),
+                   begin: contextlib.AbstractContextManager[None] = contextlib.nullcontext(), timeout: int = 30):
+            result = real_sql(env, statement, variables=variables, begin=begin, timeout=timeout)
+            if "mb_import_cursor') THEN" in statement:
+                self.assertEqual(result, f"{database}|f")
+                return "postgres|t"
+            if deploy.CURSORS in statement and f"to_regclass('{deploy.CHECKPOINT}')" in statement:
+                present = result.rsplit("|", 1)[-1]
+                return f"postgres|{deploy.CURSOR_SHA}|{present}"
+            if deploy.CURSORS in statement:
+                self.assertTrue(result.startswith(f"{database}|"))
+                return f"postgres|{deploy.CURSOR_SHA}"
+            return result
+
+        def migrate(env: dict[str, str], remote: str, role: str, read: Callable[[str], bytes]):
+            real_sql(env, f"BEGIN;\n{deploy.READERS}\nCOMMIT;",
+                     variables=("-v", f"replay_role={role}"), begin=deploy.unstopped("stopped_during_apply"))
+            host["migrated"] += 1
+
+        def read(path: str) -> bytes:
+            return (migrations.parent / path).read_bytes()
+
+        def connection(_: object, role: str) -> dict[str, str]:
+            return coordinator if role == "migrator" else runtime_env
+
+        config = SimpleNamespace(
+            lstat=lambda: SimpleNamespace(st_uid=0, st_mode=0o600),
+            is_symlink=lambda: False,
+            read_bytes=lambda: json.dumps({"api_reader": api}).encode(),
+        )
+        ref = "a" * 40
+
+        output: list[str] = []
+        with (
+            patch.multiple(deploy, DEPLOY=deploy_dir, WORK=work, CODE=code, UNITS=units, CONFIG=config,
+                           revision=Mock(return_value=read),
+                           connection=Mock(side_effect=connection),
+                           applier_locks=Mock(side_effect=contextlib.nullcontext),
+                           check_credentials=DEFAULT, mirror_entries=Mock(return_value=[]),
+                           compact_links=Mock(return_value=deploy.COMPACT_LINKS_SHA),
+                           mirror_plan=Mock(return_value={"record": [], "apply": []}),
+                           migrate=Mock(side_effect=migrate), sql=Mock(side_effect=pg_sql),
+                           command=Mock(side_effect=command), publish=Mock(side_effect=publish)),
+            patch.object(deploy.time, "sleep"), patch("builtins.print", side_effect=output.append),
+        ):
+            marker = lambda: self.sql(f"SELECT to_regclass('{deploy.COMPACT_MARKER}') IS NOT NULL")
+
+            deploy.run(f"plan {ref}")
+            deploy.run(f"apply {ref} {output[-1].split()[-1]}")
+            self.assertEqual((marker(), host["timer"], host["migrated"]), ("f", "enabled", 1))
+            self.assertNotIn("MB_MIRROR_LAYOUT=compact", host["env"])
+
+            deploy.run(f"rollback {ref}")
+            deploy.run(f"plan {ref}")
+            pre_switch_apply = output[-1].split()[-1]
+            deploy.run(f"compact-build {ref}")
+            built_plan = printed_plan(output)
+            deploy.run(f"compact-activate {ref} {built_plan}")
+            active_plan = printed_plan(output)
+            self.assertEqual((marker(), host["timer"]), ("t", "disabled"))
+            self.assertIn("MB_MIRROR_LAYOUT=compact", host["env"])
+
+            for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+            self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
+            self.assertIn("MB_MIRROR_LAYOUT=compact", host["env"])
+
+            deploy.run(f"rollback {ref}")
+            with self.assertRaisesRegex(deploy.Refused, r"stale_compact_plan.*compact-status"):
+                deploy.run(f"compact-resume {ref} {active_plan}")
+            self.assertEqual(host["timer"], "disabled")
+            deploy.run(f"compact-status {ref}")
+            post_stop_plan = printed_plan(output)
+            deploy.run(f"compact-resume {ref} {post_stop_plan}")
+            self.assertEqual(host["timer"], "enabled")
+
+            deploy.run(f"compact-pause {ref}")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190901, snapshot_sha256 = '{next_digest}'")
+            write_store(190901, next_digest,
+                        f"BEGIN;\nUPDATE {deploy.COMPACT_STATE} SET sequence=190901;\nCOMMIT;\n".encode())
+            for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+            self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
+            self.assertIn("MB_MIRROR_LAYOUT=compact", host["env"])
+
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900, snapshot_sha256 = '{'d' * 64}'")
+            write_store(190900, "d" * 64)
+            deploy.run(f"compact-status {ref}")
+            deploy.run(f"compact-activate {ref} {printed_plan(output)}")
+            write_store(190900, "d" * 64, titled=True)
+            pending_report = deploy.pending_titles(self.remote, coordinator)
+            assert pending_report is not None
+            for request in (f"apply {ref} {pre_switch_apply}", f"plan {ref}"):
+                with self.assertRaisesRegex(deploy.Refused, r"compact_layout_active.*compact-resume.*compact-undo"):
+                    deploy.run(request)
+            self.assertFalse((code / deploy.GRANT).exists())
+            self.assertEqual((marker(), host["timer"], host["migrated"]), ("t", "disabled", 1))
+            deploy.run(f"compact-status {ref}")
+            deploy.run(f"compact-undo {ref} {printed_plan(output)}")
+            undone_plan = printed_plan(output)
+            self.assertEqual(marker(), "f")
+            self.assertNotIn("MB_MIRROR_LAYOUT=compact", host["env"])
+            deploy.run(f"compact-undo {ref} {undone_plan}")
+            self.assertEqual(marker(), "f")
+            deploy.run(f"plan {ref}")
+            self.assertEqual(cast(str, json.loads(output[-2])["title_digest"]),
+                             pending_report["title_digest"])
+            write_store(190900, "d" * 64)
+            deploy.run(f"plan {ref}")
+            deploy.run(f"apply {ref} {output[-1].split()[-1]}")
+            self.assertEqual((host["timer"], host["migrated"]), ("enabled", 2))
+
+            deploy.run(f"rollback {ref}")
+            deploy.run(f"compact-status {ref}")
+            deploy.run(f"compact-activate {ref} {printed_plan(output)}")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190901, snapshot_sha256 = '{next_digest}'")
+            write_store(190901, next_digest)
+            deploy.run(f"compact-status {ref}")
+            with self.assertRaisesRegex(deploy.Refused, "compact_retire_requires_dependent_migrations"):
+                deploy.run(f"compact-retire {ref} {printed_plan(output)}")
+
+            self.sql(f"""GRANT UPDATE ON public.mb_track TO {migrator};
+                UPDATE public.mb_track SET title = 'Live';
+                UPDATE mb_pruned.mb_track_pages SET titles = array_fill('Live'::text, ARRAY[cardinality(titles)]);
+                INSERT INTO mb_pruned.delta_track SELECT *, false FROM mb_pruned.mb_track LIMIT 1;""")
+            titles = """SELECT EXISTS (SELECT FROM public.mb_track WHERE title IS NOT NULL),
+                EXISTS (SELECT FROM mb_pruned.mb_track_pages WHERE 'Live' = ANY(titles)),
+                EXISTS (SELECT FROM mb_pruned.delta_track WHERE title IS NOT NULL)"""
+            self.assertEqual(self.sql(titles), "t|t|t")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900, snapshot_sha256 = '{'d' * 64}'")
+            write_store(190900, "d" * 64, titled=True)
+            deploy.run(f"mirror-plan {ref}")
+            proof = printed_plan(output)
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190901")
+            for request in (f"mirror-plan {ref}", f"titles-clear {ref} {proof}"):
+                with self.assertRaisesRegex(deploy.Refused, "checkpoints_differ"):
+                    deploy.run(request)
+            self.assertEqual(self.sql(titles), "t|t|t")
+            self.sql(f"UPDATE {deploy.COMPACT_STATE} SET sequence = 190900")
+            with patch.multiple(deploy, approved=Mock(return_value=True), free=Mock(return_value=1 << 40)):
+                deploy.run(f"mirror-plan {ref}")
+                proof = printed_plan(output)
+                deploy.run(f"rollback {ref}")
+                with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                    deploy.run(f"titles-clear {ref} {proof}")
+                # Force the row update to fail after the packed updates. Both must roll back.
+                self.sql("ALTER TABLE public.mb_track ADD CONSTRAINT keep_title CHECK (title IS NOT NULL) NOT VALID")
+                deploy.run(f"mirror-plan {ref}")
+                with self.assertRaisesRegex(deploy.Refused, "psql_failed"):
+                    deploy.run(f"titles-clear {ref} {printed_plan(output)}")
+                self.assertEqual(self.sql(titles), "t|t|t")
+                self.sql("ALTER TABLE public.mb_track DROP CONSTRAINT keep_title")
+                deploy.run(f"mirror-plan {ref}")
+                deploy.run(f"titles-clear {ref} {printed_plan(output)}")
+            self.assertEqual(self.sql(titles), "f|f|f")
+            self.assertEqual(self.sql(f"SELECT count(*) FROM {deploy.COMPACT_ARTIFACT}"), "0")
 
 
 if __name__ == "__main__":

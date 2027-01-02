@@ -1,68 +1,87 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError, type TrackRequest } from '../api/client.js';
-	import { observeAccountSession, type AccountSession } from '../auth-fence.js';
+	import { ApiError, type TrackRequest } from '../api/client.js';
 	import { readNewReleases, releaseLine, type CatalogueRelease } from '../catalogue/new-releases.js';
 	import { browserStorage } from '../library/cache.js';
 	import { artAt, artUrl } from '../library/art.js';
 	import { ensureLibraryScope } from '../library/scope.js';
 	import { saved } from '../library/saved.svelte.js';
+	import { listener, type ListenerOwner } from '../listener/index.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
-	import { requestLibraryHref } from '../trackRequests.js';
+	import { requestAlbumHref } from '../trackRequests.js';
 	import { loadSeenAt, loadSeenReleases, rememberReleases, saveSeenAt, saveSeenReleases, unreadCount, unreadReleases } from './whats-new.js';
 
 	let releases = $state.raw<CatalogueRelease[] | null>(null);
 	let ready = $state.raw<TrackRequest[] | null>(null);
-	let seenAt = $state<number | null>(null);
-	let seenReleases = $state.raw<string[] | null>(null);
-	let since = $state<{ at: number | null; releases: string[] | null } | null>(null);
+	let seenAt = $state<number | null | undefined>(null);
+	let seenReleases = $state.raw<string[] | null | undefined>(null);
+	let firstAt = $state<number | null>(null);
+	let firstReleases = $state.raw<string[] | null>(null);
+	const history = $derived({ at: seenAt ?? firstAt, releases: seenReleases ?? firstReleases });
+	let since = $state.raw<typeof history | null>(null);
 	let loaded = $state(false);
 	let open = false;
 	let requestsPending = false;
 	const id = $props.id();
 	let abort: AbortController | undefined;
-	const account = observeAccountSession(() => { abort?.abort(); releases = ready = seenAt = seenReleases = since = null; loaded = false; });
+	let activeOwner: ListenerOwner | undefined;
+
+	function clearData() {
+		releases = ready = seenAt = seenReleases = firstAt = firstReleases = since = null;
+		loaded = false;
+	}
+
+	$effect(() => listener.onSwitch((reason, retired) => {
+		if (reason === 'expired' && (!retired || retired !== activeOwner)) return;
+		abort?.abort();
+		activeOwner = undefined;
+		requestsPending = false;
+		clearData();
+		if (open) void refresh(true, true);
+		else if (untrack(() => following)) void refresh(false, true);
+	}));
 
 	const requestTime = (row: TrackRequest) => (row.resolved_at ?? 0) * 1000;
-	const unread = $derived(unreadReleases((releases ?? []).map((row) => row.mbid), seenReleases) + unreadCount((ready ?? []).map(requestTime), seenAt));
+	const unread = $derived(unreadReleases((releases ?? []).map((row) => row.mbid), history.releases) + unreadCount((ready ?? []).map(requestTime), history.at));
 	const freshRelease = (release: CatalogueRelease) => since?.releases != null && !since.releases.includes(release.mbid);
 	const freshRequest = (row: TrackRequest) => since?.at != null && requestTime(row) > since.at;
 	const following = $derived(saved.list('artist').length > 0);
 
-	async function readReady(api: ApiClient, owner: AccountSession, signal: AbortSignal) {
+	async function readReady(owner: ListenerOwner, signal: AbortSignal) {
 		try {
-			const binding = await api.readSessionBinding(signal);
-			const summary = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner, binding } }).readTrackRequests(signal);
+			const binding = await owner.api.readSessionBinding(signal);
+			const summary = await owner.boundApi(binding).readTrackRequests(signal);
 			if (summary.binding !== binding) return null;
-			return summary.requests.filter((row) => row.status === 'fulfilled').sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
+			return summary.requests.filter((row) => row.status === 'fulfilled' && (!row.progress || row.progress === 'ready')).sort((a, b) => requestTime(b) - requestTime(a)).slice(0, 5);
 		} catch (cause) {
 			return cause instanceof ApiError && cause.status === 404 ? [] : null;
 		}
 	}
 
-	async function refresh(withRequests: boolean) {
+	async function refresh(withRequests: boolean, readOnly = false) {
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		const readRequests = (requestsPending ||= withRequests);
-		await read(readRequests, signal).catch(() => {});
+		await read(readRequests, signal, readOnly).catch(() => {});
 		if (signal.aborted) return;
 		requestsPending = false;
 		if (readRequests) loaded = true;
 	}
 
-	async function read(withRequests: boolean, signal: AbortSignal) {
+	async function read(withRequests: boolean, signal: AbortSignal, readOnly = false) {
 		await ensureLibraryScope();
-		const owner = await account.capture();
+		if (activeOwner && !activeOwner.isCurrent()) clearData();
+		activeOwner = undefined;
+		const owner = await listener.acquire(signal, { readOnly });
 		if (!owner || signal.aborted) return;
-		const api = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+		activeOwner = owner;
 		const artists = saved.list('artist').slice(0, 50).map((row) => row.id);
 		const [feed, requests] = await Promise.all([
 			artists.length
-				? Promise.all([readNewReleases(api, { artists, limit: 8 }, signal), catalogueVisibility.playableOnly()]).then(([page, playableOnly]) => (playableOnly ? page.items.filter((row) => row.available) : page.items), () => null)
+				? Promise.all([readNewReleases(owner, { artists, limit: 8 }, signal), catalogueVisibility.playableOnly()]).then(([page, playableOnly]) => (playableOnly ? page.items.filter((row) => row.available) : page.items), () => null)
 				: [],
-			withRequests ? readReady(api, owner, signal) : ready
+			withRequests ? readReady(owner, signal) : ready
 		]);
 		if (signal.aborted || !owner.isCurrent()) return;
 		releases = following ? feed : [];
@@ -70,20 +89,31 @@
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
-		if (seenAt === null) saveSeenAt(session, (seenAt = Date.now()));
-		if (seenReleases === null && releases) saveSeenReleases(session, (seenReleases = rememberReleases(null, releases.map((row) => row.mbid))));
+		// Keep the first feed in memory until storage confirms there's no saved history.
+		if (seenAt == null) {
+			firstAt ??= Date.now();
+			if (seenAt === null) saveSeenAt(session, (seenAt = firstAt));
+		}
+		if (seenReleases == null && releases) {
+			firstReleases ??= rememberReleases(null, releases.map((row) => row.mbid));
+			if (seenReleases === null) saveSeenReleases(session, (seenReleases = firstReleases));
+		}
 		if (open) markSeen();
 	}
 
 	function markSeen() {
 		const session = browserStorage('session');
 		saveSeenAt(session, (seenAt = Date.now()));
-		if (releases) saveSeenReleases(session, (seenReleases = rememberReleases(seenReleases, releases.map((row) => row.mbid))));
+		if (releases) saveSeenReleases(session, (seenReleases = rememberReleases(history.releases, releases.map((row) => row.mbid))));
 	}
 
 	async function toggled(event: ToggleEvent) {
 		open = event.newState === 'open';
 		if (!open) return;
+		if (activeOwner && !activeOwner.isCurrent()) {
+			clearData();
+			activeOwner = undefined;
+		}
 		try {
 			await ensureLibraryScope();
 		} catch {
@@ -91,10 +121,14 @@
 			return;
 		}
 		if (!open) return;
+		if (activeOwner && !activeOwner.isCurrent()) {
+			clearData();
+			activeOwner = undefined;
+		}
 		const session = browserStorage('session');
 		seenAt ??= loadSeenAt(session);
 		seenReleases ??= loadSeenReleases(session);
-		since = { at: seenAt, releases: seenReleases };
+		since = history;
 		markSeen();
 		void refresh(true);
 	}
@@ -104,7 +138,7 @@
 		if (following) untrack(() => void refresh(false));
 		else untrack(() => (releases &&= []));
 	});
-	onDestroy(() => { abort?.abort(); account.dispose(); });
+	onDestroy(() => { abort?.abort(); });
 </script>
 
 <button type="button" class="bell" popovertarget={id} aria-label={unread ? `What’s new, ${unread} unread` : 'What’s new'}>
@@ -145,7 +179,7 @@
 			<ul>
 				{#each ready as row (row.id)}
 					<li>
-						<a href={requestLibraryHref(row) ?? '/requests'}>
+						<a href={requestAlbumHref(row) ?? '/requests'}>
 							<Artwork src={row.kind === 'release' ? artUrl('release', row.mbid, 250) : null} sizes="2.5rem" alt="" class="thumb" />
 							<span class="text"><strong>{row.title}</strong><small>{row.artist_name ?? 'Ready to play'}</small></span>
 							{#if freshRequest(row)}<span class="new">New</span>{/if}

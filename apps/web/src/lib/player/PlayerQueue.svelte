@@ -30,7 +30,7 @@
 		onreorder?: (ids: readonly string[], beforeId: string | null) => void;
 		onplaynextids?: (ids: readonly string[]) => void;
 		onremoveids?: (ids: readonly string[]) => void;
-		onplaynow?: (id: string) => void;
+		onplaynow?: (index: number) => void;
 		onplaynext?: (index: number) => void;
 		onremove?: (index: number) => void;
 		onclear?: () => void;
@@ -319,11 +319,17 @@
 		return matchesQueueQuery(track, normalized);
 	}
 
-	let visibleEntries = $derived(
-		queue.tracks
-			.map((track, index) => ({ track, index }))
-			.filter(({ track }) => matchesQuery(track, normalizedQuery))
-	);
+	let visibleEntries = $derived.by(() => {
+		const copies = new Map<string, number>();
+		return queue.tracks
+			.map((track, index) => {
+				// A song queued twice gets a key per copy.
+				const copy = copies.get(track.id) ?? 0;
+				copies.set(track.id, copy + 1);
+				return { track, index, key: copy ? `${track.id}#${copy}` : track.id };
+			})
+			.filter(({ track }) => matchesQuery(track, normalizedQuery));
+	});
 	const shown = $derived(panel ? visibleEntries.filter(({ index }) => index >= Math.max(selectedIndex, 0)) : visibleEntries);
 	async function revealCurrent(): Promise<void> {
 		if (selectedIndex < 0) return;
@@ -516,7 +522,7 @@
 			request = { ...menuAt(target, `${ids.length} selected tracks`, actions), ...point };
 		} else {
 			const last = queue.tracks.length - 1;
-			if (onplaynow) actions.push({ label: 'Play now', run: () => { if (at() >= 0) onplaynow?.(id); } });
+			if (onplaynow) actions.push({ label: 'Play now', run: () => { if (at() >= 0) onplaynow?.(at()); } });
 			if (onplaynext) actions.push(reorderAction('Play next', () => { const i = at(); if (i >= 0) onplaynext?.(i); }));
 			if (onmove && index > 0) {
 				actions.push(reorderAction('Move to top', () => move(0)));
@@ -698,7 +704,7 @@
 	ondragover={dragover} ondrop={drop}
 	ondragleave={(event) => { if (!(event.relatedTarget instanceof Node) || !list?.contains(event.relatedTarget)) dropRow = null; }}
 >
-	{#each shown as { track, index } (track.id)}
+	{#each shown as { track, index, key } (key)}
 		{#if panel && (index === selectedIndex || index === selectedIndex + 1)}
 			<li class="queue-label">{index === selectedIndex ? 'Now playing' : 'Next up'}</li>
 		{/if}
@@ -738,7 +744,7 @@
 				>Reorder</button>
 			{/if}
 			{#if panel}
-				<button type="button" class="queue-play" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => onplaynow?.(track.id)}>
+				<button type="button" class="queue-play" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => onplaynow?.(index)}>
 					<span class="queue-art" aria-hidden="true"><Artwork src={track.artworkUrl} /></span>
 					<span class="queue-text">
 						<strong>{displayTitle(track)}</strong>

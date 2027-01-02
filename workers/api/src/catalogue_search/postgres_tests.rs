@@ -51,6 +51,61 @@ async fn search(tx: &Transaction<'_>, q: &str) -> SearchResults {
     search_mirror(tx, &query, None).await.unwrap()
 }
 
+/// PostgreSQL keeps a vowel sign, a tone mark or a joiner inside its word, in the lyrics and in the search.
+#[tokio::test]
+async fn a_line_of_lyrics_is_found_in_every_script() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let lines = [
+        ("क्या मैं सच्चा दोस्त हूँ", "क्या सच्चा दोस्त"),
+        ("நான் என் நண்பன் தான்", "நான் என் நண்பன்"),
+        ("আমার বন্ধু সত্যি আছে", "আমার বন্ধু সত্যি"),
+        ("นี่ คือ เพื่อน ของ ฉัน", "นี่ คือ เพื่อน"),
+        ("می\u{200c}خواهم با دوست بمانم", "می\u{200c}خواهم با دوست"),
+        ("Zzuh-oh, don’t stop now", "zzuh oh DON'T stop"),
+        ("zzla la don't stop now", "zzla-la don’t stop"),
+        ("blue water tonight", "blue\u{200b}water tonight"),
+        ("Мой синий фонарь", "мой синий фонарь\u{200b}"),
+        ("quiet river rising", "quiet\u{200e} river rising"),
+        ("three more days", "three\u{ad} more days"),
+        ("می خواهم به خانه", "می\u{200c}خواهم به خانه"),
+        ("cafe au lait", "cafe\u{301} au lait"),
+    ];
+    for (n, (line, _)) in (1i64..).zip(lines) {
+        tx.execute(
+            "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
+             VALUES (gen_random_uuid(), $1, $2 || E'\nzzother line')",
+            &[&n, &line],
+        )
+        .await
+        .unwrap();
+    }
+    let mut missed = Vec::new();
+    for (line, typed) in lines {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", typed)
+            .finish();
+        let query = crate::lyrics_search::parse_lyrics_query(&raw).unwrap();
+        let found = crate::lyrics_search::matches(&tx, &query, None)
+            .await
+            .unwrap();
+        if !matches!(&found[..], [(_, snippet)] if snippet == line) {
+            missed.push((typed, found));
+            continue;
+        }
+        // `playable=1` keeps the songs the caller can play, and no other.
+        let playable = [(found[0].0.clone(), None)].into_iter().collect();
+        let only = crate::lyrics_search::EveryPlayable::new(playable);
+        for (only, kept) in [(only, &found[..]), (Default::default(), &[])] {
+            let shown = crate::lyrics_search::matches(&tx, &query, Some(&only))
+                .await
+                .unwrap();
+            assert_eq!(shown, kept, "{typed}");
+        }
+    }
+    assert_eq!(missed, []);
+}
+
 fn set<'a>(titles: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     titles.into_iter().map(str::to_owned).collect()
 }
@@ -130,6 +185,92 @@ async fn tag_new_finds_only_releases_of_this_calendar_year() {
 }
 
 #[tokio::test]
+async fn a_turkish_capital_i_with_a_dot_finds_the_names_that_have_it() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("İzzmir", 0), ("İzzmir'de", 0)]).await;
+    // Fuzzy matching off, so only what a query spells can be found.
+    tx.batch_execute("SET LOCAL pg_trgm.similarity_threshold = 1")
+        .await
+        .unwrap();
+
+    let mut wrong = Vec::new();
+    for (typed, names) in [
+        ("izzmir", &["İzzmir", "İzzmir'de"][..]),
+        ("İzzmir", &["İzzmir", "İzzmir'de"]),
+        ("İZZMİR", &["İzzmir", "İzzmir'de"]),
+        ("izzmir'de", &["İzzmir'de"]),
+        ("İzzmir'de", &["İzzmir'de"]),
+    ] {
+        let expected = set(names.iter().copied());
+        let found = search(&tx, typed).await;
+        let suggest = crate::catalogue_suggest::parse_suggest_query(&format!("q={typed}")).unwrap();
+        let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &suggest)
+            .await
+            .unwrap();
+        let tagged = search(&tx, &format!("artist:{typed}")).await;
+        for (place, titles) in [
+            ("artists", set(found.artists.iter().map(|a| &*a.name))),
+            ("albums", set(found.albums.iter().map(|a| &*a.title))),
+            ("songs", set(found.tracks.iter().map(|t| &*t.title))),
+            ("suggest", set(suggested.iter().map(|s| &*s.title))),
+            ("artist:", set(tagged.tracks.iter().map(|t| &*t.title))),
+        ] {
+            if titles != expected {
+                wrong.push(format!("{typed} in {place}: {titles:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_separate_combining_dot_distinguishes_two_artists() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    let dotted = "I\u{307}pekli";
+    seed(&tx, &[(dotted, 0), ("Ipekli", 0)]).await;
+
+    for typed in [dotted, "i\u{307}pekli"] {
+        for prefix in ["", "artist:", "album:", "track:"] {
+            let q = format!("{prefix}{typed}");
+            let found = search(&tx, &q).await;
+            assert_eq!(
+                set(found.tracks.iter().map(|t| &*t.title)),
+                set([dotted]),
+                "{q}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_capital_dotted_i_finds_the_same_title_on_libc_and_icu() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed(&tx, &[("İzmir", 0), ("Ixzmir", 0)]).await;
+
+    for q in ["İzmir", "artist:İzmir"] {
+        let found = search(&tx, q).await;
+        assert_eq!(
+            set(found.albums.iter().map(|a| &*a.title)),
+            set(["İzmir"]),
+            "{q}"
+        );
+        assert_eq!(
+            set(found.tracks.iter().map(|t| &*t.title)),
+            set(["İzmir"]),
+            "{q}"
+        );
+    }
+    let query = crate::catalogue_suggest::parse_suggest_query("q=İzmir").unwrap();
+    let suggested = crate::catalogue_suggest::suggest_mirror(&tx, &query)
+        .await
+        .unwrap();
+    assert_eq!(set(suggested.iter().map(|s| &*s.title)), set(["İzmir"]));
+}
+
+#[tokio::test]
 async fn punctuation_matches_its_own_spellings_and_no_other_character() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();
@@ -194,6 +335,51 @@ async fn punctuation_matches_its_own_spellings_and_no_other_character() {
         set(found.albums.iter().map(|a| &*a.title)),
         set(["Qqqqa-b", "Qqqqa‐b"])
     );
+}
+
+/// Request sends a song row's recording, release and position as search and lyrics return them.
+/// Zzrv's first release lists its song at 1-1 and 2-1, and a row without a position is still a
+/// request on that release.
+#[tokio::test]
+async fn a_song_row_is_requested_on_the_release_it_shows() {
+    use crate::member_playlists::Place;
+    use crate::track_requests::{resolve_selection_on, TargetKind};
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    seed_group(&tx, "Zzrv", 5).await;
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let first = release(&tx, "Zzrv", 1).await;
+    let found = search(&tx, "zzrv song").await;
+    let [song] = &found.tracks[..] else {
+        panic!("one song row: {:?}", found.tracks);
+    };
+    let lyrics = recordings(&tx, std::slice::from_ref(&song.mbid))
+        .await
+        .unwrap();
+    for row in [song, &lyrics[0]] {
+        assert_eq!(
+            (row.release_mbid.as_deref(), row.position),
+            (Some(first.as_str()), None)
+        );
+        let place = row.position.map(|(medium_no, track_no)| Place {
+            medium_no,
+            track_no,
+        });
+        let asked = resolve_selection_on(
+            &tx,
+            TargetKind::Recording,
+            &row.mbid,
+            row.release_mbid.as_deref(),
+            place,
+        );
+        let target = asked.await.unwrap().expect("the row's song on its release");
+        assert_eq!(
+            (target.release_mbid.as_deref(), target.place),
+            (Some(first.as_str()), place)
+        );
+    }
 }
 
 #[tokio::test]
@@ -393,12 +579,214 @@ async fn an_edition_is_found_by_its_own_words_only_where_the_mirror_indexes_them
         [format!("Zzqe Song (Maida Vale Session) {peel} 1-1")]
     );
 
+    every_matching_edition_is_ranked(&tx).await;
+    loose_editions_hide_no_close_one(&tx).await;
+
     // Dropping the index takes edition words back out of search; nothing else changes.
     tx.batch_execute("DROP VIEW public.mb_search_edition")
         .await
         .unwrap();
     ordinary().await;
     unfound().await;
+}
+
+/// `releases` editions titled `title`, all of `year`, spread over `songs` songs that share no word with it.
+async fn seed_editions(tx: &Transaction<'_>, title: &str, year: i32, releases: i32, songs: i32) {
+    tx.batch_execute(&format!(
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('{title}')::uuid, 'Vqx');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('{title} group')::uuid, 'Vqx', md5('{title}')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('{title} release' || n)::uuid, md5('{title}')::uuid, 'Vqx', {year}, md5('{title} group')::uuid
+           FROM generate_series(0, {releases} - 1) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('{title} song' || n)::uuid, md5('{title} release' || n)::uuid, 'Vqx'
+           FROM generate_series(0, {songs} - 1) n;
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           SELECT md5('{title} release' || n)::uuid, md5('{title} song' || n % {songs})::uuid, 1, 1, '{title}'
+           FROM generate_series(0, {releases} - 1) n;"
+    ))
+    .await
+    .unwrap();
+}
+
+/// A long search still shows the page its close editions fill after filtering and deduplication.
+async fn loose_editions_hide_no_close_one(tx: &Transaction<'_>) {
+    let cases = [
+        (
+            "blue moon over the river year:1990-1999",
+            ("live blue moon bonus mix over the river", 1980, 300),
+            "live blue moon over the river",
+        ),
+        (
+            "green lake under a mountain",
+            ("live green lake bonus mix under a mountain", 1995, 1),
+            "live green lake under a mountain",
+        ),
+    ];
+    for (_, (loose, year, songs), close) in cases {
+        seed_editions(tx, loose, year, 300, songs).await;
+        seed_editions(tx, close, 1995, 25, 25).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let mut pages = Vec::new();
+    for (q, _, close) in cases {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([("q", q), ("type", "track"), ("limit", "25")])
+            .finish();
+        let query = parse_search_query(&raw).unwrap();
+        let found = search_mirror(tx, &query, None).await.unwrap().tracks;
+        // Equal scores and titles, so the page is in id order.
+        let want: Vec<String> = tx
+            .query_one(
+                "SELECT array_agg(id::text ORDER BY id)
+                 FROM (SELECT md5($1 || ' song' || n)::uuid AS id FROM generate_series(0, 24) n) s",
+                &[&close],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let right = found.iter().map(|t| (&t.mbid, t.title.as_str()));
+        pages.push((q, found.len(), right.eq(want.iter().map(|id| (id, close)))));
+    }
+    assert_eq!(pages, cases.map(|(q, ..)| (q, 25, true)));
+}
+
+/// `songs` songs of one album with `releases` releases, so each song's popularity is `releases`. Track `n`,
+/// on release `n % releases`, prints song `n % songs` as `printed`, an SQL text of `n`. No other name shares
+/// a word with it.
+async fn seed_printed(
+    tx: &Transaction<'_>,
+    album: &str,
+    (releases, songs): (i32, i32),
+    printed: &str,
+) {
+    let tracks = releases.max(songs);
+    tx.batch_execute(&format!(
+        "INSERT INTO public.mb_artist (mbid, name) VALUES (md5('{album}')::uuid, 'Vqx');
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid)
+           VALUES (md5('{album} group')::uuid, 'Vqx', md5('{album}')::uuid);
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5('{album} release' || n)::uuid, md5('{album}')::uuid, 'Vqx', 2001, md5('{album} group')::uuid
+           FROM generate_series(0, {releases} - 1) n;
+         INSERT INTO public.mb_recording (mbid, release_mbid, title)
+           SELECT md5('{album} song' || n)::uuid, md5('{album} release' || n % {releases})::uuid, 'Vqx'
+           FROM generate_series(0, {songs} - 1) n;
+         INSERT INTO public.mb_track (release_mbid, recording_mbid, medium_no, track_no, title)
+           SELECT md5('{album} release' || n % {releases})::uuid, md5('{album} song' || n % {songs})::uuid,
+                  1, n / {releases} + 1, {printed}
+           FROM generate_series(0, {tracks} - 1) n;"
+    ))
+    .await
+    .unwrap();
+}
+
+/// Hundreds of editions match before the ones that belong on the page (#3306), then over 10000, where the
+/// search reads the most released songs first. The page is the same whatever the order PostgreSQL reads them in.
+async fn every_matching_edition_is_ranked(tx: &Transaction<'_>) {
+    seed_printed(tx, "crowd", (900, 900), "'Zzmo qv ' || n").await;
+    seed_printed(tx, "tagged", (5, 1), "'Zzmo qv zzpl'").await;
+    seed_printed(tx, "equal", (900, 900), "'Zzor Quen'").await;
+    let once = "CASE n WHEN 0 THEN 'Zzor Quen' END";
+    seed_printed(tx, "popular", (1200, 1), once).await;
+    seed_printed(tx, "often", (900, 1), "'Zzhi Tarn'").await;
+    seed_printed(tx, "seldom", (5, 1), "'Zzhi Tarn'").await;
+    // The songs read first are enough: no other has the releases to reach the page.
+    seed_printed(tx, "loud", (50, 1300), "'Live Zzba Kelm'").await;
+    seed_printed(tx, "quiet", (5, 10000), "'Live Zzba Kelm'").await;
+    seed_printed(tx, "loudest", (120, 12), "'Live Zzba Kelm'").await;
+    // They are not: a closer title needs fewer releases, and the words may be on none of them.
+    seed_printed(tx, "known", (50, 1300), "'Live Zzfu Dorn'").await;
+    seed_printed(tx, "unknown", (5, 10000), "'Live Zzfu Dorn'").await;
+    seed_printed(tx, "closer", (30, 3), "'(Zzfu Dorn)'").await;
+    seed_printed(tx, "worded", (5, 2), "'Live Zzfu Dorn Olm'").await;
+    // Ten songs that start with the search fill the page. An edition titled exactly that takes the last one's
+    // place with as few as 5 releases: 1 + 0.85 + 0.3 * ln(1 + 5) = 2.387 beats 0.8 + 0.35 + 0.3 * ln(1 + 60) = 2.383.
+    seed_printed(tx, "ahead", (120, 9), "NULL").await;
+    seed_printed(tx, "displaced", (60, 1), "NULL").await;
+    seed_printed(tx, "borderline", (5, 1), "'Zzvu'").await;
+    // With a tag alone only the releases count. An edition takes the last song's place when its song has more.
+    seed_printed(tx, "heard", (1100, 9), "NULL").await;
+    seed_printed(tx, "printed", (1050, 1), "'Olm Zzta'").await;
+    seed_printed(tx, "passed", (1000, 1), "NULL").await;
+    seed_printed(tx, "beyond", (70, 1), "'Olm Zzvu'").await;
+    // A weak exact match sits first in `starts` without lowering the bar; `prefix_edge` and `exact_edge`
+    // sit right above the split `prefixed` (51) and `exact` (9) thresholds.
+    seed_printed(tx, "ahead_wk", (200, 8), "NULL").await;
+    seed_printed(tx, "tenth_wk", (100, 2), "NULL").await;
+    seed_printed(tx, "weak_exact", (5, 1), "NULL").await;
+    seed_printed(tx, "prefix_edge", (52, 1), "'Zzwk!'").await;
+    seed_printed(tx, "exact_edge", (9, 1), "'Zzwk'").await;
+    tx.batch_execute(
+        "UPDATE public.mb_recording SET title = 'Zzvu Kelm Dorn'
+         WHERE mbid IN (SELECT md5('ahead song' || n)::uuid FROM generate_series(0, 8) n
+                        UNION ALL SELECT md5('displaced song0')::uuid);
+         UPDATE public.mb_recording SET title = 'Kelm Zzta'
+         WHERE mbid IN (SELECT md5('heard song' || n)::uuid FROM generate_series(0, 8) n
+                        UNION ALL SELECT md5('passed song0')::uuid);
+         UPDATE public.mb_recording SET title = 'Zzwk Kelm Dorn'
+         WHERE mbid IN (SELECT md5('ahead_wk song' || n)::uuid FROM generate_series(0, 7) n
+                        UNION ALL SELECT md5('tenth_wk song' || n)::uuid FROM generate_series(0, 1) n);
+         UPDATE public.mb_recording SET title = 'Zzwk'
+         WHERE mbid = md5('weak_exact song0')::uuid",
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("ANALYZE public.mb_track; SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let mut wrong = Vec::new();
+    // Each page: the first songs, by id, of so many of one album with equal scores, then of the next.
+    for (q, page) in [
+        ("qv track:zzpl", &[("tagged", 1, 1)][..]),
+        ("track:zzpl", &[("tagged", 1, 1)]),
+        ("zzor quen", &[("popular", 1, 1), ("equal", 900, 9)]),
+        ("zzhi tarn", &[("often", 1, 1), ("seldom", 1, 1)]),
+        ("zzba kelm", &[("loudest", 12, 10)]),
+        ("zzfu dorn", &[("closer", 3, 3), ("known", 1300, 7)]),
+        ("zzfu dorn olm", &[("worded", 2, 2)]),
+        ("zzvu", &[("ahead", 9, 9), ("borderline", 1, 1)]),
+        (
+            "zzwk",
+            &[
+                ("ahead_wk", 8, 8),
+                ("prefix_edge", 1, 1),
+                ("exact_edge", 1, 1),
+            ],
+        ),
+        // Few songs have the 1000 releases to reach this page, and over 1000 songs have the 60 for the next.
+        ("track:zzta", &[("heard", 9, 9), ("printed", 1, 1)]),
+        ("track:zzvu", &[("ahead", 9, 9), ("beyond", 1, 1)]),
+    ] {
+        let found: Vec<_> = (search(tx, q).await.tracks.into_iter())
+            .map(|t| t.mbid)
+            .collect();
+        let mut want = Vec::new();
+        for (album, songs, shown) in page {
+            let ids: Vec<String> = tx
+                .query_one(
+                    "SELECT ARRAY(SELECT id::text FROM (SELECT md5($1 || ' song' || n)::uuid AS id
+                                                        FROM generate_series(0, $2 - 1) n) s
+                                  ORDER BY id LIMIT $3)",
+                    &[album, songs, &i64::from(*shown)],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            want.extend(ids);
+        }
+        if found != want {
+            let kept = want.iter().filter(|id| found.contains(id)).count();
+            wrong.push(format!(
+                "{q}: {} rows, {kept} of the right {}",
+                found.len(),
+                want.len()
+            ));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -533,6 +921,74 @@ async fn an_album_of_one_release_is_found_like_any_other() {
     let query = parse_search_query("q=qqhl&playable=1").unwrap();
     let playable = search_mirror(&tx, &query, Some(&[song])).await.unwrap();
     assert_eq!(albums(&playable), [harbour]);
+    a_page_ranks_every_match(&tx).await;
+}
+
+async fn a_page_ranks_every_match(tx: &Transaction<'_>) {
+    for (name, releases) in [
+        ("Zzka Early", 6),
+        ("Their Zzka", 60),
+        ("Your Zzka", 7),
+        ("Zzlo Quen Vart Mibb Tosk", 5),
+        ("Zzlo Quen Vart Other", 2000),
+        ("Quillon Dawn", 50),
+        ("Quillon Dusk", 45),
+        ("Late Zzpe Quillon", 25),
+    ] {
+        seed_group(tx, name, releases).await;
+    }
+    tx.batch_execute("SELECT public.mb_refresh_search()")
+        .await
+        .unwrap();
+    let (close, loose) = ("Zzlo Quen Vart Mibb Tosk", "Zzlo Quen Vart Other");
+    let mut wrong = Vec::new();
+    for (case, q, limit, want) in [
+        (
+            "more releases beat a title that starts with the text",
+            "zzka artist:band",
+            1,
+            vec!["Their Zzka"],
+        ),
+        (
+            "both, best first",
+            "zzka artist:band",
+            2,
+            vec!["Their Zzka", "Zzka Early"],
+        ),
+        (
+            "five words, a page of strict matches: no loose one",
+            close,
+            1,
+            vec![close],
+        ),
+        (
+            "five words, too few strict matches: loose ones too",
+            close,
+            2,
+            vec![loose, close],
+        ),
+        (
+            "a strict match beats loose ones with more releases",
+            "zzpe quillon",
+            2,
+            vec!["Late Zzpe Quillon", "Quillon Dawn"],
+        ),
+    ] {
+        let raw = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", q)
+            .append_pair("limit", &limit.to_string())
+            .finish();
+        let query = parse_search_query(&raw).unwrap();
+        let found = search_mirror(tx, &query, None).await.unwrap();
+        let albums: Vec<_> = found.albums.into_iter().map(|a| a.title).collect();
+        let songs: Vec<_> = (found.tracks.into_iter())
+            .map(|t| t.title.replace(" Song", ""))
+            .collect();
+        if albums != want || songs != want {
+            wrong.push(format!("{case}: {albums:?} {songs:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// An album of one release is found the ways one of several releases is: by its title and its artist
@@ -652,7 +1108,7 @@ async fn an_album_of_one_release_is_found_past_twenty_namesakes() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    // Before the mirror applies 0115, or once a rollback has dropped its view, search still answers.
+    // Before the mirror applies 0117, or once a rollback has dropped its view, search still answers.
     tx.batch_execute("DROP MATERIALIZED VIEW public.mb_search_album_pair")
         .await
         .unwrap();
@@ -716,4 +1172,111 @@ async fn an_album_of_one_release_is_found_past_twenty_namesakes() {
     };
     let (found, ()) = tokio::join!(search_as(&tx, &query, None, seen), let_go);
     assert!(found.is_err());
+}
+
+#[tokio::test]
+async fn ordinary_album_search_ranks_every_match_before_the_top_twenty() {
+    let mut client = connect().await;
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute(
+        "SET LOCAL pg_trgm.word_similarity_threshold = 0.8;
+         CREATE TEMP TABLE album_rank_fixture ON COMMIT DROP AS
+         SELECT md5(kind || n)::uuid AS mbid, md5(kind || 'artist' || (n % 41))::uuid AS artist_mbid,
+                CASE WHEN kind = 'pair' THEN 'Zzrank Artist' ELSE 'Unrelated Artist' END AS artist,
+                CASE WHEN n > 900 THEN prefix || ' Z'
+                     ELSE prefix || ' ' || lpad(n::text, 4, '0') ||
+                          CASE WHEN kind = 'pair' THEN '' ELSE ' Songs from a Very Long Collection' END
+                END AS title,
+                CASE WHEN kind = 'view' THEN CASE WHEN n > 900 THEN 2 ELSE 3 END ELSE 1 END AS releases,
+                1980 + n % 40 AS year
+         FROM (VALUES ('view', 'Zzviewrank'), ('live', 'Zzliverank'), ('pair', 'Zzpairrank')) k(kind, prefix)
+         CROSS JOIN generate_series(1, 960) n;
+         -- Broad partial words tie on word similarity. A complete word later in
+         -- the title or artist can outrank them, even past the old prefix cap.
+         INSERT INTO album_rank_fixture
+         SELECT md5('music' || n)::uuid, md5('artist music' || n)::uuid,
+                CASE WHEN n = 959 THEN 'Mu Mus' ELSE 'Independent Artist' END,
+                CASE WHEN n = 960 THEN 'Music Z Mu Mus'
+                     WHEN n = 958 THEN 'Music Édition'
+                     WHEN n = 957 THEN 'Music Museum'
+                     ELSE 'Music Band ' || n || ' From a Long Collection of Studio Recordings and Other Works'
+                END, 2, 2001
+         FROM generate_series(1, 960) n;
+         INSERT INTO public.mb_artist (mbid, name)
+           SELECT DISTINCT artist_mbid, artist FROM album_rank_fixture;
+         INSERT INTO public.mb_release_group (mbid, name, artist_mbid, type)
+           SELECT mbid, title, artist_mbid, 'Album' FROM album_rank_fixture;
+         INSERT INTO public.mb_release (mbid, artist_mbid, title, year, release_group_mbid)
+           SELECT md5(mbid::text || n)::uuid, artist_mbid, title, year + n - 1, mbid
+           FROM album_rank_fixture CROSS JOIN LATERAL generate_series(1, releases) n;
+         REFRESH MATERIALIZED VIEW public.mb_search_album;
+         -- Model a selective estimate left over from before a bulk import.
+         SELECT pg_restore_relation_stats('schemaname', 'public', 'relname', relation,
+                                          'relpages', 1, 'reltuples', 1::real)
+         FROM unnest(ARRAY['mb_artist', 'mb_release_group', 'mb_release', 'mb_search_album']) relation;
+         SELECT pg_restore_attribute_stats('schemaname', 'public', 'relname', 'mb_release',
+                                           'attname', 'release_group_mbid', 'inherited', false,
+                                           'n_distinct', 1::real);",
+    )
+    .await
+    .unwrap();
+
+    for text in [
+        "zzviewrank",
+        "zzliverank",
+        "zzrank artist zzpairrank",
+        "mu",
+        "mus",
+    ] {
+        let expected: Vec<_> = tx
+            .query(
+                "SELECT mbid::text, title, artist, artist_mbid::text, year::smallint, 'Album'::text
+                 FROM album_rank_fixture
+                 WHERE lower(title) LIKE $1 || '%'
+                    OR (position(' ' in $1) > 0 AND $1 <% (title || ' ' || artist))
+                 ORDER BY greatest(similarity(title, $1), similarity(title || ' ' || artist, $1),
+                                   0.8 * word_similarity($1, title || ' ' || artist))
+                          + CASE WHEN lower(title) LIKE $1 || '%' THEN 0.35 ELSE 0 END
+                          + CASE WHEN lower(title) = $1 THEN 0.5 ELSE 0 END
+                          + 0.3 * ln(1 + releases) DESC, title, mbid
+                 LIMIT 20",
+                &[&text],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)))
+            .collect();
+        assert_eq!(expected.len(), 20, "{text}");
+        let raw = url::form_urlencoded::Serializer::new("limit=20&type=album".to_owned())
+            .append_pair("q", text)
+            .finish();
+        let query = parse_search_query(&raw).unwrap();
+        tx.batch_execute("SET LOCAL statement_timeout = '2s'")
+            .await
+            .unwrap();
+        let start = std::time::Instant::now();
+        let found = search_mirror(&tx, &query, None)
+            .await
+            .unwrap()
+            .albums
+            .into_iter()
+            .map(|hit| {
+                (
+                    hit.mbid,
+                    hit.title,
+                    hit.artist.unwrap(),
+                    hit.artist_mbid.unwrap(),
+                    hit.year.unwrap(),
+                    hit.r#type.unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let elapsed = start.elapsed();
+        assert_eq!(found, expected, "{text}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{text}: {elapsed:?}"
+        );
+    }
 }

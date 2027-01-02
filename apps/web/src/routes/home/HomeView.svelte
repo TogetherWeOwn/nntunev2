@@ -1,24 +1,23 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { browserStorage, invalidateLibraryCache, libraryItemKey, type LibraryItem } from '#lib/library/cache.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
 	import { artistImagePath } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import MixShelf from '#lib/catalogue/MixShelf.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { artAt, libraryArt } from '#lib/library/art.js';
-	import { loadCollections, type Collection } from '#lib/library/collections.js';
+	import { albumHref, loadCollections, type Collection } from '#lib/library/collections.js';
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { saved } from '#lib/library/saved.svelte.js';
+	import { listener } from '#lib/listener/index.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import DaylistCard from './DaylistCard.svelte';
 	import QuickAccess from './QuickAccess.svelte';
-	import { albumHref, shelfHref, trackHref } from './links.js';
+	import { shelfHref, trackHref } from './links.js';
 	import { greeting, quickTiles, type Tile } from './quick-access.js';
 
 	let items = $state<LibraryItem[]>([]);
@@ -48,23 +47,26 @@
 				recentIds = [];
 				collections = [];
 			}
-			void update.runIfCurrent?.(() => void loadShelves(epoch));
+			void update.runIfCurrent?.(() => {
+				if (update.accountSession) void loadShelves(epoch, listener.fromSession(update.accountSession));
+			});
 		}
 	});
 
-	onMount(() => {
-		void memberPlaylists.load();
-		return mountLibraryRefresher(refresher);
+	$effect(() => {
+		void listener.revision;
+		untrack(() => void memberPlaylists.load());
 	});
 
-	async function loadShelves(mine: number): Promise<void> {
-		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
+	onMount(() => mountLibraryRefresher(refresher));
+
+	async function loadShelves(mine: number, owner: NonNullable<typeof listener.current>): Promise<void> {
 		const [plays, albums, artists] = await Promise.all([
-			loadRecentPlays(client).catch(() => []),
-			loadCollections(client, 'albums').catch(() => []),
-			loadCollections(client, 'artists').catch(() => [])
+			loadRecentPlays(owner.api, owner.signal).catch(() => []),
+			loadCollections(owner.api, 'albums', owner.signal).catch(() => []),
+			loadCollections(owner.api, 'artists', owner.signal).catch(() => [])
 		]);
-		if (mine !== epoch) return;
+		if (mine !== epoch || !owner.isCurrent()) return;
 		recentIds = [...new Set(plays.map((play) => play.trackId))].slice(0, 12);
 		collections = [...albums, ...artists];
 	}

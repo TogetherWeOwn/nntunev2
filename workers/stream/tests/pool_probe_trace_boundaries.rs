@@ -10,6 +10,9 @@ use nntune_stream::{
     trace::{LogFields, REDACTED},
 };
 
+#[path = "support/provider_failure.rs"]
+mod provider_failure;
+
 #[test]
 fn foreign_release_and_superseded_probe_cannot_open_admission() {
     let mut pool = Pool::new(3);
@@ -19,7 +22,7 @@ fn foreign_release_and_superseded_probe_cannot_open_admission() {
     assert_eq!((pool.in_use(), pool.idle(), other.in_use()), (1, 0, 0));
 
     for _ in 0..CIRCUIT_FAILURE_THRESHOLD {
-        pool.record_provider_error();
+        provider_failure::record(&mut pool);
     }
     pool.advance(CIRCUIT_OPEN_MS);
     let replaced = pool.try_acquire(Lane::Ingest).unwrap();

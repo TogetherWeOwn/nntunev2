@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SAVED_KEY } from '../../src/lib/library/cache.js';
 import { installAccountLibrary } from './account-library-mock.js';
-import { albums, artists, installCatalogueMocks, tracks } from './catalogue-mocks.js';
+import { albums, artists, catalogueSessionBinding, installCatalogueMocks, tracks } from './catalogue-mocks.js';
 import { installPlaylistMocks, PlaylistApi } from './playlist-mocks.js';
 
 const owned = tracks.filter((track) => track.available);
@@ -23,7 +23,7 @@ export async function installHomeMocks(page: Page, options: { saved?: boolean; p
 		sessionStorage.setItem(context, 'acct');
 		if (value) localStorage.setItem(`${key}.acct`, JSON.stringify(value));
 	}, { context: LIBRARY_AUTH_CONTEXT_KEY, key: LIBRARY_SAVED_KEY, value: options.saved === false ? null : saved });
-	await page.route('**/api/library', (route) => route.fulfill({ json: library }));
+	await page.route('**/api/library', (route) => route.fulfill({ headers: { 'x-nntune-session-binding': catalogueSessionBinding }, json: library }));
 	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: options.plays === false ? [] : [4, 1, 3, 0, 2].map((n, i) => ({
 		play_id: `play${i}`, track_id: owned[n]!.mbid, played_at: 1_700_000_000 - i
 	})) } }));

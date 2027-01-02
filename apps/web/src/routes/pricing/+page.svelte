@@ -2,6 +2,7 @@
 	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { useListenerLoad } from '#lib/listener/index.svelte.js';
 	import {
 		listSelectablePlans,
 		planFromDTO,
@@ -12,6 +13,8 @@
 	import {
 		BillingApiError,
 		fetchPlans,
+		fetchSubscription,
+		mayLeave,
 		startCheckout,
 		signupUrlForCheckoutFailure
 	} from '#lib/billing/billingClient.js';
@@ -24,6 +27,15 @@
 	onDestroy(() => {
 		alive = false;
 	});
+
+	const plansClosed = $derived(mounted && plans.length > 0 && !plans.some((plan) => plan.selectable));
+	const subscription = useListenerLoad(
+		() => plansClosed,
+		(owner) => fetchSubscription(fetch, owner.session, 'silent'),
+		{ skip: (closed) => closed ? false : 'idle' }
+	);
+	const planLocked = $derived(plansClosed && subscription.view.kind === 'ready' &&
+		subscription.view.data.state === 'active' && subscription.view.data.canChangePlan === false);
 
 	onMount(async () => {
 		try {
@@ -45,6 +57,9 @@
 		try {
 			const url = await startCheckout(planId);
 			if (!alive) return;
+			const leaving = await mayLeave();
+			if (!alive) return;
+			if (!leaving) return void (pendingPlan = null);
 			window.location.href = url;
 		} catch (err) {
 			if (!alive) return;
@@ -61,6 +76,9 @@
 		}
 	}
 </script>
+
+<!-- Back from Stripe restores this page as it was left, with a checkout still starting. -->
+<svelte:window onpageshow={({ persisted }) => { if (persisted) pendingPlan = null; }} />
 
 <svelte:head>
 	<title>Plans and pricing — NNTune v2</title>
@@ -81,6 +99,13 @@
 
 	{#if checkoutError}
 		<p role="alert">{checkoutError}</p>
+	{/if}
+
+	{#if planLocked}
+		<p role="status">
+			You already have a plan, and changing plans isn&apos;t available yet. Your listening
+			hours reset on the 1st of each month, 00:00 UTC.
+		</p>
 	{/if}
 
 	<ul class="plan-grid" role="list">
@@ -113,8 +138,8 @@
 		<h2 class="nt-workbench-heading" id="cap">What happens at the cap</h2>
 		<p>
 			No overage bills, ever. When you reach your monthly hours, new playback pauses
-			until your hours reset (the 1st, 00:00 UTC) or you upgrade — a track already
-			playing finishes. Every plan plays one stream at a time; starting playback on a
+			until your hours reset (the 1st, 00:00 UTC) — a track already playing
+			finishes. Every plan plays one stream at a time; starting playback on a
 			second device hands over from the first.
 		</p>
 		<p><a href="/account/billing">Check your current usage</a></p>

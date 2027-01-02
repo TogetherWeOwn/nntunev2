@@ -95,7 +95,10 @@ auth_challenges       id TEXT PK, user_id TEXT NULL (no FK in current schema),
                       rp_id TEXT, origin TEXT, expires_at BIGINT,
                       consumed BOOLEAN DEFAULT FALSE
 magic_link_tokens     token_hash TEXT PK, user_id TEXT FK, email TEXT,
-                      issued_at BIGINT, expires_at BIGINT, used BOOLEAN DEFAULT FALSE
+                      issued_at BIGINT, expires_at BIGINT, used BOOLEAN DEFAULT FALSE,
+                      return_path TEXT NULL  -- validated member page and query for
+                                             -- this sign-in link (0108), NULL for
+                                             -- signup proofs and untargeted links
 sessions              id TEXT PK, user_id TEXT FK, created_at BIGINT,
                       expires_at BIGINT, rotation_counter INTEGER DEFAULT 0,
                       revoked BOOLEAN DEFAULT FALSE

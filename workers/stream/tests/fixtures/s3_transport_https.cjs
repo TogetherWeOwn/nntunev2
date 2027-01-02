@@ -675,7 +675,11 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   await t.test('a sealed piece is the range route bytes under the key its pool object released', { timeout: 5_000 }, async (t) => {
     const salt = Buffer.alloc(16, 9), key = Buffer.alloc(32, 5);
     const asks = [];
-    let answer = () => Response.json({ salt: salt.toString('hex'), piece_key: key.toString('hex') });
+    const release = () => Response.json({ salt: salt.toString('hex'), piece_key: key.toString('hex') });
+    let answer = release;
+    const logs = t.mock.method(console, 'log', () => {});
+    const errorClass = () => logs.mock.calls.map(({ arguments: [record] }) => record)
+      .findLast(record => record.event === 'stream.request.served').fields.error_class;
     const NNTP_POOL = new DurableObjectNamespace(async req => {
       assert.equal(req.url, 'https://nntp-pool/piece');
       asks.push(await req.json());
@@ -684,9 +688,12 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     clockHeaders = { 'x-nntune-lease-slot': '2', 'x-nntune-track-duration-ms': '10000' };
     t.after(() => { clockHeaders = undefined; });
     const reportStart = reports.length;
+    const custodyStart = custody.length;
     const piece = (n = 0) => request({ NNTP_POOL }, `/piece/track/${n}`, bearer, {});
     const { response, bytes } = await piece();
     assert.equal(response.status, 200);
+    const checks = ['resolve', 'lease'].map(x => `/internal/v1/private-playback/${x}`);
+    assert.deepEqual(custody.slice(custodyStart), checks);
     assert.equal(response.headers.get('content-type'), 'application/octet-stream');
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.deepEqual(asks, [{
@@ -719,14 +726,48 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.equal(exhausted.response.status, 429);
     assert.equal(exhausted.response.headers.get('retry-after'), '7');
     assert.equal(JSON.parse(exhausted.bytes).code, 'piece_budget_exhausted');
+    assert.equal(errorClass(), 'piece_budget_exhausted', 'a paced player is not logged as a client error');
     answer = () => new Response(null, { status: 404 });
     assert.equal((await piece()).response.status, 404);
+    assert.equal(errorClass(), 'client_error');
     const asked = asks.length;
     assert.equal((await piece(1)).response.status, 404, 'there is no second piece');
     assert.equal(asks.length, asked);
-    assert.equal((await request({ NNTP_POOL }, '/piece/track/0', bearer, {}).then(r => r.response.status)), 404);
+    answer = release;
+    assert.equal((await piece()).response.status, 200);
+    assert.deepEqual(custody.slice(custodyStart), checks, 'later pieces ride the first one\'s checks');
+
+    // A new grant holds no pass, so its first piece reads the clock headers again.
+    const fresh = async (epoch) => {
+      const token = grant('track', play, epoch);
+      return (await request({ NNTP_POOL, API: new ServiceStub(token) }, '/piece/track/0', token, {})).response.status;
+    };
+    assert.equal(await fresh(43), 200);
     clockHeaders = undefined;
-    assert.equal((await piece()).response.status, 404, 'no clock headers, no piece');
+    assert.equal(await fresh(44), 404, 'no clock headers, no piece');
+  });
+
+  await t.test('a sealed piece is sent while storage is still being read, and breaks off when storage does', { timeout: 5_000 }, async (t) => {
+    const NNTP_POOL = new DurableObjectNamespace(async () => Response.json({ salt: '09'.repeat(16), piece_key: '05'.repeat(32) }));
+    clockHeaders = { 'x-nntune-lease-slot': '2', 'x-nntune-track-duration-ms': '10000' };
+    t.after(() => { clockHeaders = undefined; });
+    const firstFetch = fetches.length;
+    const storageWaits = new Promise(resolve => { truncateTail = resolve; });
+    const { response, settled } = await open({ NNTP_POOL }, '/piece/track/0', bearer, {});
+    const breakOff = await storageWaits;
+    assert.equal(response.status, 200);
+    const sealedLen = 39 + play.length + plaintext.length + 5 * 16;
+    assert.equal(response.headers.get('x-nntune-relay-length'), String(sealedLen));
+    const reader = response.body.getReader();
+    let read = 0;
+    while (read < 39 + play.length + 4 * 16_400) read += (await reader.read()).value.length;
+    breakOff();
+    await assert.rejects(reader.read());
+    await settled;
+
+    const retry = await request({ NNTP_POOL }, '/piece/track/0', bearer, {});
+    assert.equal(retry.bytes.length, sealedLen);
+    assert.equal(fetches.slice(firstFetch).filter(what => what === 'media').length, 2);
   });
 
   await t.test('a transient usage write retries the batch after valid range reads', { timeout: 5_000 }, async (t) => {
