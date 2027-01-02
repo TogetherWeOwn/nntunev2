@@ -288,6 +288,12 @@ pub(crate) fn playable_copy<'a, 'p>(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TitleSource {
+    SearchMatch,
+    PlayingCopy,
+}
+
 impl TrackHit {
     pub fn set_playable(&mut self, playable: &Playable) {
         let others = std::mem::take(&mut self.other_prints);
@@ -330,8 +336,23 @@ impl TrackHit {
 
     /// A release the catalogue does not know gives the song no album, cover or place.
     pub(crate) fn set_title(&mut self, titles: &crate::catalogue_detail::Titles) {
-        if let Some((title, duration_ms, release)) = titles.get(&self.mbid) {
-            self.title.clone_from(title);
+        self.apply_titles(titles, TitleSource::PlayingCopy);
+    }
+
+    pub(crate) fn apply_titles(
+        &mut self,
+        titles: &crate::catalogue_detail::Titles,
+        source: TitleSource,
+    ) {
+        if let Some((title, duration_ms, release, recording)) = titles.get(&self.mbid) {
+            match source {
+                // A recording match can play from a differently named print. Its
+                // position belongs to that other title, not the search result.
+                TitleSource::SearchMatch if self.title == *recording && self.title != *title => {
+                    self.position = None
+                }
+                _ => self.title.clone_from(title),
+            }
             self.duration_ms = *duration_ms;
             self.release.clone_from(release);
             if release.is_none() {

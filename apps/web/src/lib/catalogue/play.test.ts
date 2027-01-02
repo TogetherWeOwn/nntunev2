@@ -229,6 +229,24 @@ describe('after another listener signs in', () => {
 		expect(queued()).toEqual(['a', 'b']);
 	});
 
+	it('cancels both Add to queue and the following Play when the listener changes during verification', async () => {
+		const { player, queued } = open(), first = listener(), next = listener();
+		session.read = async () => null;
+		await enqueueTracks(player as never, forSession(first.account, 'a'));
+		const reply = Promise.withResolvers<string | null>();
+		session.read = () => reply.promise;
+		const add = enqueueTracks(player as never, forSession(first.account, 'b'));
+		const play = resumeTrack(player as never, first.account);
+		first.leave();
+		player.purgeAtAuthBoundary();
+		session.read = async () => binding;
+		await enqueueTracks(player as never, forSession(next.account, 'c'));
+		reply.resolve(binding);
+		await Promise.all([add, play]);
+		expect(queued()).toEqual(['c']);
+		expect(player.selection.streamUrl).toBe('');
+	});
+
 	it('does not resume a replacement entry with the same song ID', async () => {
 		const { player } = open(), { account } = listener();
 		session.read = async () => null;

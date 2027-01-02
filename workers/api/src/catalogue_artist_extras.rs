@@ -146,7 +146,7 @@ impl PickCandidates {
         track_id: String,
         titles: &Titles,
     ) -> Option<TrackHit> {
-        let (title, duration_ms, release) = titles.get(&recording.mbid)?;
+        let (title, duration_ms, release, _) = titles.get(&recording.mbid)?;
         Some(TrackHit {
             mbid: recording.mbid.clone(),
             title: title.clone(),
