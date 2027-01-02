@@ -18,7 +18,10 @@ pub mod auth;
 pub mod b64;
 pub mod billing;
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "The billing socket helpers are exercised by the optional owned-socket runtime"
+)]
 mod billing_owned_socket;
 pub mod billing_reconcile;
 pub mod billing_store_classification;

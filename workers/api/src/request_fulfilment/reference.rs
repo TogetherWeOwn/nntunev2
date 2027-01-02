@@ -266,7 +266,10 @@ async fn current(mirror: &impl Mirror, master: &Master) -> Result<MbTracklist, H
 /// A position accepts only one reference, and its samples cannot already
 /// serve as another recording's reference. The reference names the ones it
 /// withdraws, so they stop counting only once it is recorded.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The reference adapter takes each operation input explicitly"
+)]
 async fn record_reference<M, B, O>(
     app: &mut impl PgConnect,
     mirror: &M,

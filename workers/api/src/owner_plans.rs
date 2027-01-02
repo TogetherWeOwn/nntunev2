@@ -248,7 +248,10 @@ pub async fn put_plan_on(
     Ok(PlanOutcome::Saved(saved))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The plan update takes the actor, target and audit context explicitly"
+)]
 pub async fn assign_plan_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,

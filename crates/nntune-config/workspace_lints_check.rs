@@ -7,10 +7,6 @@ use std::path::{Path, PathBuf};
 
 use toml_parser::{parse_toml, TomlValue};
 
-/// Existing packages whose lint-table enablement is blocked on open PRs.
-/// Any newly added package fails the build unless it obeys the table.
-pub const DEFERRED_FOR_OPEN_PRS: &[&str] = &["crates/nntune-core", "workers/api"];
-
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".svelte-kit"];
 
 #[derive(Debug, Default)]
@@ -258,7 +254,6 @@ fn check_manifest(
     parsed_docs: &BTreeMap<String, BTreeMap<String, TomlValue>>,
     members: &BTreeSet<String>,
     expected_lints: &CanonicalLints,
-    deferred: &BTreeSet<&str>,
 ) -> Result<(), String> {
     let label = manifest_label(pkg_dir);
     if !is_package_manifest(doc) {
@@ -269,9 +264,6 @@ fn check_manifest(
     }
 
     let lints_val = doc.get("lints");
-    if deferred.contains(pkg_dir) && lints_val.is_none() {
-        return Ok(());
-    }
 
     let explicit_ws = match package_workspace_override(doc, pkg_dir)? {
         Some(rel) => Some(resolve_relative_dir(pkg_dir, rel)?),
@@ -351,7 +343,7 @@ fn check_manifest(
     compare_lint_tables(pkg_dir, &canonical, expected_lints, &source)
 }
 
-pub fn check_repo(repo_root: &Path, deferred: &[&str], in_ci: bool) -> ScanResult {
+pub fn check_repo(repo_root: &Path, in_ci: bool) -> ScanResult {
     let mut result = ScanResult::default();
     let root_manifest = repo_root.join("Cargo.toml");
     result.watched_paths.push(root_manifest.clone());
@@ -425,7 +417,6 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str], in_ci: bool) -> ScanResul
         return result;
     }
 
-    let deferred_set: BTreeSet<&str> = deferred.iter().copied().collect();
     let discovered_dirs: BTreeSet<String> = manifests.iter().map(|(d, _)| d.clone()).collect();
     for member in &members {
         if member.is_empty() {
@@ -462,27 +453,13 @@ pub fn check_repo(repo_root: &Path, deferred: &[&str], in_ci: bool) -> ScanResul
     }
 
     if root_is_package {
-        if let Err(err) = check_manifest(
-            "",
-            &root_doc,
-            &parsed_docs,
-            &members,
-            &expected_lints,
-            &deferred_set,
-        ) {
+        if let Err(err) = check_manifest("", &root_doc, &parsed_docs, &members, &expected_lints) {
             result.errors.push(err);
         }
     }
 
     for (pkg_dir, doc) in &parsed_docs {
-        if let Err(err) = check_manifest(
-            pkg_dir,
-            doc,
-            &parsed_docs,
-            &members,
-            &expected_lints,
-            &deferred_set,
-        ) {
+        if let Err(err) = check_manifest(pkg_dir, doc, &parsed_docs, &members, &expected_lints) {
             result.errors.push(err);
         }
     }

@@ -14,11 +14,7 @@ fn main() {
     };
 
     let in_ci = workspace_lints_check::is_ci_env();
-    let result = workspace_lints_check::check_repo(
-        repo_root,
-        workspace_lints_check::DEFERRED_FOR_OPEN_PRS,
-        in_ci,
-    );
+    let result = workspace_lints_check::check_repo(repo_root, in_ci);
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "cargo:rerun-if-env-changed=CI");
     let _ = writeln!(stdout, "cargo:rerun-if-changed=build.rs");

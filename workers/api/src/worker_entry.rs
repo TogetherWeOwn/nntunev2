@@ -24,7 +24,10 @@ use crate::handlers::{
     MemberInviteIssueOutcome, NativeCredentialRow, PairAdmission, PlanRow, QaIssuedCode,
     RateLimitBudget, Store, StoreError, SubscriptionRow, UserRecord,
 };
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Budget helpers are consumed by Worker-only billing paths"
+)]
 #[path = "billing_budget.rs"]
 pub(crate) mod billing_budget;
 #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
@@ -531,7 +534,10 @@ pub(crate) fn playback_lease_from_row(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub async fn acquire_playback_lease_on(
     client: &impl PgQuery,
     user_id: &str,
@@ -556,7 +562,10 @@ pub async fn acquire_playback_lease_on(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub(crate) async fn acquire_playback_lease_with_expiry(
     client: &impl PgQuery,
     user_id: &str,
@@ -718,7 +727,10 @@ pub(crate) async fn live_extra_slot_lapse(
 
 /// Takes the slot that `choose_lease_slot` gave this play, and ends the leases that it named. The caller holds the account
 /// lock since before it read the slots.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub(crate) async fn acquire_browser_lease(
     client: &impl PgQuery,
     user_id: &str,
@@ -777,7 +789,10 @@ async fn end_leases(client: &impl PgQuery, user_id: &str, slots: &[u32]) -> Resu
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub(crate) async fn acquire_sole_playback_lease_with_expiry(
     client: &impl PgQuery,
     user_id: &str,
@@ -809,7 +824,10 @@ pub(crate) async fn acquire_sole_playback_lease_with_expiry(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub(crate) async fn acquire_sole_playback_lease_on(
     client: &impl PgQuery,
     user_id: &str,
@@ -872,7 +890,10 @@ pub(crate) async fn query_play_lease_row(
     Ok(extra.map(|(_, row)| row).or(zero))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 async fn acquire_playback_lease_slot_with_expiry(
     client: &impl PgQuery,
     user_id: &str,
@@ -914,7 +935,10 @@ async fn acquire_playback_lease_slot_with_expiry(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     client: &impl PgQuery,
     user_id: &str,
@@ -950,7 +974,10 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub(crate) async fn acquire_chosen_lease_slot(
     client: &impl PgQuery,
     slots: &[crate::playback::SlotRow],
@@ -1558,7 +1585,10 @@ where
 }
 
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub async fn private_aware_lease_for_postgres_test(
     client: tokio_postgres::Client,
     user_id: &str,
@@ -1613,7 +1643,10 @@ pub async fn sole_lease_for_postgres_test(
 }
 
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Lease operations pass their database and lease inputs explicitly"
+)]
 pub async fn lease_slots_for_postgres_test(
     client: tokio_postgres::Client,
     user_id: &str,
@@ -1772,7 +1805,7 @@ impl PgStore {
         Ok(Some(entries))
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "The reconciler is wired by the Worker runtime")]
     async fn reconcile_owned_subscription(
         &self,
         user_id: &str,
@@ -1802,7 +1835,10 @@ impl PgStore {
         Ok(outcome)
     }
 
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "The locked reconciler is wired by the Worker runtime"
+    )]
     async fn reconcile_locked_subscription(
         &self,
         user_id: &str,
@@ -2022,7 +2058,10 @@ impl PgStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Lease operations pass their database and lease inputs explicitly"
+    )]
     async fn acquire_private_aware_lease(
         &self,
         user_id: &str,

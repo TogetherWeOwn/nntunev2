@@ -847,7 +847,10 @@ pub(crate) const TARGET_LOCK_SQL: &str =
 
 /// `playing` is checked on this transaction. While requests hold their connections, a read on
 /// another one could wait for the pool until every one of them times out.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The SQL operation takes its transaction and write inputs explicitly"
+)]
 pub(crate) async fn create_on(
     client: &mut impl PgConnect,
     user_id: &str,
@@ -1286,7 +1289,10 @@ pub async fn admin_plan_features_on(
     Ok(Some(rows))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The SQL operation takes its transaction and write inputs explicitly"
+)]
 pub async fn admin_set_status_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -1392,7 +1398,10 @@ pub async fn admin_set_status_on(
     Ok(StatusOutcome::Applied { previous })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The SQL operation takes its transaction and write inputs explicitly"
+)]
 pub async fn admin_set_plan_feature_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,

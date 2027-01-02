@@ -320,9 +320,7 @@ pub fn reconcile_subscription(
     }
 
     let mut history = Vec::new();
-    let mut new_end: Option<i64> = None;
-    let mut anchor_invoice: Option<String> = None;
-    let mut anchor_paid_at: Option<i64> = None;
+    let mut coverage_anchor: Option<(i64, i64, &str)> = None;
     for invoice in &remote.invoices {
         if invoice.livemode != local.livemode {
             return fail_closed(
@@ -399,19 +397,16 @@ pub fn reconcile_subscription(
             covered_periods,
         });
         if let Some(end) = item_end {
-            if new_end.is_none_or(|current| {
-                end > current
-                    || (end == current
-                        && (paid_at, invoice.id.as_str())
-                            > (anchor_paid_at.unwrap(), anchor_invoice.as_deref().unwrap()))
-            }) {
-                new_end = Some(end);
-                anchor_invoice = Some(invoice.id.clone());
-                anchor_paid_at = Some(paid_at);
+            let candidate = (end, paid_at, invoice.id.as_str());
+            if coverage_anchor.is_none_or(|current| candidate > current) {
+                coverage_anchor = Some(candidate);
             }
         }
     }
 
+    let new_end = coverage_anchor.map(|(end, _, _)| end);
+    let anchor_paid_at = coverage_anchor.map(|(_, paid_at, _)| paid_at);
+    let anchor_invoice = coverage_anchor.map(|(_, _, invoice)| invoice.to_owned());
     let previous = local.live.as_ref();
     let previous_end = previous.and_then(|row| row.paid_through_unix);
     let stored_anchor = previous.and_then(|row| row.paid_invoice_id.clone());
