@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run a crate's PostgreSQL tests by module, and check that CI runs all of them.
 
-  run_postgres_tests.py [--crate ingest] [--test TARGET] [FILTER]
-  run_postgres_tests.py --check api|ingest
+  run_postgres_tests.py [--crate ingest|mb] [--test TARGET] [FILTER]
+  run_postgres_tests.py --check api|ingest|mb
 
 A run fails when FILTER matches no test. --check reads the shell commands in
 CI_WORKFLOW and names every compiled PostgreSQL test that none of them selects.
@@ -32,7 +32,7 @@ CI_WORKFLOW = ".github/workflows/ci.yml"
 CI_SCRIPT = "workers/api/tests/prepare_migrated_stores.sh"
 SCRIPT_CALLS = (["env", "-u", "DATABASE_URL", "bash", CI_SCRIPT], ["bash", CI_SCRIPT])
 REQUIRED = "workers/api/tests/required_postgres_tests.txt"
-FEATURES = {"api": ("--features", "postgres-tests,encrypted-upload-caller"), "ingest": ()}
+FEATURES = {"api": ("--features", "postgres-tests,encrypted-upload-caller"), "ingest": (), "mb": ()}
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^\t*\2$", re.DOTALL | re.MULTILINE)
 WORKFLOW = {"name", "on", "permissions", "concurrency", "env", "jobs"}
 JOB = {"name", "runs-on", "strategy", "timeout-minutes", "steps"}
@@ -173,12 +173,12 @@ def compiled_tests(crate, ran):
         parts = [target, *target.with_suffix("").rglob("*.rs")]
         return any(marker in part.read_text(encoding="utf-8") for part in parts)
 
-    marker = "#[ignore" if crate == "ingest" else 'feature = "postgres-tests"'
+    marker = 'feature = "postgres-tests"' if crate == "api" else "#[ignore"
     targets = sorted(declared | {path.stem for path in (root / "tests").glob("*.rs") if owns(path, marker)})
-    only = ["--ignored"] if crate == "ingest" else []
+    only = [] if crate == "api" else ["--ignored"]
     tests = [(target, name) for target in (None, *targets)
              for name in listed(crate, FEATURES[crate], target, "--", "--list", *only)]
-    if crate == "ingest":
+    if crate != "api":
         return tests, tests
     skips = [step[1] for step in map(PLAIN.fullmatch, ran) if step]
     plain = {name for name in listed(crate, (), None, "--", "--list")

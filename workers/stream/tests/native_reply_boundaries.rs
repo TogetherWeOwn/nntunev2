@@ -111,16 +111,36 @@ fn assert_no_untrusted_echo(err: &NntpError, ctx: &str) {
 #[test]
 fn legitimate_greetings_connect() {
     for greeting in [
-        &b"200 synthetic NNTP ready\r\n"[..],
-        &b"201 synthetic NNTP ready, no posting\r\n"[..],
-        &b"200\r\n"[..],
-        &b"201\r\n"[..],
+        "200 synthetic NNTP ready\r\n",
+        "201 synthetic NNTP ready, no posting\r\n",
+        "200\r\n",
+        "201\r\n",
     ] {
-        let outcome = connect_with_greeting(greeting);
-        assert!(
-            outcome.is_ok(),
-            "legitimate greeting {greeting:?} must connect, got {outcome:?}"
-        );
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake NNTP");
+        let addr = listener.local_addr().expect("local addr");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("read timeout");
+            stream.write_all(greeting.as_bytes()).expect("greeting");
+            let mut command = String::new();
+            let mut reader = BufReader::new(stream);
+            if reader.read_line(&mut command).expect("BODY command") > 0 {
+                reader
+                    .get_mut()
+                    .write_all(b"222 article follows\r\nHello\r\n.\r\n")
+                    .expect("article reply");
+            }
+            command
+        });
+
+        let mut client = NntpClient::connect(&addr).expect("legitimate greeting must connect");
+        let body = client.article("seg0@synthetic.test");
+        drop(client);
+        let command = server.join().expect("server thread");
+        assert_eq!(body, Ok(b"Hello\n".to_vec()), "greeting {greeting:?}");
+        assert_eq!(command, "BODY <seg0@synthetic.test>\r\n");
     }
 }
 

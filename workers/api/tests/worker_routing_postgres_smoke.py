@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
 import argparse, base64, hashlib, hmac, importlib.util, json, os, re, secrets, shutil, socket, string, subprocess
 import sys, tempfile, time, tomllib, urllib.error, urllib.parse, urllib.request
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Protocol, cast
 
 spec = importlib.util.spec_from_file_location("process_group", Path(__file__).resolve().with_name("process_group.py"))
 process_group = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(process_group)
 
+
+class AcceptanceModule(Protocol):
+    Failure: type[Exception]
+
+    def Client(self, base: str, token: str) -> object: ...
+    def run(self, base: str, token: str, track: str, max_streams: int, *, page_limit: int) -> dict[str, int | str]: ...
+    def started(self, client: object, track: str, session: str) -> dict[str, object]: ...
+    def end(self, client: object, session: str, play: dict[str, object]) -> object: ...
+    def start(self, client: object, track: str, session: str) -> tuple[int, object, object]: ...
+
+
 spec = importlib.util.spec_from_file_location("acceptance", Path(__file__).resolve().with_name("api_acceptance.py"))
 acceptance = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(acceptance)
+acceptance_api = cast(AcceptanceModule, acceptance)
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -37,7 +51,7 @@ def b64(raw):
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def pg_settings(env):
+def pg_settings(env: Mapping[str, str]) -> dict[str, str]:
     check("NNTUNE_SMOKE_PG_PASSWORD" in env, "NNTUNE_SMOKE_PG_PASSWORD is required")
     s = {"host": env.get("NNTUNE_SMOKE_PG_HOST", "127.0.0.1"),
          "port": env.get("NNTUNE_SMOKE_PG_PORT", "5432"),
@@ -268,7 +282,7 @@ def headless_secrets():
             secrets.token_bytes(32), secrets.token_hex(32))
 
 
-def headless_acceptance(base, s, db, headless):
+def headless_acceptance(base: str, s: Mapping[str, str], db: str, headless: tuple[str, bytes, str]) -> None:
     token, pepper, _ = headless
     digest = hmac.new(pepper, token.encode(), hashlib.sha256).hexdigest()
     rel, rec, (rec_b, rec_c) = REL, REC, HEADLESS_RECORDINGS
@@ -291,11 +305,45 @@ INSERT INTO native_rest_credentials (id, user_id, key_prefix, key_hmac, pepper_v
 COMMIT;
 """)
     try:
-        out = acceptance.run(base, token, rec_b, 2, page_limit=1)
-    except (acceptance.Failure, OSError, KeyError, TypeError, ValueError) as err:
+        out = acceptance_api.run(base, token, rec_b, 2, page_limit=1)
+        check(out == {"tracks": 3, "stream": "unavailable", "max_streams": 2}, f"headless acceptance: {out}")
+        print(f"ok: HEADLESS_PLAYBACK on, ntk_ key acceptance (N1/N2/N3/N6; no local stream origin): {out}", flush=True)
+        normalized_play_membership(base, s, db, token)
+    except (acceptance_api.Failure, OSError, KeyError, TypeError, ValueError) as err:
         raise Failure(f"headless acceptance: {type(err).__name__}: {err}") from None
-    check(out == {"tracks": 3, "stream": "unavailable", "max_streams": 2}, f"headless acceptance: {out}")
-    print(f"ok: HEADLESS_PLAYBACK on, ntk_ key acceptance (N1/N2/N3/N6; no local stream origin): {out}", flush=True)
+
+
+def normalized_play_membership(base: str, s: Mapping[str, str], db: str, token: str) -> None:
+    owned = "d2000000-0000-4000-8000-000000000001"
+    shared = "d2000000-0000-4000-8000-000000000002"
+    inactive = HEADLESS_RECORDINGS[1]  # Still present in the caller's legacy library.
+    schema = ROOT / "workers/api/tests/fixtures/private_playlist_tables.sql"
+    psql(s, db, stdin="BEGIN;\n" + schema.read_text() + f"""
+INSERT INTO tracks (id, release_id, title, medium_no, track_no) VALUES
+  ('{owned}', '{REL}', 'Normalized only', 1, 1),
+  ('{shared}', '{REL}', 'Shared only', 1, 2),
+  ('{inactive}', '{REL}', 'Deleting Library', 1, 3);
+INSERT INTO library (idempotency_key, job_id, release_mbid, recording_mbids) VALUES
+  ('ci-headless-shared', 'ci-job-shared', '{REL}', ARRAY['{shared}']);
+INSERT INTO libraries (user_id, name, deleting_at) VALUES
+  ('ci-headless', 'Active', NULL), ('ci-headless', 'Deleting', now());
+INSERT INTO library_tracks (library_id, track_id)
+SELECT id, CASE name WHEN 'Active' THEN '{owned}'::uuid ELSE '{inactive}'::uuid END
+FROM libraries WHERE user_id = 'ci-headless';
+COMMIT;
+""")
+    c = acceptance_api.Client(base, token)
+    sid = "normalized-library-smoke"
+    play = acceptance_api.started(c, owned, sid)
+    check(acceptance_api.end(c, sid, play) == "released", "normalized-only play did not release its lease")
+    psql(s, db, stdin="DELETE FROM library_tracks WHERE track_id = :'track'", track=owned)
+    for reason, track in (("shared only", shared), ("deleting Library", inactive), ("removed", owned),
+                          ("legacy only", HEADLESS_RECORDINGS[0])):
+        status, _, doc = acceptance_api.start(c, track, sid)
+        check(status == 404 and isinstance(doc, dict) and cast(dict[object, object], doc).get("code") == "not_found",
+              f"{reason} playback answered {status}, want 404 not_found")
+    print("ok: normalized-only API-key play starts, shared, deleting, removed and legacy-only tracks return 404",
+          flush=True)
 
 
 def main(argv=None):
@@ -344,12 +392,12 @@ def main(argv=None):
             port = sock.getsockname()[1]
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp / "home"),
                "WRANGLER_SEND_METRICS": "false", "CI": "1", "NO_COLOR": "1"}
-        log = open(tmp / "wrangler.log", "wb")
-        proc = subprocess.Popen(
-            [shutil.which("node"), str(wrangler), "dev", "--config", str(tmp / "wrangler.toml"), "--local",
-             "--ip", "127.0.0.1", "--port", str(port), "--persist-to", str(tmp / "state"),
-             "--show-interactive-dev-session=false"],
-            cwd=str(tmp), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        with open(tmp / "wrangler.log", "wb") as log:
+            proc = subprocess.Popen(
+                [shutil.which("node"), str(wrangler), "dev", "--config", str(tmp / "wrangler.toml"), "--local",
+                 "--ip", "127.0.0.1", "--port", str(port), "--persist-to", str(tmp / "state"),
+                 "--show-interactive-dev-session=false"],
+                cwd=str(tmp), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         base = f"http://127.0.0.1:{port}"
         tail = lambda: redact("\n".join((tmp / "wrangler.log").read_text(errors="replace").splitlines()[-40:]))
         deadline = time.monotonic() + 180

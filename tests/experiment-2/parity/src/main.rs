@@ -4,7 +4,7 @@ use nntune_core::digest_geometry::DigestGeometry;
 use nntune_piece::PieceGeometry;
 use nntune_stream::{
     clock::{Admit, Bucket},
-    piece::{plan_piece, seal, PieceReply},
+    piece::{plan_piece, sealer, PieceReply},
     range::plan_encrypted_range,
 };
 
@@ -34,18 +34,23 @@ fn main() {
                     .map(|page| u64::from(digests.page(page).expect("page").encoded_len))
                     .sum();
                 let reply = PieceReply {
+                    protocol: nntune_piece::PROTOCOL_VERSION,
                     salt: "00".repeat(16),
                     piece_key: "11".repeat(32),
                 };
-                let plaintext = vec![0; (plan.range.end - plan.range.start) as usize];
-                let sealed = seal("play-1", 7, n as u32, &reply, 0, &plaintext).expect("sealed");
+                let len = plan.range.end - plan.range.start;
+                let mut piece = sealer("play-1", 7, n as u32, &reply, 0, len).expect("sealer");
+                let mut sealed_len = piece.header_bytes().len();
+                while let Some(size) = piece.next_len() {
+                    sealed_len += piece.seal_next(&vec![0; size]).expect("sealed").len();
+                }
                 writeln!(
                     stdout,
                     "{} {} {} {} {}",
                     plan.range.start,
                     plan.range.end,
                     plan.cost_ms,
-                    sealed.len(),
+                    sealed_len,
                     span.end - start + page_bytes
                 )
                 .expect("stdout");

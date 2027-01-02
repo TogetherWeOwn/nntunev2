@@ -10,7 +10,8 @@ ENVIRONMENTS = {"staging": (False, "https://staging.nntune.com/v1/billing/webhoo
 PORTAL_ID = r"bpc_[A-Za-z0-9]{1,64}"
 WEBHOOK_ID = r"we_[A-Za-z0-9]{1,64}"
 API_VERSION = "2024-12-18.acacia"
-EVENTS = ("checkout.session.completed", "customer.subscription.updated", "invoice.paid")
+EVENTS = ("checkout.session.completed", "customer.subscription.deleted",
+          "customer.subscription.updated", "invoice.paid")
 
 
 class Refused(Exception):

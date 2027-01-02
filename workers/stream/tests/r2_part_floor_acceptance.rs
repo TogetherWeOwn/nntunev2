@@ -35,4 +35,12 @@ fn complete_returns_all_bytes_in_order() {
         full, expected,
         "complete must reassemble bytes in feed order"
     );
+
+    let mut up = MultipartUpload::begin("t2");
+    let mut payload = vec![0x33; 2 * R2_MIN_PART];
+    payload[R2_MIN_PART..].fill(0x44);
+    payload.extend_from_slice(&tail);
+    up.part(&payload);
+    let full = up.complete();
+    assert!(full == payload, "complete must preserve full part order");
 }
