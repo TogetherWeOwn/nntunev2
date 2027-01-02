@@ -64,8 +64,8 @@ const TRACKS_SQL: &str = search_statement!(include_str!("catalogue_search/tracks
 /// page, its loose ones otherwise.
 const STRICT: &str = "0.8";
 const LOOSE: &str = "0.6";
-/// A search of this many words seldom fills a page at [`STRICT`], so it reads [`LOOSE`] first. Every
-/// strict match is also a loose one, so a kind whose loose rows do not fill a page needs no strict read.
+/// This many distinct words seldom fill a page at [`STRICT`]. Repeats add little selectivity.
+/// Every strict match is also a loose one, so a short loose page needs no strict read.
 const LONG_SEARCH_WORDS: usize = 5;
 const RECORDINGS_SQL: &str = include_str!("catalogue_search/recordings.sql");
 
@@ -677,6 +677,17 @@ async fn search_as(
         .map_err(|_| StoreError)
 }
 
+fn try_loose_first(text: &str, editions: Editions) -> bool {
+    if editions == Editions::Searched || text.split(' ').count() < LONG_SEARCH_WORDS {
+        return false;
+    }
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        >= LONG_SEARCH_WORDS
+}
+
 async fn search_once(
     db: &impl PgQuery,
     query: &SearchQuery,
@@ -689,9 +700,8 @@ async fn search_once(
         keep(|o| &o.groups),
         keep(|o| &o.recordings),
     );
-    let words = query.text.split(' ').count();
-    let several = words > 1;
-    let loose_first = words >= LONG_SEARCH_WORDS && editions != Editions::Searched;
+    let several = query.text.contains(' ');
+    let loose_first = try_loose_first(&query.text, editions);
     let (first, second) = if loose_first {
         (LOOSE, STRICT)
     } else {
@@ -767,4 +777,16 @@ async fn search_once(
         }
     }
     Ok(results)
+}
+
+#[test]
+fn loose_first_requires_five_distinct_words_without_edition_search() {
+    assert!(!try_loose_first("love me love me love", Editions::Hidden));
+    assert!(!try_loose_first("Love me like you love", Editions::Shown));
+    assert!(try_loose_first("love me like you do", Editions::Hidden));
+    assert!(try_loose_first(
+        "love me like you do tonight",
+        Editions::Shown
+    ));
+    assert!(!try_loose_first("love me like you do", Editions::Searched));
 }

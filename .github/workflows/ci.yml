@@ -259,6 +259,10 @@ jobs:
         run: python3 scripts/test_metadata_correction.py
       - name: Test the Boat kit offline
         run: python3 scripts/test_boat_kit.py
+      - name: Test the catalogue search experiment scripts
+        run: |
+          export PGBIN="$(pg_config --bindir)"
+          python3 tests/experiment-3/test_scripts.py
       - name: Test bounded process-group cleanup
         run: python3 workers/api/tests/test_process_group.py
 
