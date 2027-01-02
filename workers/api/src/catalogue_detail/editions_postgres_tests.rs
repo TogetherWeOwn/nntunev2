@@ -30,7 +30,11 @@ CREATE TEMP TABLE mb_release (mbid uuid PRIMARY KEY, artist_mbid uuid, title tex
 CREATE TEMP TABLE mb_recording (mbid uuid PRIMARY KEY, release_mbid uuid, title text NOT NULL, duration_ms int);
 CREATE TEMP TABLE mb_track (release_mbid uuid NOT NULL, recording_mbid uuid NOT NULL, medium_no smallint NOT NULL,
   track_no smallint NOT NULL, PRIMARY KEY (release_mbid, medium_no, track_no));
-CREATE TEMP TABLE mb_release_info (release_mbid uuid PRIMARY KEY, country char(2));
+CREATE TEMP TABLE mb_release_info (release_mbid uuid PRIMARY KEY, country char(2), release_date date);
+CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date, secondary_types smallint);
+CREATE TEMP TABLE mb_release_barcode (release_mbid uuid PRIMARY KEY);
+CREATE TEMP TABLE mb_release_label (release_mbid uuid, label_mbid uuid);
+CREATE TEMP TABLE mb_recording_isrc (recording_mbid uuid);
 CREATE TEMP TABLE mb_recording_display_title (recording_mbid uuid PRIMARY KEY, title text NOT NULL);
 INSERT INTO mb_artist VALUES ('a0000000-0000-4000-8000-000000000001', 'Band', 'Group', 'GB');
 INSERT INTO mb_release_group VALUES
@@ -360,24 +364,30 @@ async fn cards_and_the_artist_page_link_the_release_they_describe() {
             .collect::<Vec<_>>()
         }
     };
-    // The identical pressings share a card. The other layout and the clean title have their own.
+    // Each album has one card, for its first release or the first that plays.
+    let first = ["Loud 33333333 true", "Stations 11111111 true"];
+    assert_eq!(cards(None).await, first);
+    assert_eq!(cards(Some(published())).await, first);
+    let held = |n, release: &str, position| {
+        let audio = Audio {
+            release: Some(release.into()),
+            track_id: None,
+            position: Some(position),
+        };
+        Some(Playable::from_iter([(song(n), audio)]))
+    };
     assert_eq!(
-        cards(None).await,
-        [
-            "Loud 33333333 true",
-            "Loud (Clean) 44444444 true",
-            "Stations 11111111 true",
-            "Stations 22222222 true",
-        ]
+        cards(held(1, TWO_DISCS, (1, 1))).await,
+        ["Stations 22222222 true"]
     );
+    assert_eq!(cards(held(5, CLEAN, (1, 1))).await, ["Loud 44444444 true"]);
+    // Only the listed position plays, including a song listed once.
     assert_eq!(
-        cards(Some(published())).await,
-        [
-            "Loud 33333333 true",
-            "Stations 11111111 true",
-            "Stations 22222222 true"
-        ]
+        cards(held(2, TWIN, (1, 4))).await,
+        ["Stations ffffffff true"]
     );
+    assert_eq!(cards(held(2, TWIN, (3, 9))).await, [""; 0]);
+    assert_eq!(cards(held(1, TWIN, (3, 9))).await, [""; 0]);
 }
 
 #[tokio::test]
@@ -411,9 +421,7 @@ async fn a_stale_selection_follows_the_mirror_and_never_borrows_another_copy() {
     assert_eq!(rows(&two)[4], "2-3 Song 4 22222222 - other");
     assert_eq!(versions(&two), ["22222222 Stations 3/5"]);
 
-    // An editor renumbers two songs. Song 3 is on the release once, so its copy
-    // still plays. Song 2 is on it twice, and its copy was published at a position
-    // the release no longer lists, so it plays at neither.
+    // Neither the unique song nor the repeat can use a copy at its former position.
     db.batch_execute(&format!(
         "UPDATE mb_track SET track_no = 9 WHERE release_mbid = '{TWO_DISCS}' AND medium_no = 2 AND track_no = 1;
          UPDATE mb_track SET track_no = 8 WHERE release_mbid = '{TWO_DISCS}' AND medium_no = 1 AND track_no = 2;"
@@ -434,10 +442,10 @@ async fn a_stale_selection_follows_the_mirror_and_never_borrows_another_copy() {
             "1-8 null",
             "2-2 null",
             "2-3 null",
-            "2-9 \"t-2-21\""
+            "2-9 null"
         ]
     );
-    assert_eq!(versions(&moved), ["22222222 Stations 2/5"]);
+    assert_eq!(versions(&moved), ["22222222 Stations 1/5"]);
 
     // The group is merged into another: the release keeps its own title, songs and copies.
     db.batch_execute(&format!(
@@ -451,7 +459,7 @@ async fn a_stale_selection_follows_the_mirror_and_never_borrows_another_copy() {
     assert_eq!(
         versions(&merged),
         [
-            "22222222 Stations 2/5",
+            "22222222 Stations 1/5",
             "33333333 Loud 2/2",
             "44444444 Loud (Clean) 0/2"
         ]

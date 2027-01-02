@@ -198,7 +198,13 @@ impl TrackHit {
     pub fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
         // A row found by an edition's title plays that edition's copy at that position or nothing.
         if let (Some(release), Some(at)) = (self.release_mbid.as_deref(), self.position) {
-            let copy = playable.exact(&self.mbid, release, Some(at));
+            let copy = crate::catalogue::ReleasePosition {
+                recording: &self.mbid,
+                release,
+                medium_no: at.0,
+                track_no: at.1,
+            }
+            .audio(playable);
             self.available = copy.is_some();
             self.track_id = copy.and_then(|a| a.track_id.clone());
             return;
@@ -247,29 +253,47 @@ fn spellings(c: char) -> Option<String> {
 }
 
 /// Leading punctuation is dropped: a pattern opening with `_` scans every row.
-fn searched(q: &str) -> String {
-    q.trim_start_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase()
+/// Keep İ distinct from a literal i plus combining dot until we build the patterns.
+pub(crate) fn searched(q: &str) -> String {
+    let q = q.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if !q.contains('İ') {
+        return q.to_lowercase();
+    }
+    q.split('İ')
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join("İ")
 }
 
 /// `q` as the LIKE pattern that finds candidates through the indexes: punctuation is `_`,
 /// any one character. [`exact_pattern`] then holds each mark to its spellings.
 pub(crate) fn like_pattern(q: &str) -> String {
-    searched(q)
-        .chars()
-        .map(|c| if spellings(c).is_some() { '_' } else { c })
-        .collect()
+    let mut pattern = String::new();
+    for c in searched(q).chars() {
+        // lower('İ') is i on English libc and i plus a dot on English ICU.
+        // LIKE has no optional character. The exact pattern checks the original name.
+        if c == 'İ' {
+            pattern.push_str("i%");
+        } else {
+            pattern.push(if spellings(c).is_some() { '_' } else { c });
+        }
+    }
+    pattern
 }
 
-/// `q` as an unanchored regular expression, or None when it has no punctuation and
-/// [`like_pattern`] is already exact, so most searches run no regular expression.
+/// Check the original spelling only where the LIKE pattern uses a wildcard.
 pub(crate) fn exact_pattern(q: &str) -> Option<String> {
     let q = searched(q);
-    q.chars().any(|c| spellings(c).is_some()).then(|| {
+    let needs_exact = q.chars().any(|c| c == 'İ' || spellings(c).is_some());
+    needs_exact.then(|| {
         let mut pattern = String::new();
         for c in q.chars() {
             let Some(all) = spellings(c) else {
-                pattern.push(c);
+                match c {
+                    'İ' => pattern.push_str("(?:İ|i\u{307}?)"),
+                    'i' => pattern.push_str("[iİ]"),
+                    _ => pattern.push(c),
+                }
                 continue;
             };
             pattern.push('[');
@@ -344,7 +368,7 @@ impl Editions {
     }
 }
 
-/// Whether album search reads 0115's `mb_search_album_pair`: only once the mirror has it and the
+/// Whether album search reads 0117's `mb_search_album_pair`: only once the mirror has it and the
 /// API may read it. The deploy ships the API on merge and the mirror applies its own migrations
 /// later, or drops the view first in a rollback. Asked on every read the cache misses, and again
 /// when a search finds it withdrawn ([`search_as`]).

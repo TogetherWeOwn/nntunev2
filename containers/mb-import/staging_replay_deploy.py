@@ -35,8 +35,10 @@ PUBLISHED = "2026-11-28T00:22:06.607977Z"
 SEED = f"""INSERT INTO {CHECKPOINT} VALUES
     (true,190836,31,'{PUBLISHED}','{BASELINE.split('|')[2]}');"""
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-MODULES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
-           "live_projection.py", "live_replay.py", "live_source.py", "placement.py", "refresh.py", "stream_extract.py")
+JOB_FILES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
+             "live_projection.py", "live_replay.py", "live_source.py", "placement.py", "refresh.py", "stream_extract.py")
+MODULES = {name: f"containers/mb-import/{name}" for name in JOB_FILES}
+MODULES["json_boundary.py"] = ".github/scripts/json_boundary.py"
 TABLES = ("artist", "release_group", "release", "recording", "track", "url", "artist_url",
           "recording_url", "recording_music_video", "recording_isrc")
 CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
@@ -65,12 +67,12 @@ MIRROR_SCHEMA = {
     "0097_mb_release_label_by_label.sql": "38bfcb831270557caede60c082132ed729992720b75bde6ed3deaeff312ee824",
     "0100_mb_credit_and_year_indexes.sql": "5d845de764aea56df567b4889a8a343037f86dcba43c1d198d3487493bcf7436",
     "0105_mb_track_title.sql": "0e1d7aa7a22c58875b04b497793f59e92239597bcf8c83912e5b4b44eb6bcdfc",
-    "0112_mb_release_disambiguation.sql": "a45600c10470c078df6410e5753bf74e8fa6ed77d40ca4f8a7be07e650418223",
-    "0113_mb_release_group_title_prefix.sql": "67cf282f4f8758fab1592cff7fae52b7826aff73c9851714de56beab94fbb45a",
-    "0114_mb_artist_title_indexes.sql": "5a64136fc9dbf54b571a707ee87e563c644fdc1e75f2ff73ff971a8223d0f72e",
-    "0115_mb_search_album_pair.sql": "5b6f8fab903c6132683104c29a95636bf51683ed095b41e5152f667a978ebbc7",
-    "0119_mb_title_confirmation.sql": "817ad0c5cd21f1769aaf2fe50fec32c4e59680d1f7246853a38315de36af4101",
-    "0120_mb_search_edition.sql": "a19469cbf3384eca8eb491543efd20c51dea12cd6fb6e4ced26db9de48168805",
+    "0114_mb_release_disambiguation.sql": "a45600c10470c078df6410e5753bf74e8fa6ed77d40ca4f8a7be07e650418223",
+    "0115_mb_release_group_title_prefix.sql": "67cf282f4f8758fab1592cff7fae52b7826aff73c9851714de56beab94fbb45a",
+    "0116_mb_artist_title_indexes.sql": "5a64136fc9dbf54b571a707ee87e563c644fdc1e75f2ff73ff971a8223d0f72e",
+    "0117_mb_search_album_pair.sql": "5b6f8fab903c6132683104c29a95636bf51683ed095b41e5152f667a978ebbc7",
+    "0121_mb_title_confirmation.sql": "817ad0c5cd21f1769aaf2fe50fec32c4e59680d1f7246853a38315de36af4101",
+    "0122_mb_search_edition.sql": "a19469cbf3384eca8eb491543efd20c51dea12cd6fb6e4ced26db9de48168805",
 }
 # Every object, as OBJECTS reads it, that the runner's ledger and the mirror migrations through each file make in an
 # empty PostgreSQL 18 database. A bootstrap that stopped part way holds exactly these.
@@ -97,12 +99,12 @@ MIRROR_OBJECTS = {
     "0097_mb_release_label_by_label.sql": "fdd5a5e9349c61f76106a83370e078a3e84f1193f81d69b9785f7c41e41eb1ae",
     "0100_mb_credit_and_year_indexes.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
     "0105_mb_track_title.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
-    "0112_mb_release_disambiguation.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
-    "0113_mb_release_group_title_prefix.sql": "e883b627f1f54dcca82aeb307ae25aaaa875c31e96bacc326b5bf0a4ce1d9497",
-    "0114_mb_artist_title_indexes.sql": "1e88304943a89195db3f5c0364ffe0f95cb212720a9193b10686854d29092678",
-    "0115_mb_search_album_pair.sql": "ee80d3ff3f76b08cda84b3aa341dd544a6d37e91d805f6e8b30291cc1efe83a9",
-    "0119_mb_title_confirmation.sql": "abeb93d120858f3795c639dd63c9399bfe52790d402c9c298fb434cf9ddbde7c",
-    "0120_mb_search_edition.sql": "3f582f02abb4fef47d090da30652b520fa9e058c1476c00ac8f1e7deaece95de",
+    "0114_mb_release_disambiguation.sql": "d7535b7eefad1c64c1dd111e07c8b927909eea63bf44334b2f49cc4b561729a5",
+    "0115_mb_release_group_title_prefix.sql": "e883b627f1f54dcca82aeb307ae25aaaa875c31e96bacc326b5bf0a4ce1d9497",
+    "0116_mb_artist_title_indexes.sql": "1e88304943a89195db3f5c0364ffe0f95cb212720a9193b10686854d29092678",
+    "0117_mb_search_album_pair.sql": "ee80d3ff3f76b08cda84b3aa341dd544a6d37e91d805f6e8b30291cc1efe83a9",
+    "0121_mb_title_confirmation.sql": "abeb93d120858f3795c639dd63c9399bfe52790d402c9c298fb434cf9ddbde7c",
+    "0122_mb_search_edition.sql": "3f582f02abb4fef47d090da30652b520fa9e058c1476c00ac8f1e7deaece95de",
 }
 DISK_CAP = 50 * 1024 ** 3
 # titles-clear's export and clear each read or rewrite every titled row, and a mirror without the checkpoint table is
@@ -389,7 +391,7 @@ def titles_published():
 
 def job_code(read):
     return hashlib.sha256(json.dumps(
-        [hashlib.sha256(read(f"containers/mb-import/{name}")).hexdigest() for name in MODULES]).encode()).hexdigest()
+        [hashlib.sha256(read(source)).hexdigest() for source in MODULES.values()]).encode()).hexdigest()
 
 
 def count(value):
@@ -631,8 +633,8 @@ def check_credentials():
 def install(read, runtime, titles):
     grant = CODE / GRANT
     grant.unlink(missing_ok=True)
-    files = {CODE / name: (read(f"containers/mb-import/{name}"), 0o755 if name == "live_alert.py" else 0o644)
-             for name in MODULES}
+    files = {CODE / name: (read(source), 0o755 if name == "live_alert.py" else 0o644)
+             for name, source in MODULES.items()}
     for name in (SERVICE, TIMER):
         unit = read(f"containers/mb-import/{name}").replace(b"/opt/nntunev2/mb-import/", str(CODE).encode() + b"/")
         files[UNITS / name] = unit, 0o644

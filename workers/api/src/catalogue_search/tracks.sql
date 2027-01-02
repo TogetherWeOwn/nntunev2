@@ -42,7 +42,9 @@ starts AS MATERIALIZED (
     FROM (SELECT mbid, title, artist_mbid, artist_name, release_mbid, release_group_mbid, pop,
                  title || ' ' || coalesce(artist_name, '') AS search_text
           FROM public.mb_search_track) s
-    WHERE lower(s.title) LIKE $3 || '%'
+    -- A wide pattern comes from free text. An empty prefix with one would match every title.
+    WHERE ($3 <> '' OR $11::text IS NULL)
+      AND lower(s.title) LIKE $3 || '%'
       AND ($14::text IS NULL OR s.title ~* ('^' || $14))
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
@@ -147,12 +149,13 @@ cand AS (
                   WHERE (SELECT count(pop) FROM floor) = 0
                   UNION ALL
                   (SELECT w.release_mbid, w.title, s.*
-                   FROM (SELECT s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text FROM public.mb_search_track s
-                         WHERE $11::text IS NULL AND position(' ' in $1) > 0
-                           AND s.pop BETWEEN (SELECT pop FROM floor) AND 2147483647) s
-                   CROSS JOIN LATERAL (SELECT w.release_mbid, w.title FROM public.mb_search_edition w
-                                       WHERE w.recording_mbid = s.mbid OFFSET 0) w
-                   WHERE $1 <% w.title
+                   FROM public.mb_search_edition w
+                   -- Start with the title index. The recording view has no index on popularity.
+                   CROSS JOIN LATERAL (
+                       SELECT s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
+                       FROM public.mb_search_track s
+                       WHERE s.mbid = w.recording_mbid AND s.pop >= (SELECT pop FROM floor) OFFSET 0) s
+                   WHERE $11::text IS NULL AND position(' ' in $1) > 0 AND $1 <% w.title
                    -- The planner takes a limit it cannot see for a tenth of the rows, so a search that skips
                    -- this read, or the one in `matched`, is not planned and compiled by JIT as a long one.
                    LIMIT (SELECT count(pop) * 2147483647 FROM floor))) e
@@ -187,7 +190,10 @@ cand AS (
                     UNION ALL
                     SELECT p.release_mbid, p.title, s.mbid, s.artist_name, s.artist_mbid, s.pop, s.search_text
                     FROM public.mb_search_edition p JOIN public.mb_search_track s ON s.mbid = p.recording_mbid
-                    WHERE $11::text IS NULL AND lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14))
+                    WHERE $11::text IS NULL
+                      -- With no free text, only a track tag supplies an edition title to look up.
+                      AND (($3 <> '' AND lower(p.title) LIKE $3 || '%' AND ($14::text IS NULL OR p.title ~* ('^' || $14)))
+                           OR ($3 = '' AND p.title ILIKE $7))
                       AND s.pop >= coalesce((SELECT prefixed FROM bar), 0)
                     UNION ALL
                     -- With tags, every match: a title that starts with the search is one that holds it.
